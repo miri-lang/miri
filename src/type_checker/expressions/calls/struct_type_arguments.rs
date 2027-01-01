@@ -106,7 +106,7 @@ impl TypeChecker {
                 .iter()
                 .filter_map(|field| Some((&*field.declared, &field.argument.as_ref()?.1)))
             {
-                if self.leaves_its_type_open(ty, context) == binds_an_open_type {
+                if self.leaves_its_type_open(ty) == binds_an_open_type {
                     self.infer_generic_types(declared, ty, &mut bound);
                 }
             }

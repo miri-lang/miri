@@ -17,7 +17,7 @@ use crate::ast::bounds::{Bound, Bounds};
 use crate::ast::type_arguments::{TypeArgKind, ValueArg};
 use crate::ast::types::is_trait_self;
 use crate::ast::types::{
-    BuiltinCollectionKind, Type, TypeDeclarationKind, TypeKind, STRING_TYPE_NAME,
+    is_open_argument, BuiltinCollectionKind, Type, TypeDeclarationKind, TypeKind, STRING_TYPE_NAME,
 };
 
 impl TypeChecker {
@@ -149,15 +149,6 @@ impl TypeChecker {
             }
 
             if n1 == n2 {
-                // A generic enum spelled with no arguments is one whose
-                // instantiation is not yet known: a variant carrying no payload
-                // gives nothing to infer the arguments from. The slot it is
-                // written into names them, so the two agree — where the variant
-                // does carry a payload, the arguments come with it and are
-                // compared below like any others.
-                if self.enum_instantiation_is_open(n1, args1, args2, context) {
-                    return Some(true);
-                }
                 // Same type name - check generic arguments
                 return Some(self.check_generic_args_compatible(args1, args2, context));
             }
@@ -236,27 +227,6 @@ impl TypeChecker {
             return first.kind == second.kind;
         }
         self.are_compatible(first, second, context) && self.are_compatible(second, first, context)
-    }
-
-    /// Whether one of these spellings of `name` is a generic enum whose
-    /// instantiation is still open, the other naming it.
-    ///
-    /// Only an enum: a class written without its arguments is reported where it
-    /// is declared, and accepting one here would hide that.
-    fn enum_instantiation_is_open(
-        &self,
-        name: &str,
-        args1: &Option<Vec<crate::ast::TypeArgument>>,
-        args2: &Option<Vec<crate::ast::TypeArgument>>,
-        context: &Context,
-    ) -> bool {
-        if args1.is_some() == args2.is_some() {
-            return false;
-        }
-        let definition = context
-            .resolve_type_definition(name)
-            .or_else(|| self.type_table.global_type_definitions.get(name));
-        matches!(definition, Some(TypeDefinition::Enum(def)) if def.generics.is_some())
     }
 
     /// Checks if generic arguments are compatible.
@@ -664,7 +634,9 @@ impl TypeChecker {
     ///
     /// A parameter a declaration in scope introduces accepts only itself, or a
     /// parameter whose `extends` bounds lead to it. A name nothing declares is
-    /// an inference slot a call fills in, and accepts what meets its bound.
+    /// an inference slot a call fills in, and accepts what meets its bound. An
+    /// argument a value left open (`Slot.Empty`) is held at any parameter: the
+    /// place it is stored at names it.
     fn check_generic_in_t1(
         &self,
         name1: &str,
@@ -673,7 +645,7 @@ impl TypeChecker {
         context: &Context,
     ) -> bool {
         if let TypeKind::Generic(name2, bounds2) = &t2.kind {
-            if name1 == name2 || Self::bound_reaches(name1, bounds2) {
+            if name1 == name2 || is_open_argument(name2) || Self::bound_reaches(name1, bounds2) {
                 return true;
             }
             if Self::is_declared_parameter(name1, context)

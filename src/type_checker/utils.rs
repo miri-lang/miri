@@ -3226,12 +3226,15 @@ impl TypeChecker {
             .or_else(|| array_literal_for_a_collection_help(value, expected))
             .or_else(|| atomic_readback_help(found));
         // Only the conversion help names an edit determined by the two types.
-        let (help, repair) = match specific {
-            Some(help) => (help, None),
-            None => (
-                self.conversion_help(expected, found),
-                self.cast_repair(expected, found, value),
-            ),
+        let (help, related, repair) = match specific {
+            Some(help) => (help, Vec::new(), None),
+            None => {
+                let (help, related) = match self.disagreeing_use_help(value, expected) {
+                    Some((help, note)) => (help, vec![note]),
+                    None => (self.conversion_help(expected, found), Vec::new()),
+                };
+                (help, related, self.cast_repair(expected, found, value))
+            }
         };
         self.push_type_mismatch(
             DiagnosticCode::TypTypeMismatch,
@@ -3239,10 +3242,7 @@ impl TypeChecker {
             value.span,
             TypeSides::of(expected, found),
             help,
-            MismatchExtras {
-                repair,
-                ..MismatchExtras::default()
-            },
+            MismatchExtras { repair, related },
         );
     }
 

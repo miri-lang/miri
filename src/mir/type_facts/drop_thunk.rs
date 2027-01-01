@@ -82,16 +82,13 @@ pub(crate) fn drop_thunk(
     }
     // A generic value typed with no arguments at all is released through
     // the shared body, which skips every field written at a parameter. In
-    // a body that leaves parameters open that is the body's own value. In
-    // a concrete body the only such value is a payload-less enum variant
-    // written where no location names an instantiation
-    // (`let n = Holder.Nothing`): the checker refuses to store a payload
-    // into a binding typed that way, so nothing is skipped. Anything else
-    // typed bare there was built at no instantiation, and releasing it
-    // would leak what its parameter-typed fields hold.
+    // a body that leaves parameters open that is the body's own value. A
+    // concrete body holds none: the checker types every value there at its
+    // arguments, a variant naming none of them (`Holder.Nothing`) at open
+    // ones. A value typed bare there was built at no instantiation, and
+    // releasing it would leak what its parameter-typed fields hold.
     let Some(arg_exprs) = type_args.filter(|args| !args.is_empty()) else {
-        let is_enum = matches!(facts.definitions().get(name), Some(TypeDefinition::Enum(_)));
-        if open_params.is_empty() && !is_enum {
+        if open_params.is_empty() {
             return Err(DropThunkRefusal(format!(
                 "a `{name}` value is released in a concrete body with no type arguments, \
                  so the fields written at its parameters would never be released"
@@ -443,6 +440,20 @@ mod tests {
             panic!("a bare generic class in a concrete body must be reported");
         };
         assert!(message.contains("no type arguments"), "{message}");
+    }
+
+    #[test]
+    fn an_open_argument_of_another_type_leaves_the_parameter_unbound() {
+        // `'T` names no parameter of any code, so `Duo<String, 'T>` is the
+        // `Duo<String, B>` the registry records.
+        let args = [type_arg(TypeKind::String), type_argument(generic("'T"))];
+        assert_eq!(
+            choose(&facts(), "Duo", Some(&args)).ok(),
+            Some(DropThunk::PerInstantiation(vec![
+                ty(TypeKind::String),
+                generic("B")
+            ]))
+        );
     }
 
     #[test]

@@ -221,22 +221,13 @@ pub(crate) fn type_arguments_noun(count: usize) -> &'static str {
 impl TypeChecker {
     /// Whether `ty` is a variant's type that leaves part of itself for the
     /// location its value is stored at to choose: an open argument
-    /// (`Result<'T, String>`), an absent optional's `void?`, or a generic enum
-    /// written with no arguments, as a payload-free variant is typed. An open
-    /// call's slot is not one: the call is bound where its result is stored.
-    pub(crate) fn leaves_its_type_open(&self, ty: &Type, context: &Context) -> bool {
-        let is_open_enum = |name: &str| {
-            let definition = context
-                .resolve_type_definition(name)
-                .or_else(|| self.type_table.global_type_definitions.get(name));
-            matches!(definition, Some(TypeDefinition::Enum(def)) if def.generics.is_some())
-        };
+    /// (`Result<'T, String>`, or the `Slot<'T>` of a payload-free variant) or
+    /// an absent optional's `void?`. An open call's slot is not one: the call
+    /// is bound where its result is stored.
+    pub(crate) fn leaves_its_type_open(&self, ty: &Type) -> bool {
         spells_a_type(&ty.kind, &|kind| {
             if let TypeKind::Generic(name, _) = kind {
                 return parameter_written_as(name) != name;
-            }
-            if let TypeKind::Custom(name, None) = kind {
-                return is_open_enum(name);
             }
             is_absent_placeholder(kind)
         })

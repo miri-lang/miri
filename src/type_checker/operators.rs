@@ -1250,6 +1250,12 @@ impl TypeChecker {
             let inner_ty = inner.as_ref().clone();
             if self.are_compatible(&inner_ty, right, context) {
                 Ok(inner_ty)
+            } else if matches!(inner_ty.kind, TypeKind::Void) {
+                Err(format!(
+                    "Type mismatch in '??': the left side holds only `None`, but default value \
+                     is {}",
+                    spelled(right)
+                ))
             } else {
                 Err(format!(
                     "Type mismatch in '??': Option contains {}, but default value is {}",

@@ -1626,11 +1626,11 @@ enum Slot<T>
     Full(Tag<T>)
 "#;
 
-/// A payload-less variant names no arguments, so `s` is held at none and
-/// released through the shared thunk of `Slot`. Given a `Full`, that thunk
-/// releases the `Tag<int>` through Tag's shared thunk, whose hook runs once.
+/// A payload-less variant names no arguments, so the `Full` stored into `s`
+/// names them: `s` is a `Slot<int>`, whose thunk releases the `Tag<int>`
+/// through Tag's hook, once.
 #[test]
-fn a_value_held_with_no_arguments_given_a_payload_runs_the_shared_drop_hook_once() {
+fn a_value_written_with_no_arguments_given_a_payload_runs_its_drop_hook_once() {
     let source = format!(
         "{SLOT_OF_TAG}\n{}",
         r#"
@@ -1753,8 +1753,7 @@ fn main()
 }
 
 /// `Box`, a generic class every container question of which reads only a
-/// field, and `Slot`, whose method is compiled at its open parameter where it
-/// holds a list and a set of `Box<T>`.
+/// field, and `Slot`, whose method holds a list and a set of `Box<T>`.
 const SLOT_OF_BOXES: &str = r#"use system.collections.list
 use system.collections.set
 
@@ -1792,19 +1791,23 @@ enum Slot<T>
                 return l.get(0).n * 1000 + c.get(1).n * 10 + s.length()
 "#;
 
-/// A list and a set held where `Box`'s parameter is open order, copy and
-/// match their elements through the class's shared thunks, so those are
-/// emitted, with the shared bodies they call, and nothing is left behind.
+/// The payload a store gives `s` names its type, so its method's list and set
+/// order, copy and match their elements as they do for a binding declared
+/// `Slot<int>`: the set holds the two equal boxes as one. Called on `empty`,
+/// which nothing names, the method is compiled at the open parameter, where
+/// the containers ask through the class's shared thunks, and nothing is left
+/// behind either.
 #[test]
-fn containers_held_at_a_generic_class_open_parameter_ask_through_its_shared_bodies() {
+fn containers_of_a_payload_a_store_names_ask_at_its_instance() {
     let source = format!(
         "{SLOT_OF_BOXES}\n{}",
         r#"
 fn main()
+    let empty = Slot.Empty
     var s = Slot.Empty
     s = Slot.Full(Box<int>(1, 4))
-    println(f"{s.count()}")
+    println(f"{s.count()} {empty.count()}")
 "#
     );
-    assert_heap_guard_output(&source, "5092");
+    assert_heap_guard_output(&source, "5091 0");
 }

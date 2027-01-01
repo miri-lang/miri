@@ -44,7 +44,7 @@
 
 use crate::ast::bounds::{Bound, Bounds};
 use crate::ast::factory as ast_factory;
-use crate::ast::factory::make_type;
+use crate::ast::factory::{make_type, type_open_argument};
 use crate::ast::type_arguments::{value_argument, TypeArgKind, TypeArgument};
 use crate::ast::types::{
     is_unresolved, written_vec_dim, BuiltinCollectionKind, Type, TypeKind, HASH_METHOD_NAME,
@@ -2918,13 +2918,10 @@ impl TypeChecker {
                 return self.optional_at(type_args.as_deref());
             }
             if variant_types.is_empty() {
-                // A payload-less variant of a generic enum carries no
-                // value to infer the arguments from, and the enum's own name
-                // is bound bare, so this yields the bare enum — which then
-                // fails against any annotation naming an instantiation
-                // (`let n Holder<int> = Holder.Nothing`). A variant carrying a
-                // payload infers through the function type built below; this
-                // branch needs the expected type instead.
+                // A payload-less variant carries no value to infer the enum's
+                // arguments from, so it leaves each one open, as a variant
+                // carrying a payload leaves those its payload does not name.
+                let type_args = type_args.or_else(|| self.open_type_arguments(def));
                 return make_type(TypeKind::Custom(enum_name.to_string(), type_args));
             }
 
@@ -2962,6 +2959,18 @@ impl TypeChecker {
             );
         }
         make_type(TypeKind::Error)
+    }
+
+    /// The type arguments of the enum `def` with every one left open, or
+    /// `None` for an enum that declares no parameter.
+    fn open_type_arguments(
+        &self,
+        def: &crate::type_checker::context::EnumDefinition,
+    ) -> Option<Vec<TypeArgument>> {
+        let generics = def.generics.as_ref()?;
+        let open = (generics.iter())
+            .map(|generic| self.create_type_argument(type_open_argument(&generic.name)));
+        Some(open.collect())
     }
 
     fn infer_member_enum_variant(

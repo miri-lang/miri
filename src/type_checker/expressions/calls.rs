@@ -56,6 +56,7 @@ use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::diagnostics::RepairRequest;
 use crate::error::syntax::Span;
+use crate::type_checker::binding_refinement::PlaceUse;
 use crate::type_checker::call_instantiation::{type_arguments_noun, GenericCall, ParameterBound};
 use crate::type_checker::context::{resolve_method_source, Context, MethodSource, TypeDefinition};
 use crate::type_checker::diagnostics::spelled;
@@ -65,6 +66,7 @@ use crate::type_checker::function_analysis::NestedCapture;
 use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{free_function_owner, GenericBodyId};
 use crate::type_checker::launch_rules::called_kernel;
+use crate::type_checker::open_slots::OpenSlots;
 use crate::type_checker::statements::declarations::field_initialization::must_be_set;
 use crate::type_checker::type_mismatch::TypeSides;
 use crate::type_checker::utils::is_zero_fillable_element;
@@ -317,8 +319,7 @@ impl TypeChecker {
         if !waiting {
             return;
         }
-        let bound =
-            self.bound_by_inferred_arguments(literals, positional_args, named_args, context);
+        let bound = self.bound_by_inferred_arguments(literals, positional_args, named_args);
         for (position, (value, ty)) in positional_args.iter_mut().enumerate() {
             if ty.is_none() {
                 let slot = ArgumentSlot::Positional(position);
@@ -792,10 +793,10 @@ impl TypeChecker {
         let Some(receiver_ty) = self.get_type(receiver.id).cloned() else {
             return;
         };
-        let slots = self.inference_slots_of(&receiver_ty, context);
-        if slots.is_empty() {
+        if OpenSlots::of(&receiver_ty, context).len() == 0 {
             return;
         }
+        let slots = self.inference_slots_of(&receiver_ty, context);
         let named = named_args.iter().filter_map(|(name, value, ty)| {
             let param = func_data.params.iter().find(|param| &param.name == name)?;
             Some((param, (*value, ty.clone())))
@@ -808,13 +809,15 @@ impl TypeChecker {
         for (param, (arg, arg_ty)) in arguments {
             let arg_ty = &arg_ty;
             let param_ty = self.resolve_type_expression(&param.typ, context);
+            let stored = PlaceUse::Stored(Some(arg));
+            if self.refine_binding_to_hold(receiver, &param_ty, arg_ty, stored, context) {
+                continue;
+            }
             let binds_a_receiver_slot = self
                 .inference_slots_bound_by(&param_ty, arg_ty, context)
                 .iter()
                 .any(|slot| slots.contains(slot));
-            if binds_a_receiver_slot
-                && !self.refine_binding_to_hold(receiver, &param_ty, arg_ty, context)
-            {
+            if binds_a_receiver_slot {
                 self.refuse_binding_an_inference_slot(
                     &param_ty,
                     arg_ty,
@@ -2328,13 +2331,7 @@ impl TypeChecker {
     ) {
         let span = site.span;
         if func_data.generics.is_some() {
-            self.bind_generics_from_arguments(
-                func_data,
-                positional_args,
-                named_args,
-                generic_map,
-                context,
-            );
+            self.bind_generics_from_arguments(func_data, positional_args, named_args, generic_map);
         }
         let mut pos_iter = positional_args.iter();
         let mut places = CallPlaces::default();
@@ -2385,10 +2382,9 @@ impl TypeChecker {
                         &mut places,
                         context,
                     );
-                } else if !self.accepts_value_at(&concrete_param_type, &arg_type, arg_expr, context)
-                {
-                    let mismatch = (&concrete_param_type, arg_type);
-                    self.report_argument_mismatch(&param.name, mismatch, arg_expr, span);
+                } else {
+                    let passed = (&concrete_param_type, arg_type);
+                    self.check_argument(&param.name, passed, arg_expr, site, context);
                 }
                 if let (false, Some(arg)) = (param.is_out, arg_expr) {
                     places.lend(arg);
@@ -2456,10 +2452,9 @@ impl TypeChecker {
         positional_args: &[(&Expression, Type)],
         named_args: &HashMap<String, (&Expression, Type, Span)>,
         generic_map: &mut HashMap<String, Type>,
-        context: &Context,
     ) {
         let arguments = arguments_by_parameter(func_data, positional_args, named_args, Some);
-        self.bind_generics_from_pairs(func_data, arguments, generic_map, context);
+        self.bind_generics_from_pairs(func_data, arguments, generic_map);
     }
 
     /// Bind the type parameters of `func_data` from `arguments`, each of its
@@ -2470,7 +2465,6 @@ impl TypeChecker {
         func_data: &crate::ast::types::FunctionTypeData,
         arguments: Vec<(&Parameter, &Expression, &Type)>,
         generic_map: &mut HashMap<String, Type>,
-        context: &Context,
     ) {
         let marked: HashMap<String, Type> = generic_parameter_names(func_data)
             .unwrap_or_default()
@@ -2485,7 +2479,7 @@ impl TypeChecker {
         // does, so `mix(0.0, 1.0, t)` takes `t`'s width as `0.0 + t` does.
         let (open, closed): (Vec<_>, Vec<_>) = arguments
             .into_iter()
-            .partition(|(_, _, argument)| self.leaves_its_type_open(argument, context));
+            .partition(|(_, _, argument)| self.leaves_its_type_open(argument));
         let (literals, values): (Vec<_>, Vec<_>) = closed
             .into_iter()
             .partition(|(_, value, _)| super::binary::is_number_literal(value));
@@ -2544,6 +2538,32 @@ impl TypeChecker {
             ) {
                 self.bind_value_generics(&inner, &inner_arg, marked, generic_map);
             }
+        }
+    }
+
+    /// Check the argument `arg_expr` against the parameter `param_name`, with
+    /// `passed` holding the parameter's type and the argument's. One the
+    /// receiver's type refuses only because the receiver was written holding
+    /// nothing but `None` (`xs.push(Some(1))` after `var xs = List([None])`)
+    /// names that type instead.
+    fn check_argument(
+        &mut self,
+        param_name: &str,
+        passed: (&Type, Type),
+        arg_expr: Option<&Expression>,
+        site: OutSite<'_>,
+        context: &mut Context,
+    ) {
+        let (param_type, arg_type) = (passed.0, &passed.1);
+        if self.accepts_value_at(param_type, arg_type, arg_expr, context) {
+            return;
+        }
+        let names_receiver = site.receiver.zip(arg_expr).is_some_and(|(receiver, arg)| {
+            let stored = PlaceUse::Stored(Some(arg));
+            self.refine_binding_to_hold(receiver, param_type, arg_type, stored, context)
+        });
+        if !names_receiver {
+            self.report_argument_mismatch(param_name, passed, arg_expr, site.span);
         }
     }
 

@@ -2,10 +2,10 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! A variant carrying no payload gives nothing to infer the enum's type
-//! arguments from, so it is typed as the bare enum — the enum with its
-//! instantiation not yet known. Wherever the slot it is written into names an
-//! instantiation, that is the answer; a variant carrying a payload infers the
-//! same thing from the payload instead.
+//! arguments from, so it is typed with each one left open. Wherever the slot it
+//! is written into names an instantiation, that is the answer; a variant
+//! carrying a payload infers the same thing from the payload instead, and a
+//! binding written without a type takes it from a later use.
 //!
 //! The stdlib's `Option` never hit this because `None` is special-cased, which
 //! is why a user-written enum with a `Nothing` was unusable in every annotated

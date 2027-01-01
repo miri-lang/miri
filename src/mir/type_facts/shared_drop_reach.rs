@@ -23,12 +23,12 @@
 //!   thunk of an instantiation storing a member at a parameter inference left
 //!   unbound.
 //!
-//! An enum is held at no arguments at all where a variant carrying no payload,
-//! which names none (`Slot.Empty`), gave the value its type. Its shared thunk
-//! releases whichever variant the value holds by then, and that carries a
-//! payload only where a variant carrying one was built somewhere, at any
-//! arguments, and stored into it. So held, it releases the payloads of the
-//! variants a compiled body builds, and no other.
+//! An enum is held at nothing but open arguments (`Slot<'T>`) where a variant
+//! naming none of them (`Slot.Empty`) gave the value its type, and no use of it
+//! named one: the type checker types a value given a payload at the arguments
+//! that payload names. So such a value holds a variant built at open arguments,
+//! and its shared thunk releases the payloads of those a compiled body builds,
+//! and no other.
 //!
 //! So reading what the compiled bodies hold and build, closed over what the
 //! thunks they reach release, finds every type whose shared thunk can run and
@@ -55,12 +55,12 @@
 //! ([`SharedDropReach::runs_shared_body`]).
 
 use super::drop_instantiations::{
-    assigned_rvalues, declared_member_types, held_types, stored_member_types,
+    assignments, declared_member_types, held_types, stored_member_types,
 };
 use super::element_identity::element_instantiation_arguments;
 use crate::ast::statement::DROP_HOOK_NAME;
-use crate::ast::type_arguments::{type_argument, TypeArgument};
-use crate::ast::types::{Type, TypeKind};
+use crate::ast::type_arguments::{argument_type, type_argument, TypeArgument};
+use crate::ast::types::{is_open_argument, Type, TypeKind};
 use crate::mir::instantiation::instantiation_argument;
 use crate::mir::instantiation::shape::{
     constructor_parts, instance_type_depth, is_partially_bound_instantiation,
@@ -98,12 +98,13 @@ pub struct SharedDropReach {
     /// The generic types a value that may hold any member is released
     /// through the shared thunk of.
     shared: HashSet<String>,
-    /// The generic enums a value held at no arguments is released through
-    /// the shared thunk of, which releases the payloads of the variants a
-    /// recorded body builds.
-    held_bare: HashSet<String>,
-    /// The variants of each generic enum a recorded body builds.
-    built_variants: HashMap<String, HashSet<String>>,
+    /// The generic enums a value held at nothing but open arguments is
+    /// released through the shared thunk of, which releases the payloads of
+    /// the variants a recorded body builds so.
+    held_unnamed: HashSet<String>,
+    /// The variants of each generic enum a recorded body builds at nothing
+    /// but open arguments.
+    built_unnamed: HashMap<String, HashSet<String>>,
     /// The generic types whose shared hook the thunk of an instantiation
     /// runs, its arguments naming no hook of the instance's own.
     hooked_instances: HashSet<String>,
@@ -145,10 +146,10 @@ impl SharedDropReach {
     }
 
     /// Record `body`, a body the program compiles: every value it holds is
-    /// released at the arguments it is held at, and every variant it builds
-    /// may be stored into a value of its enum held at no arguments.
+    /// released at the arguments it is held at, and every variant it builds at
+    /// nothing but open arguments may be one such a value of its enum holds.
     pub fn record_body(&mut self, definitions: &HashMap<String, TypeDefinition>, body: &Body) {
-        for (name, variant) in built_variants(body) {
+        for (name, variant) in variants_built_unnamed(body) {
             self.record_built_variant(definitions, name, variant);
         }
         for ty in held_types(body) {
@@ -177,7 +178,7 @@ impl SharedDropReach {
     /// Whether a value is released through the shared drop thunk of the
     /// generic type `name`.
     pub fn runs_shared_thunk(&self, name: &str) -> bool {
-        self.shared.contains(name) || self.held_bare.contains(name)
+        self.shared.contains(name) || self.held_unnamed.contains(name)
     }
 
     /// Whether the shared drop hook of the generic type `name` runs: from its
@@ -267,22 +268,22 @@ impl SharedDropReach {
         match instantiation(definitions, name, arg_exprs) {
             Some(args) => self.follow(definitions, name, args),
             None if held == Held::DeclaredOnly => {}
-            None if arg_exprs.is_none() && is_generic_enum(definitions, name) => {
-                self.reach_shared_bare(definitions, name);
+            None if names_no_argument(arg_exprs) && is_generic_enum(definitions, name) => {
+                self.reach_shared_unnamed(definitions, name);
             }
             None => self.reach_shared(definitions, name),
         }
     }
 
-    /// Mark the shared thunk of the enum `name` as run by a value held at no
-    /// arguments, and walk the payloads it releases there: those of every
-    /// variant a recorded body builds.
-    fn reach_shared_bare(&mut self, definitions: &HashMap<String, TypeDefinition>, name: &str) {
-        if self.held_bare.contains(name) {
+    /// Mark the shared thunk of the enum `name` as run by a value held at
+    /// nothing but open arguments, and walk the payloads it releases there:
+    /// those of every variant a recorded body builds so.
+    fn reach_shared_unnamed(&mut self, definitions: &HashMap<String, TypeDefinition>, name: &str) {
+        if self.held_unnamed.contains(name) {
             return;
         }
-        self.held_bare.insert(name.to_string());
-        let built: Vec<String> = (self.built_variants.get(name).into_iter().flatten())
+        self.held_unnamed.insert(name.to_string());
+        let built: Vec<String> = (self.built_unnamed.get(name).into_iter().flatten())
             .cloned()
             .collect();
         for variant in &built {
@@ -290,21 +291,21 @@ impl SharedDropReach {
         }
     }
 
-    /// Record that a body builds `variant` of the enum `name`: a value of it
-    /// held at no arguments may now hold it, so where one is, its payloads
-    /// are released.
+    /// Record that a body builds `variant` of the enum `name` at nothing but
+    /// open arguments: a value of it held so may now hold it, so where one is,
+    /// its payloads are released.
     fn record_built_variant(
         &mut self,
         definitions: &HashMap<String, TypeDefinition>,
         name: &str,
         variant: &str,
     ) {
-        let is_known = (self.built_variants.get(name)).is_some_and(|built| built.contains(variant));
+        let is_known = (self.built_unnamed.get(name)).is_some_and(|built| built.contains(variant));
         if is_known || !is_generic_enum(definitions, name) {
             return;
         }
-        (self.built_variants.entry(name.to_string()).or_default()).insert(variant.to_string());
-        if self.held_bare.contains(name) {
+        (self.built_unnamed.entry(name.to_string()).or_default()).insert(variant.to_string());
+        if self.held_unnamed.contains(name) {
             self.release_variant(definitions, name, variant);
         }
     }
@@ -418,13 +419,33 @@ fn is_generic_enum(definitions: &HashMap<String, TypeDefinition>, name: &str) ->
     matches!(definitions.get(name), Some(TypeDefinition::Enum(def)) if def.generics.is_some())
 }
 
-/// Every enum variant `body` builds, by the enum's name and the variant's.
-fn built_variants(body: &Body) -> impl Iterator<Item = (&str, &str)> {
-    assigned_rvalues(body).filter_map(|rvalue| {
+/// Whether `arg_exprs` are all arguments a value left open (`'T`), so that no
+/// use of the value named one.
+fn names_no_argument(arg_exprs: Option<&[TypeArgument]>) -> bool {
+    let is_unnamed =
+        |ty: &Type| matches!(&ty.kind, TypeKind::Generic(name, _) if is_open_argument(name));
+    arg_exprs.is_some_and(|arguments| {
+        (arguments.iter()).all(|argument| argument_type(argument).is_some_and(is_unnamed))
+    })
+}
+
+/// Every enum variant `body` builds at nothing but open arguments, by the
+/// enum's name and the variant's. A construction carries no arguments of its
+/// own, so they are read off the local it is written to whole; one written
+/// into a part of a local is taken for one.
+fn variants_built_unnamed(body: &Body) -> impl Iterator<Item = (&str, &str)> {
+    assignments(body).filter_map(|(place, rvalue)| {
         let Rvalue::Aggregate(AggregateKind::Enum(name, variant), _) = rvalue else {
             return None;
         };
-        Some((&**name, &**variant))
+        let held = (place.projection.is_empty())
+            .then(|| body.local_decls.get(place.local.0))
+            .flatten();
+        let names_one = held.is_some_and(|decl| {
+            matches!(&decl.ty.kind, TypeKind::Custom(held, arguments)
+                if held.as_str() == &**name && !names_no_argument(arguments.as_deref()))
+        });
+        (!names_one).then_some((&**name, &**variant))
     })
 }
 

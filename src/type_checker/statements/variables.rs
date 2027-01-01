@@ -769,7 +769,13 @@ impl TypeChecker {
             let open_calls = self.open_generic_call_mark();
             let declared_literal = self.declared_literal(decl, context);
             self.note_stored_kernel_call(init, context);
-            let inferred = self.infer_expression_at(init, declared_literal, context);
+            // A binding a use refined is built at the refined type, as it is
+            // at a written one.
+            let refined = (decl.typ.is_none())
+                .then(|| self.refined_binding_type(init))
+                .flatten();
+            let built_at = declared_literal.or_else(|| refined.clone());
+            let inferred = self.infer_expression_at(init, built_at, context);
             let reported = self.diagnostics.errors.len();
             self.demand_value(init);
             context.in_gpu_resident_initializer = outer_resident;
@@ -786,12 +792,7 @@ impl TypeChecker {
             if decl.typ.is_none() && self.refuse_open_generic_calls_since(open_calls) {
                 return make_type(TypeKind::Error);
             }
-            if let Some(refined) = decl
-                .typ
-                .is_none()
-                .then(|| self.refined_binding_type(init))
-                .flatten()
-            {
+            if let Some(refined) = refined {
                 return self.settle_refined_binding(init, refined, inferred, context);
             }
             inferred

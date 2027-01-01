@@ -100,6 +100,7 @@ pub use iteration_plan::{IterationPlan, PositionalAccess, ProtocolWalk, Rendered
 pub(crate) use operators::{is_ordering_op, named_class, ValueOrdering, ValueStepping};
 pub(crate) mod lent_results;
 pub mod open_consumption;
+mod open_slots;
 pub mod out_positions;
 pub(crate) mod pattern_coverage;
 mod reached_instantiations;
