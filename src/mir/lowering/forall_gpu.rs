@@ -61,6 +61,7 @@ use crate::type_checker::utils::AcceleratorBindingKind;
 
 use super::context::{LoweringContext, NameBinding};
 use super::expression::lower_expression;
+use super::field_groups::LoweredWrites;
 use super::gpu_frame::{
     create_frame_input_zeros, frame_uniform_param_count, push_frame_input_params,
 };
@@ -1438,7 +1439,10 @@ fn emit_gpu_launch_nd(
 /// The names `body` writes, through a store, an atomic builtin or an `out`
 /// argument (the type checker's record says which arguments are), wherever in
 /// the body the write sits.
-fn collect_written_captures(body: &Statement, outs: &dyn OutArgumentQuery) -> HashSet<String> {
+pub(super) fn collect_written_captures(
+    body: &Statement,
+    outs: &dyn OutArgumentQuery,
+) -> HashSet<String> {
     let mut written = HashSet::new();
     visit_buffer_writes(body, outs, &mut |name, _| {
         written.insert(name.to_string());
@@ -1480,7 +1484,7 @@ fn buffer_has_atomic_element(kind: &TypeKind) -> bool {
     )
 }
 
-fn is_gpu_buffer_capture(kind: &TypeKind) -> bool {
+pub(super) fn is_gpu_buffer_capture(kind: &TypeKind) -> bool {
     match kind {
         TypeKind::Array(..) | TypeKind::List(..) => true,
         TypeKind::Custom(name, Some(args)) => {
@@ -1927,7 +1931,7 @@ fn collect_kernel_captures(
     span: Span,
 ) -> Result<KernelCaptures, LoweringError> {
     let capture_names = collect_outer_captures(body, loop_vars, ctx);
-    let written = collect_written_captures(body, &ctx.type_checker.out_arguments);
+    let written = collect_written_captures(body, &LoweredWrites { ctx });
     let mut captures = KernelCaptures::default();
     for name in capture_names {
         let source = capture_source(ctx, &name, span)?;

@@ -17,7 +17,10 @@
 //! and a read of the struct whole builds it from its fields, each a host read
 //! of a gpu binding the readback pass fences.
 
-use crate::ast::expression::Expression;
+use std::rc::Rc;
+
+use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::gpu_writes::OutArgumentQuery;
 use crate::ast::place_path::{field_binding_name, member_names};
 use crate::ast::statement::VariableDeclaration;
 use crate::ast::types::{Type, TypeKind};
@@ -39,7 +42,7 @@ use super::variable::emit_gpu_activation;
 /// The fields a gpu-resident binding of `ty` holds as bindings of their own,
 /// each with the type it is stored at, in layout order; `None` when `ty`
 /// groups no fields.
-fn grouped_fields(ctx: &LoweringContext, ty: &Type) -> Option<Vec<(String, Type)>> {
+pub(super) fn grouped_fields(ctx: &LoweringContext, ty: &Type) -> Option<Vec<(String, Type)>> {
     let TypeKind::Custom(name, args) = &ty.kind else {
         return None;
     };
@@ -156,17 +159,98 @@ fn store_field(
     Ok(())
 }
 
-/// The local of the field binding the place `member` names, when the type
-/// checker recorded it as one (`bloom.spots`).
+/// The local of the field binding the place `member` names (`bloom.spots`):
+/// its root has no local of its own, and the field has one under the name of
+/// its binding. That holds of a gpu-resident struct this body declares, and of
+/// a parameter a copy specialized for its gpu-resident arguments takes as its
+/// fields, which the type checker, reading the body once for every caller,
+/// records no field binding of.
 pub(crate) fn field_binding_local(ctx: &LoweringContext, member: &Expression) -> Option<Local> {
-    use crate::ast::gpu_writes::OutArgumentQuery;
-    if !ctx.type_checker.out_arguments.names_field_binding(member) {
+    let (root, field) = member_names(member)?;
+    if ctx.resolve_name(root).is_some() {
         return None;
     }
-    let (root, field) = member_names(member)?;
     match ctx.resolve_name(&field_binding_name(root, field))? {
         NameBinding::Local(local) => Some(*local),
         NameBinding::ElementSlot(_) => None,
+    }
+}
+
+/// Whether `name` names a gpu-resident struct or class lowered as its fields:
+/// it has no local of its own, and its fields' bindings are in sight.
+pub(super) fn names_field_group(ctx: &LoweringContext, name: &str) -> bool {
+    let fields = field_binding_name(name, "");
+    ctx.resolve_name(name).is_none()
+        && (ctx.named_bindings()).any(|(bound, _)| bound.starts_with(&fields))
+}
+
+/// The locals of the fields of the gpu-resident struct or class `value` names
+/// whole, in layout order; `None` when it names none.
+pub(super) fn group_field_locals(ctx: &LoweringContext, value: &Expression) -> Option<Vec<Local>> {
+    let ExpressionKind::Identifier(name, None) = &value.node else {
+        return None;
+    };
+    (group_field_bindings(ctx, name, value)?.iter())
+        .map(|field| match ctx.resolve_name(field)? {
+            NameBinding::Local(local) => Some(*local),
+            NameBinding::ElementSlot(_) => None,
+        })
+        .collect()
+}
+
+/// The names the struct or class `name`, of type `ty` and held in `locals` as
+/// its fields, is read by: each field's binding name with its local.
+pub(super) fn field_names(
+    ctx: &LoweringContext,
+    (name, locals): (&str, &[Local]),
+    ty: Option<&Type>,
+) -> Vec<(Rc<str>, NameBinding)> {
+    let fields = ty
+        .and_then(|ty| grouped_fields(ctx, ty))
+        .unwrap_or_default();
+    (fields.iter().zip(locals))
+        .map(|((field, _), local)| {
+            let binding = field_binding_name(name, field);
+            (Rc::from(binding), NameBinding::Local(*local))
+        })
+        .collect()
+}
+
+/// The local of the gpu-resident binding `expr` names: a loose binding, or a
+/// field of a gpu-resident struct or class. `None` for anything else; an
+/// element slot is an element of a host collection.
+pub(super) fn gpu_binding_local(ctx: &LoweringContext, expr: &Expression) -> Option<Local> {
+    let local = match &expr.node {
+        ExpressionKind::Identifier(name, _) => match ctx.resolve_name(name)? {
+            NameBinding::Local(local) => *local,
+            NameBinding::ElementSlot(_) => return None,
+        },
+        _ => field_binding_local(ctx, expr)?,
+    };
+    (ctx.body.local_decls[local.0].residency == BindingResidency::Gpu).then_some(local)
+}
+
+/// The type checker's record of what each call of a body writes, answered for
+/// the body being lowered: a place names a field binding when this body holds
+/// one for it ([`field_binding_local`]).
+pub(super) struct LoweredWrites<'c, 't> {
+    pub(super) ctx: &'c LoweringContext<'t>,
+}
+
+impl OutArgumentQuery for LoweredWrites<'_, '_> {
+    fn binds_out(&self, call: &Expression, argument: &Expression) -> bool {
+        self.ctx
+            .type_checker
+            .out_arguments
+            .binds_out(call, argument)
+    }
+
+    fn runs_atomic_on(&self, call: &Expression, argument: &Expression) -> bool {
+        (self.ctx.type_checker.out_arguments).runs_atomic_on(call, argument)
+    }
+
+    fn names_field_binding(&self, member: &Expression) -> bool {
+        field_binding_local(self.ctx, member).is_some()
     }
 }
 

@@ -119,7 +119,54 @@ pub struct ResidencyFunctionCall {
     /// Each generic parameter of the function paired with the type the call
     /// instantiates it at; empty for a function that is not generic.
     pub type_args: Vec<(String, Type)>,
-    /// The device handle each positional argument carries, `None` for an
-    /// argument that is not a gpu-resident buffer.
-    pub arg_handles: Vec<Option<DeviceHandleId>>,
+    /// Where each argument lives, one entry per parameter of the function.
+    pub arguments: Vec<ArgumentResidency>,
+}
+
+/// Where an argument handed to a function specialized for its gpu-resident
+/// arguments lives.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ArgumentResidency {
+    /// A host value.
+    Host,
+    /// A gpu-resident binding, and its device handle.
+    Device(DeviceHandleId),
+    /// A gpu-resident struct or class handed as its fields, one operand each,
+    /// with the device handle each field's binding carries.
+    Fields(Vec<Option<DeviceHandleId>>),
+}
+
+impl ArgumentResidency {
+    /// The device handle each operand passed for `arguments` carries, in
+    /// operand order: one per argument, and one per field of a struct handed
+    /// as its fields.
+    pub fn handles(arguments: &[Self]) -> Vec<Option<DeviceHandleId>> {
+        let mut handles = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            match argument {
+                Self::Host => handles.push(None),
+                Self::Device(handle) => handles.push(Some(*handle)),
+                Self::Fields(fields) => handles.extend(fields),
+            }
+        }
+        handles
+    }
+
+    /// The device handles `arguments` carry, each with the position of its
+    /// argument: what the symbol of the copy compiled for them is named by. A
+    /// struct handed as its fields counts as the one argument it is, so two
+    /// calls handing the same buffers to different parameters name two copies.
+    pub fn named_by(arguments: &[Self]) -> Vec<(usize, DeviceHandleId)> {
+        let mut named = Vec::new();
+        for (position, argument) in arguments.iter().enumerate() {
+            match argument {
+                Self::Host => {}
+                Self::Device(handle) => named.push((position, *handle)),
+                Self::Fields(fields) => {
+                    named.extend(fields.iter().flatten().map(|handle| (position, *handle)));
+                }
+            }
+        }
+        named
+    }
 }

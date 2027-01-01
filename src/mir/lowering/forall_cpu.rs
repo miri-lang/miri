@@ -16,15 +16,25 @@
 //! bound and before the first pass: an inner range is never asked again while
 //! an outer one steps, and a name in a bound means the binding outside the loop.
 
+use std::rc::Rc;
+
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::statement::{Statement, VariableDeclaration};
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::RangeExpressionType;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
-use crate::mir::{Discriminant, Local, Operand, Place, Rvalue, Terminator, TerminatorKind};
+use crate::mir::body::BindingResidency;
+use crate::mir::{
+    Discriminant, Local, Operand, Place, Rvalue, Statement as MirStatement,
+    StatementKind as MirStatementKind, Terminator, TerminatorKind,
+};
 
 use super::context::{LoweringContext, NameBinding};
+use super::field_groups::LoweredWrites;
+use super::forall_gpu::{
+    collect_outer_captures, collect_written_captures, is_gpu_buffer_capture, push_assign,
+};
 use super::integer_ranges::{
     forall_bound, refuse_invalid_forall_range, ForallBounds, RangeAdvance,
 };
@@ -400,36 +410,112 @@ fn build_sequential_loop_dimension(
     })
 }
 
-/// Checks if a forall body contains any references to GPU-resident variables.
-///
-/// Returns true if the body captures any identifiers that resolve to
-/// gpu-resident locals. Returns false if any capture is unresolved or
-/// non-gpu-resident. Used by MIR routing to determine whether a bare
-/// `forall` should dispatch to GPU or CPU backend.
-pub(crate) fn body_has_gpu_resident_capture(
+/// Whether a plain `forall` over `vars` runs on the device: whether its body
+/// names a gpu-resident binding from outside it, the question the type
+/// checker asks of the same names. A gpu-resident struct or class has no local
+/// of its own, its fields do, so its name is one when its fields are bound.
+pub(crate) fn names_gpu_binding(
     ctx: &LoweringContext,
     body: &Statement,
-    bound_var_names: &[&str],
+    vars: &[VariableDeclaration],
 ) -> bool {
-    let mut bound_set = std::collections::HashSet::new();
-    for name in bound_var_names {
-        bound_set.insert(name.to_string());
-    }
-
-    let captures = crate::ast::captures::collect_free_identifiers_excluding(body, &bound_set);
-
-    for name in captures {
-        match ctx.resolve_name(&name) {
+    let bound = vars.iter().map(|var| var.name.clone()).collect();
+    crate::ast::captures::collect_free_identifiers_excluding(body, &bound)
+        .iter()
+        .any(|name| match ctx.resolve_name(name) {
             Some(NameBinding::Local(local)) => {
-                let residency = ctx.body.local_decls[local.0].residency;
-                if matches!(residency, crate::mir::body::BindingResidency::Gpu) {
-                    return true;
-                }
+                ctx.body.local_decls[local.0].residency == BindingResidency::Gpu
             }
             // An element slot is an element of a host collection.
-            Some(NameBinding::ElementSlot(_)) | None => {}
+            Some(NameBinding::ElementSlot(_)) => false,
+            None => super::field_groups::names_field_group(ctx, name),
+        })
+}
+
+/// Lowers a plain `forall` over `vars` on the host, when it only reads the
+/// fields of structs this body is lent and writes a host buffer: each field is
+/// copied to the host before the first pass, as `let h = s.spots` copies it.
+/// Answers whether it did; nothing is emitted otherwise.
+///
+/// A launch hands a host buffer its kernel writes back to nobody, and the
+/// function holding such a loop runs when every argument is a host value, so
+/// being lent a gpu-resident struct does not stop it.
+///
+/// TODO: these copies are a hidden read-back, where a buffer crosses between
+/// host and device only by an assignment. Refuse the host array at the call
+/// that hands it to a function compiled for its device arguments, with the
+/// repair `gpu let hb = h` and `h = d` to read a result back, and remove this.
+pub(crate) fn lower_forall_over_lent_fields(
+    ctx: &mut LoweringContext,
+    span: &Span,
+    vars: &[VariableDeclaration],
+    iterable: &Expression,
+    body: &Statement,
+) -> Result<bool, LoweringError> {
+    let Some(fields) = lent_fields_read_for_the_host(ctx, body, vars) else {
+        return Ok(false);
+    };
+    ctx.push_scope();
+    let mut shadowed = Vec::with_capacity(fields.len());
+    for (name, field) in fields {
+        let held = copy_to_host(ctx, field, *span);
+        let name: Rc<str> = Rc::from(name);
+        let previous = ctx.shadow_name(name.clone(), NameBinding::Local(held));
+        shadowed.push((name, previous));
+    }
+    let lowered = lower_forall_cpu(ctx, span, vars, iterable, body);
+    for (name, previous) in shadowed {
+        ctx.restore_name(name, previous);
+    }
+    ctx.pop_scope(*span);
+    lowered.map(|()| true)
+}
+
+/// The gpu-resident bindings `body` names, by name, when each is a field of a
+/// struct this body is lent and only reads, and `body` writes a host buffer.
+fn lent_fields_read_for_the_host(
+    ctx: &LoweringContext,
+    body: &Statement,
+    vars: &[VariableDeclaration],
+) -> Option<Vec<(String, Local)>> {
+    let written = collect_written_captures(body, &LoweredWrites { ctx });
+    let mut fields = Vec::new();
+    let mut writes_host_buffer = false;
+    for name in collect_outer_captures(body, vars, ctx) {
+        let Some(NameBinding::Local(local)) = ctx.resolve_name(&name) else {
+            continue;
+        };
+        let decl = &ctx.body.local_decls[local.0];
+        let is_written = written.contains(&name);
+        match decl.residency {
+            BindingResidency::Gpu if is_written || !is_lent_field(ctx, &name, *local) => {
+                return None;
+            }
+            BindingResidency::Gpu => fields.push((name, *local)),
+            BindingResidency::Host => {
+                writes_host_buffer |= is_written && is_gpu_buffer_capture(&decl.ty.kind);
+            }
         }
     }
+    (writes_host_buffer && !fields.is_empty()).then_some(fields)
+}
 
-    false
+/// Whether `name`, held in `local`, is a field of a struct this body is lent.
+fn is_lent_field(ctx: &LoweringContext, name: &str, local: Local) -> bool {
+    name.contains('.') && ctx.body.is_lent_param(local)
+}
+
+/// A host copy of the gpu-resident binding `binding`, released with the
+/// innermost scope.
+fn copy_to_host(ctx: &mut LoweringContext, binding: Local, span: Span) -> Local {
+    let ty = ctx.body.local_decls[binding.0].ty.clone();
+    let held = ctx.push_temp(ty, span);
+    ctx.push_statement(MirStatement {
+        kind: MirStatementKind::StorageLive(Place::new(held)),
+        span,
+    });
+    ctx.register_scope_temp(held);
+    let read = Rvalue::Use(Operand::Copy(Place::new(binding)));
+    push_assign(ctx, held, read, span);
+    held
 }

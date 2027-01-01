@@ -46,6 +46,7 @@ pub mod enum_positions;
 pub mod error_paths;
 pub mod evaluation_order;
 pub mod field_buffers;
+pub mod field_placement;
 pub mod float_infinity;
 pub mod forall_const_bounds;
 pub mod forall_param_atomics;

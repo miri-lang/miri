@@ -27,29 +27,16 @@ use super::stored_values::StoredValue;
 use super::{lower_expression, LoweringContext};
 use crate::error::lowering::LoweringError;
 
-/// Fence outstanding device writes and copy the gpu binding `initializer` names
-/// back to its host value, for a read the readback pass cannot see: one that
-/// hands the binding to a runtime call as an argument, as `g.slice(range)` does.
-/// Any other expression, and a host binding, emits nothing.
+/// Fence outstanding device writes and copy the gpu binding `binding` back to
+/// its host value, for a read the readback pass cannot see: one that hands the
+/// binding to a runtime call as an argument, as `g.slice(range)` does.
 pub(crate) fn emit_cross_residency_readback(
     ctx: &mut LoweringContext,
-    initializer: Option<&Expression>,
+    binding: crate::mir::Local,
     span: Span,
 ) {
-    let Some(Expression {
-        node: ExpressionKind::Identifier(name, _),
-        ..
-    }) = initializer
-    else {
-        return;
-    };
-    let src_local = match ctx.resolve_name(name) {
-        Some(NameBinding::Local(local)) => *local,
-        // An element slot is an element of a host collection: nothing to read back.
-        Some(NameBinding::ElementSlot(_)) | None => return,
-    };
     ctx.current_block =
-        crate::mir::residency::append_readback(&mut ctx.body, ctx.current_block, src_local, span);
+        crate::mir::residency::append_readback(&mut ctx.body, ctx.current_block, binding, span);
 }
 
 /// Opens a fresh activation of `handle`, so this execution of a `gpu`
