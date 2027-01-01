@@ -378,6 +378,10 @@ impl TypeChecker {
         let implicit_return_type =
             &self.width_tail_literals(expected, implicit_return_type, body, context);
 
+        // TODO: an indented body carries no span of its own, so `body.span` puts
+        // both refusals below at 1:1: a lambda declared to return `int` whose
+        // indented body ends on a call returning nothing. They should point at
+        // the body's last expression, which `lambda_tail_expression` names.
         if !is_void_expected && is_void_implicit {
             let ends_with_return = self.body_ends_with_return(body)
                 || self.check_returns(body)

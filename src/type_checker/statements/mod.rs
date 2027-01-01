@@ -667,9 +667,11 @@ impl TypeChecker {
         let expr_type = &self
             .build_at_declared(expr, expr_type, &return_type, context)
             .unwrap_or_else(|| expr_type.clone());
-        // TODO: a block `match` carries no span of its own, so one whose arms
-        // agree on a type the function does not return is refused at 1:1. The
-        // parser has to give the expression the span it covers.
+        // TODO: a block `match` carries no span of its own, nor does the one an
+        // `if let` is read as, so one whose arms agree on a type the function
+        // does not return, such as an `if let` ending a function on a call
+        // that returns nothing with an `else` that returns, is refused at 1:1.
+        // The parser has to give the expression the span it covers.
         if !self.accepts_value_at(&return_type, expr_type, Some(expr), context) {
             self.refuse_return_type(&return_type, expr_type, expr.span);
         }
