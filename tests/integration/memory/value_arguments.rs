@@ -72,13 +72,13 @@ class Box
     fn bump()
         self.v = V(x: self.v.x + 100.0, y: self.v.y + 100.0)
 
-fn read_after(b Box, a V) float
+fn read_after(b out Box, a V) float
     b.bump()
     a.x
 
 fn main()
-    let b = Box(v: V(x: 1.0, y: 2.0))
-    let r = read_after(b, b.v)
+    var b = Box(v: V(x: 1.0, y: 2.0))
+    let r = read_after(out b, b.v)
     println(f"{r} {b.v.x}")
 "#,
         "1.0 101.0",

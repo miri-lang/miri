@@ -138,41 +138,46 @@ class Gen<T> implements Source<T>
                 return 1
             None: return 0
 
-fn use_int(s Source<int>) String
+fn use_int(s out Source<int>) String
     let e = None
     let a = s.put(Some(4)) + s.put(None) + s.put(e)
     let x = s.next()
     let y = s.next()
     return f"{a} {x ?? -1} {y ?? -1}"
 
-fn use_p(s Source<P>) String
+fn use_p(s out Source<P>) String
     let a = s.put(P(x: 3)) + s.put(None)
     match s.next()
         Some(p): return f"{a} {p.x}"
         None: return f"{a} none"
 
-fn use_oi(s Source<int?>) String
+fn use_oi(s out Source<int?>) String
     let a = s.put(Some(None)) + s.put(None)
     match s.next()
         Some(i): return f"{a} some {i == None}"
         None: return f"{a} none"
 
-fn use_node(s Source<Node>) String
+fn use_node(s out Source<Node>) String
     let a = s.put(Node(v: 2)) + s.put(None)
     match s.next()
         Some(n): return f"{a} {n.v}"
         None: return f"{a} none"
 
-fn use_f(s Source<float>) String
+fn use_f(s out Source<float>) String
     let a = s.put(2.5) + s.put(None)
     return f"{a} {s.next() ?? 0.0}"
 
 fn main()
-    println(use_int(Gen<int>(items: List<int>())))
-    println(use_p(Gen<P>(items: List<P>())))
-    println(use_oi(Gen<int?>(items: List<int?>())))
-    println(use_node(Gen<Node>(items: List<Node>())))
-    println(use_f(Gen<float>(items: List<float>())))
+    var ints Source<int> = Gen<int>(items: List<int>())
+    println(use_int(out ints))
+    var ps Source<P> = Gen<P>(items: List<P>())
+    println(use_p(out ps))
+    var ois Source<int?> = Gen<int?>(items: List<int?>())
+    println(use_oi(out ois))
+    var nodes Source<Node> = Gen<Node>(items: List<Node>())
+    println(use_node(out nodes))
+    var fs Source<float> = Gen<float>(items: List<float>())
+    println(use_f(out fs))
 "#,
         "1 4 -1\n1 3\n1 some true\n1 2\n1 2.5",
     );

@@ -1381,7 +1381,7 @@ class Holder
     fn wipe()
         self.items.clear()
 
-fn probe(h Holder, xs [Box]) int
+fn probe(h out Holder, xs [Box]) int
     let x = xs[0]
     h.wipe()
     x.v
@@ -1453,8 +1453,9 @@ fn test_an_element_lent_to_a_function_that_writes_it_borrows_it() {
 use system.collections.list
 
 fn grow(r [int]) int
-    r.push(9)
-    r.length()
+    var own = r
+    own.push(9)
+    own.length()
 
 fn t() int
     var grid = List([List([1, 2]), List([3])])

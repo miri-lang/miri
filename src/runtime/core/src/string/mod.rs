@@ -13,6 +13,8 @@
 //! - [`inspection`] — FFI functions for querying string properties (length, contains, etc.).
 //! - [`transformation`] — FFI functions that produce new strings (concat, trim, replace, etc.).
 //! - [`conversion`] — FFI functions for converting primitive types to strings.
+//! - [`pieces`] — FFI functions that count a string's pieces or lines and read one.
+//! - [`piece_walk`] — Piece positions found without a rescan per step.
 
 pub(crate) mod char_index;
 mod constructors;
@@ -21,6 +23,7 @@ mod core;
 mod format_spec;
 mod inspection;
 mod operations;
+mod piece_walk;
 mod pieces;
 mod transformation;
 

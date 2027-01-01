@@ -202,12 +202,12 @@ class Box
         self.v = x
         return 0
 
-fn poke(b Box) int
+fn poke(b out Box) int
     return b.set(99)
 
 fn main()
-    let b = Box(v: 1)
-    showi(b.v, poke(b))
+    var b = Box(v: 1)
+    showi(b.v, poke(out b))
 "#,
         ),
         "<1>",

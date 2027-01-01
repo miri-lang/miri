@@ -63,6 +63,11 @@ impl CapturedMentions {
         self.mentions
             .insert(id, CapturedMention { binding, source });
     }
+
+    /// Whether the expression `id` mentions a captured binding.
+    pub(super) fn contains(&self, id: usize) -> bool {
+        self.mentions.contains_key(&id)
+    }
 }
 
 /// A write to a captured value that would be lost when the call ends.

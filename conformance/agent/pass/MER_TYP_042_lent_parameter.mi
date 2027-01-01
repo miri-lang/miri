@@ -1,0 +1,11 @@
+// summary: Accepted counterpart of MER_TYP_042: the parameter is declared out, so the push lands in the caller's list.
+// expect-stdout: 1
+use system.collections.list
+
+fn fill(xs out [int])
+    xs.push(1)
+
+fn main()
+    var ys = List<int>()
+    fill(out ys)
+    println(f"{ys.length()}")

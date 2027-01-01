@@ -404,13 +404,13 @@ use system.collections.list
 class H
     var l List<int>
 
-fn grow(h H, a int, b int) int
-    h.l.push(a)
-    return a - b
+    fn grow(a int, b int) int
+        self.l.push(a)
+        return a - b
 
 fn main()
     let h = H(l: List([5, 4, 3, 2, 1, 9, 8, 7]))
-    let s = h.l.sorted_by(fn(a int, b int) int: grow(h, a, b))
+    let s = h.l.sorted_by(fn(a int, b int) int: h.grow(a, b))
     println(f"{s.length()} {s[0]} {s[7]} {h.l.length() > 8}")
 "#,
         "8 1 9 true",

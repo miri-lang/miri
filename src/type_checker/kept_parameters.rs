@@ -456,6 +456,10 @@ fn collect_kept_method(
 /// the copies of a generic owner's method binding one of the owner's type
 /// parameters to one, or a function or method binding one of its own to
 /// one, is refused at those copies ([`OpenRefusal`]).
+///
+/// NOTE: a lambda and a nested function are not decided here, so one returning
+/// or storing its own `out` resource compiles. The value then has two names
+/// and its hook still runs once, since each name holds a counted reference.
 fn kept_caller_place(
     decl: &FunctionDeclarationData,
     (function, owner): (&FunctionId, Option<&str>),

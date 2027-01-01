@@ -248,7 +248,7 @@ class H
     fn replace()
         self.items = List([9, 9, 9, 9])
 
-fn total(l [int], hh H) int
+fn total(l [int], hh out H) int
     var s = 0
     for i in 0..l.length()
         hh.replace()
@@ -256,8 +256,8 @@ fn total(l [int], hh H) int
     s
 
 fn main()
-    let h = H(List([1, 2, 3, 4, 5, 6, 7, 8]))
-    println(f"{total(h.items, h)}")
+    var h = H(List([1, 2, 3, 4, 5, 6, 7, 8]))
+    println(f"{total(h.items, out h)}")
     println(f"{h.items.length()}")
 "#,
         "36\n4",

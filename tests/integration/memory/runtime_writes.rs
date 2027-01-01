@@ -42,8 +42,9 @@ use system.collections.list
 runtime "core" fn miri_rt_list_sort_by(l [int], f fn(int, int) int)
 
 fn sort_desc(l [int]) int
-    miri_rt_list_sort_by(l, fn(a int, b int) int: b - a)
-    return l[0]
+    var own = l
+    miri_rt_list_sort_by(own, fn(a int, b int) int: b - a)
+    return own[0]
 
 fn main()
     var l = List([1, 3, 2])

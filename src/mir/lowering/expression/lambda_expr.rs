@@ -336,6 +336,11 @@ fn closure_context<'a>(
 
     // Local 0: return value — allocated directly in body before context creation.
     lambda_body.new_local(LocalDecl::new(ret_ty.clone(), span));
+    // An `out` parameter is the caller's place, written back on return; the
+    // environment pointer ahead of the parameters is never `out`.
+    lambda_body.signature.out_params = std::iter::once(false)
+        .chain(closure.params.iter().map(|param| param.is_out))
+        .collect();
 
     // NOTE: all param locals (1, 2, ...) are allocated via push_param, NOT new_local,
     // so the LoweringContext sees them as proper parameters.

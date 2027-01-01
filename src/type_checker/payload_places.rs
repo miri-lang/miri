@@ -280,7 +280,22 @@ impl TypeChecker {
                     (self.loop_binding_entry(binding, context)).map(|_| entry_refusal(spellings))
                 }
             },
-            Err(refusal) => Some(refusal_of(refusal, spellings, context)),
+            Err(refusal) => {
+                let refused = refusal_of(refusal, spellings, context);
+                let lent_root = if let Refusal::ImmutableRoot(
+                    root,
+                    ImmutableBinding::LentParameter,
+                ) = refusal
+                {
+                    self.declare_out_repair(root, context)
+                } else {
+                    None
+                };
+                Some(PayloadRefusal {
+                    repair: refused.repair.or(lent_root),
+                    ..refused
+                })
+            }
         }
     }
 

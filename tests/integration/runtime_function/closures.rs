@@ -123,13 +123,13 @@ runtime "core" fn miri_rt_list_sort_by(l [int], f fn(int, int) int)
 class H
     var l List<int>
 
-fn grow(h H, a int, b int) int
-    h.l.push(a)
-    return a - b
+    fn grow(a int, b int) int
+        self.l.push(a)
+        return a - b
 
 fn main()
     let h = H(l: List([5, 4, 3, 2, 1, 9, 8, 7]))
-    miri_rt_list_sort_by(h.l, fn(a int, b int) int: grow(h, a, b))
+    miri_rt_list_sort_by(h.l, fn(a int, b int) int: h.grow(a, b))
     println(f"{h.l.length()} {h.l[0]}")
 "#,
         "the list was changed by the closure it was being sorted with",

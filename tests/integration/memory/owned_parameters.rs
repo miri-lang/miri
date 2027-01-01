@@ -793,13 +793,13 @@ class ListSink implements Sink
 
     public fn size() int: self.items.length()
 
-fn fill(s Sink, items [int]): s.put(items)
+fn fill(s out Sink, items [int]): s.put(items)
 
 fn main()
     let kept = List([1, 2])
     let alias = kept
-    let sink = ListSink()
-    fill(sink, kept)
+    var sink Sink = ListSink()
+    fill(out sink, kept)
     alias.push(3)
     let direct = List([4])
     let other = direct

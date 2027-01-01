@@ -39,8 +39,9 @@ use system.io
 use system.collections.list
 
 fn grow(xs [int]) (int, [int])
-    xs.push(xs.length())
-    (xs.length(), xs)
+    var own = xs
+    own.push(own.length())
+    (own.length(), own)
 
 fn main()
     var s = List<int>()

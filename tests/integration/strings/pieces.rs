@@ -2,8 +2,8 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! `s.pieces(sep)` and `s.lines()` hand out the pieces of a string one at a
-//! time, from a cursor over the source, instead of building a list of all of
-//! them the way `split` does.
+//! time, scanning the source as they are read, instead of building a list of
+//! all of them the way `split` does.
 
 use super::utils::*;
 
@@ -91,6 +91,23 @@ println(show("a\r"))
 println(show("é\nü\r\n日本"))
 "#,
         "0:\n1:[a]\n1:[a]\n2:[a][b]\n2:[a][b]\n1:[]\n2:[][]\n3:[a][][b]\n1:[x\ry]\n1:[a\r]\n3:[é][ü][日本]",
+    );
+}
+
+/// The pieces of each line, as the language reference walks them: the inner
+/// loop reads a value the outer loop's binding hands out.
+#[test]
+fn test_the_pieces_of_each_line_are_walked_in_a_loop_over_the_lines() {
+    assert_runs_with_output(
+        r#"
+use system.io
+
+let text = "a,b\nc\n,d,\n"
+for line in text.lines()
+    for field in line.pieces(",")
+        println(f"[{field}]")
+"#,
+        "[a]\n[b]\n[c]\n[]\n[d]\n[]",
     );
 }
 

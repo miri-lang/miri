@@ -863,12 +863,12 @@ class A_b
     fn keep(t Tag)
         self.held = t
 
-fn run(a A, t Tag)
+fn run(a out A, t Tag)
     a.b_keep(t)
     println(t.name)
 
-let a = A()
-run(a, Tag("kept"))
+var a = A()
+run(out a, Tag("kept"))
 "#,
         "kept",
     );

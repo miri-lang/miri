@@ -34,12 +34,12 @@ class Dog extends Animal
 fn a_list_is_invariant_in_its_element_type() {
     let code = format!(
         "{ANIMALS}
-fn fill(xs List<Animal>)
+fn fill(xs out List<Animal>)
     xs.push(Animal(5))
 
 fn main()
-    let xs = List<Dog>()
-    fill(xs)
+    var xs = List<Dog>()
+    fill(out xs)
 "
     );
     assert_compiler_error(
@@ -52,12 +52,12 @@ fn main()
 fn an_array_is_invariant_in_its_element_type() {
     let code = format!(
         "{ANIMALS}
-fn fill(xs Array<Animal, 1>)
+fn fill(xs out Array<Animal, 1>)
     xs.set(0, Animal(5))
 
 fn main()
-    let xs = Array<Dog, 1>(Dog(\"hello\"))
-    fill(xs)
+    var xs = Array<Dog, 1>(Dog(\"hello\"))
+    fill(out xs)
 "
     );
     assert_compiler_error(
@@ -88,12 +88,12 @@ fn main()
 fn a_map_is_invariant_in_its_value_type() {
     let code = format!(
         "{ANIMALS}
-fn fill(m Map<String, Animal>)
+fn fill(m out Map<String, Animal>)
     m.set(\"k\", Animal(5))
 
 fn main()
-    let m = Map<String, Dog>()
-    fill(m)
+    var m = Map<String, Dog>()
+    fill(out m)
 "
     );
     assert_compiler_error(
@@ -127,12 +127,12 @@ fn a_list_of_a_narrower_integer_is_not_a_list_of_a_wider_one() {
         r#"
 use system.collections.list
 
-fn fill(xs List<i64>)
+fn fill(xs out List<i64>)
     xs.push(1099511627776)
 
 fn main()
-    let xs = List<i8>()
-    fill(xs)
+    var xs = List<i8>()
+    fill(out xs)
 "#,
         "Type mismatch for argument 'xs': expected [i64], got [i8]",
     );
@@ -307,12 +307,12 @@ fn a_list_of_values_is_not_a_list_of_optionals() {
         r#"
 use system.collections.list
 
-fn fill(xs List<int?>)
+fn fill(xs out List<int?>)
     xs.push(None)
 
 fn main()
-    let xs = List<int>()
-    fill(xs)
+    var xs = List<int>()
+    fill(out xs)
 "#,
         "Type mismatch for argument 'xs': expected [int?], got [int]",
     );

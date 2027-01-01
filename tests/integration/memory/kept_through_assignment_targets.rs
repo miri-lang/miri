@@ -2,7 +2,7 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! A call written inside an assignment's target runs as a call anywhere
-//! else does. In `xs[slot(bag, p)] = v`, `cells[slot(bag, p)].n = v` or
+//! else does. In `xs[slot(out bag, p)] = v`, `cells[slot(out bag, p)].n = v` or
 //! `xs[bag.slot(p)] = v`, a `slot` keeping `p` consumes the caller's binding,
 //! so a later use is refused, and a function written that way is summarised
 //! as keeping `p`, so its own caller hands the resource over and the hook
@@ -41,7 +41,7 @@ class Grid
         self.cells = List([Cell(1), Cell(2)])
         self.nums = List([1, 2])
 
-fn slot(bag Bag, c Conn) int
+fn slot(bag out Bag, c Conn) int
     bag.items.push(c)
     return 0
 
@@ -67,7 +67,7 @@ fn put_compound_then_read(target: &str) -> String {
 fn put_with_then_read(target: &str, op: &str) -> String {
     with_bag(&format!(
         r#"
-fn put(bag Bag, p Conn)
+fn put(bag out Bag, p Conn)
     var xs = List([1, 2])
     var grid = List([List([1, 2])])
     var cells = List([Cell(1), Cell(2)])
@@ -78,7 +78,7 @@ fn put(bag Bag, p Conn)
 fn main()
     var bag = Bag()
     let c = Conn(1)
-    put(bag, c)
+    put(out bag, c)
     println(f"{{c.id}}")
 "#
     ))
@@ -93,7 +93,7 @@ fn main()
     var bag = Bag()
     var xs = List([1, 2])
     let c = Conn(1)
-    xs[slot(bag, c)] = 7
+    xs[slot(out bag, c)] = 7
     println(f"{c.id}")
 "#,
         ),
@@ -110,7 +110,7 @@ fn main()
     var bag = Bag()
     var xs = List([1, 2])
     let c = Conn(1)
-    xs[slot(bag, c)] = 7
+    xs[slot(out bag, c)] = 7
     println(f"{c.id}")
 "#,
         ),
@@ -137,7 +137,7 @@ fn main()
     );
 }
 
-/// `xs[slot(bag, c)] += 7` reads and writes the element the call picks: the
+/// `xs[slot(out bag, c)] += 7` reads and writes the element the call picks: the
 /// call keeps `c` there as in a plain store.
 #[test]
 fn an_argument_kept_by_a_call_in_a_compound_index_target_cannot_be_used_again() {
@@ -148,7 +148,7 @@ fn main()
     var bag = Bag()
     var xs = List([1, 2])
     let c = Conn(1)
-    xs[slot(bag, c)] += 7
+    xs[slot(out bag, c)] += 7
     println(f"{c.id}")
 "#,
         ),
@@ -159,7 +159,7 @@ fn main()
 #[test]
 fn a_parameter_kept_by_a_call_in_an_index_target_is_kept_by_the_function() {
     assert_compiler_error(
-        &put_then_read("xs[slot(bag, p)]"),
+        &put_then_read("xs[slot(out bag, p)]"),
         "'c' was consumed by 'put' and cannot be used again",
     );
 }
@@ -167,7 +167,7 @@ fn a_parameter_kept_by_a_call_in_an_index_target_is_kept_by_the_function() {
 #[test]
 fn a_parameter_kept_by_a_call_in_a_nested_index_target_is_kept_by_the_function() {
     assert_compiler_error(
-        &put_then_read("grid[0][slot(bag, p)]"),
+        &put_then_read("grid[0][slot(out bag, p)]"),
         "'c' was consumed by 'put' and cannot be used again",
     );
 }
@@ -175,7 +175,7 @@ fn a_parameter_kept_by_a_call_in_a_nested_index_target_is_kept_by_the_function()
 #[test]
 fn a_parameter_kept_by_a_call_in_the_index_of_a_field_target_is_kept_by_the_function() {
     assert_compiler_error(
-        &put_then_read("cells[slot(bag, p)].n"),
+        &put_then_read("cells[slot(out bag, p)].n"),
         "'c' was consumed by 'put' and cannot be used again",
     );
 }
@@ -183,7 +183,7 @@ fn a_parameter_kept_by_a_call_in_the_index_of_a_field_target_is_kept_by_the_func
 #[test]
 fn a_parameter_kept_by_a_call_in_a_field_path_target_is_kept_by_the_function() {
     assert_compiler_error(
-        &put_then_read("g.cells[slot(bag, p)].n"),
+        &put_then_read("g.cells[slot(out bag, p)].n"),
         "'c' was consumed by 'put' and cannot be used again",
     );
 }
@@ -201,15 +201,15 @@ fn a_parameter_kept_by_a_call_in_a_compound_index_target_is_kept_by_the_function
     assert_compiler_error(
         &with_bag(
             r#"
-fn put(bag Bag, p Conn)
+fn put(bag out Bag, p Conn)
     var xs = List([1, 2])
-    xs[slot(bag, p)] += 7
+    xs[slot(out bag, p)] += 7
     println(f"{xs[0]}")
 
 fn main()
     var bag = Bag()
     let c = Conn(1)
-    put(bag, c)
+    put(out bag, c)
     println(f"{c.id}")
 "#,
         ),
@@ -222,7 +222,7 @@ fn main()
 #[test]
 fn a_call_keeping_a_parameter_in_a_compound_index_target_is_named_in_the_chain() {
     assert_compiler_error(
-        &put_compound_then_read("xs[slot(bag, p)]"),
+        &put_compound_then_read("xs[slot(out bag, p)]"),
         "put \u{2192} calls slot (passes its argument)",
     );
 }
@@ -230,7 +230,7 @@ fn a_call_keeping_a_parameter_in_a_compound_index_target_is_named_in_the_chain()
 #[test]
 fn a_call_keeping_a_parameter_in_a_compound_nested_index_target_is_named_in_the_chain() {
     assert_compiler_error(
-        &put_compound_then_read("grid[0][slot(bag, p)]"),
+        &put_compound_then_read("grid[0][slot(out bag, p)]"),
         "put \u{2192} calls slot (passes its argument)",
     );
 }
@@ -238,7 +238,7 @@ fn a_call_keeping_a_parameter_in_a_compound_nested_index_target_is_named_in_the_
 #[test]
 fn a_call_keeping_a_parameter_in_a_compound_field_path_target_is_named_in_the_chain() {
     assert_compiler_error(
-        &put_compound_then_read("g.cells[slot(bag, p)].n"),
+        &put_compound_then_read("g.cells[slot(out bag, p)].n"),
         "put \u{2192} calls slot (passes its argument)",
     );
 }
@@ -246,7 +246,7 @@ fn a_call_keeping_a_parameter_in_a_compound_field_path_target_is_named_in_the_ch
 #[test]
 fn a_call_keeping_a_parameter_in_a_compound_index_of_a_field_target_is_named_in_the_chain() {
     assert_compiler_error(
-        &put_compound_then_read("g.nums[slot(bag, p)]"),
+        &put_compound_then_read("g.nums[slot(out bag, p)]"),
         "put \u{2192} calls slot (passes its argument)",
     );
 }
@@ -262,7 +262,7 @@ fn a_method_keeping_a_parameter_in_a_compound_index_target_is_named_in_the_chain
 #[test]
 fn a_call_keeping_a_parameter_in_an_index_target_is_named_in_the_chain() {
     assert_compiler_error(
-        &put_then_read("xs[slot(bag, p)]"),
+        &put_then_read("xs[slot(out bag, p)]"),
         "put \u{2192} calls slot (passes its argument)",
     );
 }
@@ -274,16 +274,16 @@ fn a_resource_kept_by_a_call_in_an_index_target_is_released_once_with_its_keeper
     assert_heap_guard_output(
         &with_bag(
             r#"
-fn put(bag Bag, p Conn)
+fn put(bag out Bag, p Conn)
     var cells = List([Cell(1), Cell(2)])
-    cells[slot(bag, p)].n = 7
+    cells[slot(out bag, p)].n = 7
     println(f"{cells[0].n}")
 
 fn main()
     var bag = Bag()
     if true
         let c = Conn(1)
-        put(bag, c)
+        put(out bag, c)
         println("put")
     println("after")
 "#,
@@ -325,19 +325,19 @@ fn a_parameter_kept_by_a_later_declared_call_in_a_target_is_kept_by_the_function
     assert_compiler_error(
         &with_bag(
             r#"
-fn put(bag Bag, p Conn)
+fn put(bag out Bag, p Conn)
     var xs = List([1, 2])
-    xs[stash(bag, p)] = 7
+    xs[stash(out bag, p)] = 7
     println(f"{xs[0]}")
 
-fn stash(bag Bag, c Conn) int
+fn stash(bag out Bag, c Conn) int
     bag.items.push(c)
     return 0
 
 fn main()
     var bag = Bag()
     let c = Conn(1)
-    put(bag, c)
+    put(out bag, c)
     println(f"{c.id}")
 "#,
         ),

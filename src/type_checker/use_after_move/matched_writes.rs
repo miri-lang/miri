@@ -59,11 +59,6 @@ use crate::type_checker::place_reads::value_spelling;
 
 use super::{argument_value, Consumed, ConsumedInfo, UseAfterMoveChecker};
 
-// TODO: a call lending the matched value to a function that writes it
-// through a mutating method (`reset(p)` where `reset` calls `x.clear()`) is
-// not a write here, because such a call does not yet write through to the
-// caller's place; once it does, it ends the payload bindings the same way.
-
 /// The scope of a place's root, which this pass leaves unread: it follows
 /// each binding by name through the scopes it walks.
 fn no_scope(_: &Expression) -> Option<usize> {

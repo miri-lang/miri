@@ -20,8 +20,9 @@
 //!
 //! Lies the type checker refuses cannot be built, so they have no cell: a
 //! method writing a parameter other than its receiver (an `equals` or
-//! `compare` writing `other`) and a closure writing an element it is handed
-//! are both refused as writes to an immutable binding.
+//! `compare` writing `other`) and a closure writing an element it is handed,
+//! itself or through a method that writes its receiver, are refused as writes
+//! to an immutable binding.
 //!
 //! The rule each entry point keeps, checked by reading the runtime:
 //!
@@ -44,6 +45,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::super::utils::assert_only_refusal;
 use crate::hook_check_pending::hook_checked_output;
 use crate::utils::{forced_run_args, miri_cmd};
 
@@ -800,8 +802,37 @@ fn a_sort_keeps_the_rule_when_compare_always_answers_greater() {
 
 #[test]
 fn a_sort_keeps_the_rule_when_compare_writes_the_element() {
-    let entries = all_but(&ORDER_ENTRY_POINTS, &[]);
+    let entries = all_but(&ORDER_ENTRY_POINTS, &["sorted_through_its_compare"]);
     assert_cell_keeps_the_rule(&COMPARE_WRITES_THE_ELEMENT, ORDER_FILL, 60, &entries);
+}
+
+/// A closure is lent the elements it orders, so the entry point left out above
+/// does not compile: its `compare` writes one of them.
+///
+/// NOTE: a closure declaring `a out Restless` would write the element, but
+/// `sorted_by` takes `fn(a T, b T) int`, and a function type cannot declare
+/// `out` yet, so no callback of that form can be passed.
+#[test]
+fn a_closure_ordering_by_a_compare_that_writes_its_lent_element_is_refused() {
+    let program = format!(
+        "use system.collections.list\n{}\nfn main()\n    let l = List([Restless(2), Restless(1)])\n    let s = l.sorted_by(fn(a Restless, b Restless) int: a.compare(b))\n    println(f\"{{s.length()}}\")\n",
+        COMPARE_WRITES_THE_ELEMENT.declaration
+    );
+    let refusal = assert_only_refusal(
+        "MER_TYP_042",
+        &program,
+        "a.compare(b)",
+        "'compare' writes 'a', a parameter its caller lends: only a parameter declared 'out' is written for the caller",
+    );
+    assert_eq!(
+        refusal.help.as_deref(),
+        Some("declare the parameter 'a' 'out' ('a out Restless') to write the caller's value, or copy it into a 'var' ('var copy = a') and write the copy")
+    );
+    assert!(
+        refusal.repair.is_none(),
+        "a closure's parameter agrees with the type it is passed as: {:?}",
+        refusal.repair
+    );
 }
 
 /// An element type with no order of its own, sorted by closures that lie.

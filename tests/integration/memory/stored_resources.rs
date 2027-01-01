@@ -2478,12 +2478,12 @@ fn a_parameter_pushed_two_optional_layers_deep_into_a_field_has_one_holder() {
 class Bag
     public var items List<Option<Token?>>
 
-fn add(b Bag, t Token)
+fn add(b out Bag, t Token)
     b.items.push(t)
 
 fn main()
     var b = Bag(items: List<Option<Token?>>())
-    add(b, Token(id: 5))
+    add(out b, Token(id: 5))
     println(f"n {b.items.length()}")
 "#,
         ),

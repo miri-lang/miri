@@ -10,8 +10,9 @@ fn test_set_passed_to_and_returned_from_function() {
 use system.collections.set
 
 fn modify_and_return_set(s Set<int>) Set<int>
-    s.add(99)
-    return s
+    var own = s
+    own.add(99)
+    return own
 
 fn main()
     let s = {1, 2, 3}

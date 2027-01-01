@@ -104,6 +104,38 @@ fn main()
 }
 
 #[test]
+fn a_payload_used_after_a_function_clears_the_matched_value_is_refused() {
+    let program = |marker: &str, call: &str, after: &str| {
+        format!(
+            r#"
+fn reset(x {marker}Pack)
+    x.clear() // WRITE
+
+fn main()
+    var p = Pack.Two(Token(id: 1), Token(id: 2))
+    match p
+        Pack.Two(a, _)
+            println(f"{{a.id}}")
+            reset({call}p)
+            {after}
+        Pack.Empty: println("none")
+"#
+        )
+    };
+    let used_after = r#"println(f"{a.id}") // USE"#;
+    assert_refused_use(&program("out ", "out ", used_after), "reset(out p)");
+    assert_refused_at(
+        &with_pack(&program("", "", used_after)),
+        "MER_TYP_042",
+        "WRITE",
+    );
+    assert_one_holder_output(
+        &with_pack(&program("out ", "out ", r#"println("done")"#)),
+        "1\npack dropped\nreleased 1\nreleased 2\ndone\npack dropped",
+    );
+}
+
+#[test]
 fn a_payload_used_after_the_matched_value_is_passed_out_is_refused() {
     assert_refused_use(
         r#"

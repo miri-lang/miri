@@ -19,7 +19,7 @@ use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::place_path::{path_links, path_root, PathLink};
 use crate::ast::statement::BindingResidency;
 use crate::ast::types::{atomic_buffer_element, vec_dim, Type, TypeKind};
-use crate::diagnostics::DiagnosticCode;
+use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::error::syntax::Span;
 use crate::error::type_error::TypeErrorKind;
 use crate::type_checker::body_writes::argument_value;
@@ -28,9 +28,7 @@ use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::loop_places::LoopEntry;
 use crate::type_checker::place_reads::{index_spelling, place_spelling, steps_below};
 use crate::type_checker::utils::{captured_buffer_element, is_gpu_buffer_element};
-use crate::type_checker::writable_places::{
-    let_to_var_repair, ImmutableBinding, PlaceRoot, Refusal,
-};
+use crate::type_checker::writable_places::{ImmutableBinding, PlaceRoot, Refusal};
 use crate::type_checker::TypeChecker;
 
 /// The rule every refusal of a root states.
@@ -240,13 +238,25 @@ impl TypeChecker {
                 )
             }
         };
-        let repair = match refusal {
-            Refusal::ImmutableRoot(name, ImmutableBinding::Let) => let_to_var_repair(name, context),
+        let repair = self.refused_out_argument_repair(refusal, context);
+        self.report_error_with_help_and_optional_repair(code, message, span, help, repair);
+    }
+
+    /// The edit that lets a call write the `out` argument `refusal` refuses,
+    /// where one edit of the root's declaration does.
+    fn refused_out_argument_repair(
+        &self,
+        refusal: Refusal<'_>,
+        context: &Context,
+    ) -> Option<RepairRequest> {
+        match refusal {
+            Refusal::ImmutableRoot(
+                name,
+                ImmutableBinding::Let | ImmutableBinding::LentParameter,
+            ) => self.immutable_binding_repair(name, context),
             Refusal::ImmutableRoot(
                 _,
-                ImmutableBinding::LentParameter
-                | ImmutableBinding::Constant
-                | ImmutableBinding::LoopBinding,
+                ImmutableBinding::Constant | ImmutableBinding::LoopBinding,
             )
             | Refusal::NotAPlace
             | Refusal::ImmutableField(_)
@@ -254,8 +264,7 @@ impl TypeChecker {
             | Refusal::DeviceResident(_)
             | Refusal::TupleSlot(_)
             | Refusal::LeadingRead(_) => None,
-        };
-        self.report_error_with_help_and_optional_repair(code, message, span, help, repair);
+        }
     }
 
     /// Withdraws the refusal to read an element of the gpu-resident root of

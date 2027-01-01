@@ -35,6 +35,12 @@ pub(crate) struct StatedWrites {
 }
 
 impl StatedWrites {
+    /// Whether the body an instance of exactly `owner` runs for `method`
+    /// states a write.
+    pub(super) fn is_run_by(&self, owner: &str, method: &str) -> bool {
+        self.run.get(owner, method).is_some()
+    }
+
     /// The fields a call of `method` on a value that is each of `owners`
     /// writes; `None` when no body states a write.
     pub(super) fn fields_of(&self, owners: &[String], method: &str) -> Option<WrittenFields> {

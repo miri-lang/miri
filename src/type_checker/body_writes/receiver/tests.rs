@@ -7,6 +7,7 @@ use super::*;
 use crate::ast::types::TypeKind;
 use crate::lexer::Lexer;
 use crate::parser::Parser;
+use crate::type_checker::context::{trait_lineage, TypeDefinition};
 
 fn parse(source: &str) -> crate::ast::Program {
     let mut lexer = Lexer::new(source);
@@ -196,7 +197,7 @@ class Bag implements Filling
 /// A class whose methods hand `self` on in every way but the ones that
 /// only read it.
 const ALIASES: &str = r#"
-fn consume(b Bag)
+fn consume(b out Bag)
     b.add(1)
 
 class Bag
@@ -215,7 +216,7 @@ class Bag
         miri_rt_list_reserve(self as Bag, capacity)
 
     fn hand_over()
-        consume(self)
+        consume(out self)
 
     fn capture() int
         let f = fn() int: miri_rt_list_len(self)
@@ -444,6 +445,82 @@ fn the_standard_library_collections_write_only_through_their_writers() {
             "List.{reader} in {list_readers:?}"
         );
     }
+}
+
+/// The `use` line of every module of the standard library but the preludes,
+/// which every program has.
+fn use_every_library_module() -> String {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib");
+    let mut pending = vec![root.clone()];
+    let mut modules = Vec::new();
+    while let Some(directory) = pending.pop() {
+        let entries = std::fs::read_dir(&directory)
+            .unwrap_or_else(|e| panic!("the stdlib directory {directory:?} reads: {e}"));
+        for path in entries.filter_map(|entry| entry.ok().map(|entry| entry.path())) {
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let is_source = path.extension().is_some_and(|extension| extension == "mi");
+            let Some(module) = path.strip_prefix(&root).ok().filter(|_| is_source) else {
+                continue;
+            };
+            let module = module
+                .with_extension("")
+                .to_string_lossy()
+                .replace('/', ".");
+            if !module.contains("prelude") {
+                modules.push(format!("use {module}\n"));
+            }
+        }
+    }
+    modules.sort();
+    modules.concat()
+}
+
+/// A call through a trait writes its receiver when the body of any type
+/// implementing the trait does, and a program may call only these on a value
+/// it was lent. A method that answers a question about its receiver is not
+/// among them: a library type that caches in one (`length` counting on the
+/// first call) makes every program lending the trait unable to ask. Keep
+/// what it remembers out of the value instead, as `StringPieces` does.
+#[test]
+fn a_library_trait_is_written_only_by_the_methods_whose_job_is_to_write() {
+    let source = format!("{}\nfn main()\n    return\n", use_every_library_module());
+    let checker = match crate::pipeline::Pipeline::new().frontend(&source) {
+        Ok(result) => result.type_checker,
+        Err(error) => panic!("the standard library should type-check: {error:?}"),
+    };
+    let definitions = &checker.type_table.global_type_definitions;
+    let mut asked = 0;
+    let mut writers = Vec::new();
+    for (name, definition) in definitions {
+        let TypeDefinition::Trait(definition) = definition else {
+            continue;
+        };
+        if !definition.module.starts_with("system") {
+            continue;
+        }
+        let receiver = CalledReceiver::Owned {
+            owner: name.clone(),
+            is_collection: false,
+        };
+        for (_, declaring) in trait_lineage(definitions, name) {
+            for method in declaring.methods.keys() {
+                asked += 1;
+                if (checker.receiver_writes.stated_fields(&receiver, method)).is_some() {
+                    writers.push(format!("{}.{method}", definition.name));
+                }
+            }
+        }
+    }
+    writers.sort();
+    writers.dedup();
+    assert_eq!(writers, ["Iterator.next"]);
+    assert!(
+        asked > 40,
+        "only {asked} methods of library traits were asked"
+    );
 }
 
 /// The methods MIR lowering intercepts by name and lowers to a write of the

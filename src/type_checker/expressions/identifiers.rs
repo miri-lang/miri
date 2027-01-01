@@ -350,10 +350,11 @@ impl TypeChecker {
             }
             let binding = context.read_binding(name, &info);
             self.read_bindings.insert(expr_id, binding);
+            let source = self.modules.current_source_override.as_ref();
             if info.is_constant {
-                let source = self.modules.current_source_override.as_ref();
                 self.constant_mentions.record(expr_id, source);
             }
+            self.lent_mentions.record(expr_id, &info, source);
             self.record_place_mention(expr_id, &info);
             if context.in_gpu_function && info.is_constant && !info.module_scope {
                 (self.fn_analysis.kernel_constants).insert(expr_id, info.clone());

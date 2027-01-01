@@ -68,7 +68,7 @@ fn a_list_parameter_is_written_through_the_standard_library_writers_only() {
     let source = r#"
 use system.collections.list
 
-fn writer(xs [int])
+fn writer(xs out [int])
     xs.push(1)
     xs.reverse()
 
@@ -76,7 +76,8 @@ fn reader(xs [int]) int
     xs.length() + xs[0]
 
 fn main()
-    writer(List([1]))
+    var xs = List([1])
+    writer(out xs)
     reader(List([1]))
 "#;
     assert_eq!(written(source), ["writer.xs"]);
@@ -92,14 +93,15 @@ use system.collections.list
 struct Holder
     items [int]
 
-fn writes(h Holder)
+fn writes(h out Holder)
     h.items.push(1)
 
 fn reads(h Holder) int
     h.items.length()
 
 fn main()
-    writes(Holder(items: List([1])))
+    var h = Holder(items: List([1]))
+    writes(out h)
     reads(Holder(items: List([1])))
 "#;
     assert_eq!(written(source), ["writes.h"]);
@@ -111,8 +113,8 @@ fn closures_and_nested_functions_are_judged_against_their_own_bodies() {
 use system.collections.list
 
 fn outer(xs [int]) int
-    let add = fn(ys [int]): ys.push(1)
-    fn inner(zs [int])
+    let add = fn(ys out [int]): ys.push(1)
+    fn inner(zs out [int])
         zs.push(2)
     xs.length()
 

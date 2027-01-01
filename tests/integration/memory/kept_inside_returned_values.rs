@@ -24,7 +24,7 @@ class Holder
     fn init()
         self.kept = List<Shown>()
 
-fn keep(h Holder, x Shown) int
+fn keep(h out Holder, x Shown) int
     h.kept.push(x)
     return h.kept.length()
 "#;
@@ -90,13 +90,13 @@ fn an_argument_a_returned_call_keeps_is_consumed_as_a_tail_calls_is() {
     assert_both_refuse(
         HOLDER,
         r#"
-fn via(h Holder, x Shown) int
-    {kw}keep(h, x)
+fn via(h out Holder, x Shown) int
+    {kw}keep(out h, x)
 
 fn main()
-    let h = Holder()
+    var h = Holder()
     let x = Shown(n: 1)
-    println(f"{via(h, x)}")
+    println(f"{via(out h, x)}")
     println(f"{x.n}")
 "#,
         "x",
@@ -109,14 +109,14 @@ fn a_branch_a_returned_call_keeps_consumes_both_bindings_as_a_tail_calls_does() 
     assert_both_refuse(
         HOLDER,
         r#"
-fn via(h Holder, x Shown, y Shown, c bool) int
-    {kw}keep(h, x if c else y)
+fn via(h out Holder, x Shown, y Shown, c bool) int
+    {kw}keep(out h, x if c else y)
 
 fn main()
-    let h = Holder()
+    var h = Holder()
     let x = Shown(n: 1)
     let y = Shown(n: 2)
-    println(f"{via(h, x, y, true)}")
+    println(f"{via(out h, x, y, true)}")
     println(f"{x.n}")
 "#,
         "x",
@@ -132,15 +132,15 @@ fn a_branch_a_returned_call_keeps_is_released_where_a_tail_calls_is() {
     assert_both_print(
         HOLDER,
         r#"
-fn via(h Holder, x Shown, y Shown, c bool) int
-    {kw}keep(h, x if c else y)
+fn via(h out Holder, x Shown, y Shown, c bool) int
+    {kw}keep(out h, x if c else y)
 
 fn main()
-    let h = Holder()
+    var h = Holder()
     if true
         let x = Shown(n: 1)
         let y = Shown(n: 2)
-        println(f"{via(h, x, y, true)}")
+        println(f"{via(out h, x, y, true)}")
         println("called")
     println("after")
 "#,
@@ -156,13 +156,13 @@ fn a_keeping_call_nested_in_a_returned_call_consumes_its_argument_as_in_a_tail()
 fn wrap(n int) int
     return n + 1
 
-fn via(h Holder, x Shown) int
-    {kw}wrap(keep(h, x))
+fn via(h out Holder, x Shown) int
+    {kw}wrap(keep(out h, x))
 
 fn main()
-    let h = Holder()
+    var h = Holder()
     let x = Shown(n: 1)
-    println(f"{via(h, x)}")
+    println(f"{via(out h, x)}")
     println(f"{x.n}")
 "#,
         "x",
@@ -175,14 +175,14 @@ fn an_argument_a_returned_call_through_a_function_value_takes_is_consumed_as_in_
     assert_both_refuse(
         HOLDER,
         r#"
-fn via(h Holder, x Shown) int
+fn via(h out Holder, x Shown) int
     let f = keep
-    {kw}f(h, x)
+    {kw}f(out h, x)
 
 fn main()
-    let h = Holder()
+    var h = Holder()
     let x = Shown(n: 1)
-    println(f"{via(h, x)}")
+    println(f"{via(out h, x)}")
     println(f"{x.n}")
 "#,
         "x",
@@ -238,17 +238,17 @@ fn a_keeping_call_in_a_returned_match_arms_statement_consumes_its_argument() {
     assert_both_refuse(
         HOLDER,
         r#"
-fn via(h Holder, x Shown, c bool) int
+fn via(h out Holder, x Shown, c bool) int
     {kw}match c
         true
-            let n = keep(h, x)
+            let n = keep(out h, x)
             n + 1
         false: 0
 
 fn main()
-    let h = Holder()
+    var h = Holder()
     let x = Shown(n: 1)
-    println(f"{via(h, x, true)}")
+    println(f"{via(out h, x, true)}")
     println(f"{x.n}")
 "#,
         "x",
@@ -261,7 +261,7 @@ fn a_keeping_method_a_returned_match_arm_calls_consumes_its_argument() {
     assert_both_refuse(
         HOLDER,
         r#"
-fn via(h Holder, x Shown, c bool) int
+fn via(h out Holder, x Shown, c bool) int
     {kw}match c
         true
             h.kept.push(x)
@@ -269,9 +269,9 @@ fn via(h Holder, x Shown, c bool) int
         false: 0
 
 fn main()
-    let h = Holder()
+    var h = Holder()
     let x = Shown(n: 1)
-    println(f"{via(h, x, true)}")
+    println(f"{via(out h, x, true)}")
     println(f"{x.n}")
 "#,
         "x",

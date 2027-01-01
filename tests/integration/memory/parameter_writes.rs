@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! A function that writes a collection, struct or tuple it was handed writes
-//! a value of its own: the caller's value is unchanged, whoever else shares
-//! it, and the write is seen by every later use inside the function. That
-//! holds for a write on the parameter itself and for one through a path
-//! starting at it — a field, a tuple element, a list element, a map entry —
-//! in a function, a method, a closure, a generic function or one called
-//! through a function value. An `out` parameter is the caller's binding, so a
-//! write through it lands in the caller's value, which another binding may
-//! still share.
+//! A function that copies a collection, struct or tuple it was lent into a
+//! binding of its own and writes that writes its own value: the caller's value
+//! is unchanged, whoever else shares it, and the write is seen by every later
+//! use inside the function. That holds for a write on the copy itself and for
+//! one through a path starting at it — a field, a tuple element, a list
+//! element, a map entry — in a function, a method, a closure, a generic
+//! function or one called through a function value. An `out` parameter is the
+//! caller's binding, so a write through it lands in the caller's value, which
+//! another binding may still share.
 
 use super::super::utils::*;
 
@@ -21,8 +21,9 @@ use system.io
 use system.collections.list
 
 fn f(xs [int]) int
-    xs.push(7)
-    return xs.length()
+    var own = xs
+    own.push(7)
+    return own.length()
 
 fn main()
     var a = List([1, 2, 3])
@@ -41,9 +42,10 @@ use system.io
 use system.collections.list
 
 fn grow(l [int])
-    l.push(1)
-    l.pop()
-    l.push(2)
+    var own = l
+    own.push(1)
+    own.pop()
+    own.push(2)
 
 fn main()
     var a = List([1, 2, 3])
@@ -63,7 +65,8 @@ use system.io
 use system.collections.list
 
 fn grow(l [int])
-    l.resize(6, 9)
+    var own = l
+    own.resize(6, 9)
 
 fn main()
     var a = List([1, 2, 3])
@@ -86,8 +89,9 @@ struct S
     items [int]
 
 fn f(s S) int
-    s.items.push(1)
-    return s.items.length()
+    var own = s
+    own.items.push(1)
+    return own.items.length()
 
 fn main()
     var a = List([1, 2])
@@ -107,8 +111,9 @@ use system.io
 use system.collections.list
 
 fn g(t ([int], int)) int
-    t.0.push(1)
-    return t.0.length()
+    var own = t
+    own.0.push(1)
+    return own.0.length()
 
 fn main()
     var a = List([1, 2])
@@ -130,8 +135,9 @@ use system.collections.list
 class K
     var n int
     fn add(xs [int]) int
-        xs.push(self.n)
-        return xs.length()
+        var own = xs
+        own.push(self.n)
+        return own.length()
 
 fn main()
     var a = List([1, 2, 3])
@@ -155,8 +161,9 @@ use system.collections.list
 fn main()
     var a = List([1, 2, 3])
     let f = fn(xs [int]) int
-        xs.push(7)
-        return xs.length()
+        var own = xs
+        own.push(7)
+        return own.length()
     var b = a
     let n = f(b)
     println(f"a={a.length()} {n}")
@@ -173,8 +180,9 @@ use system.io
 use system.collections.list
 
 fn add<T>(xs [T], v T) int
-    xs.push(v)
-    return xs.length()
+    var own = xs
+    own.push(v)
+    return own.length()
 
 fn main()
     var a = List([1, 2, 3])
@@ -194,8 +202,9 @@ use system.io
 use system.collections.list
 
 fn add(xs [int]) int
-    xs.push(1)
-    return xs.length()
+    var own = xs
+    own.push(1)
+    return own.length()
 
 fn apply(g fn([int]) int, l [int]) int
     return g(l)
@@ -218,8 +227,9 @@ use system.io
 use system.collections.map
 
 fn f(m Map<String, int>) int
-    m.set("z", 1)
-    return m.length()
+    var own = m
+    own.set("z", 1)
+    return own.length()
 
 fn main()
     var a = {"a": 1}
@@ -231,17 +241,16 @@ fn main()
     );
 }
 
-/// `a = step(a)` hands `step` a list nothing else holds, so the copy `step`
-/// takes is the caller's reference moved, and no write copies a list.
+/// An `out` parameter is the caller's list, which nothing else holds, so no
+/// write copies it.
 const STEP_AND_COUNT: &str = r#"
 use system.io
 use system.collections.list
 
-fn step(xs [int]) [int]
+fn step(xs out [int])
     xs.push(1)
-    return xs
 
-fn count(xs [int]) int
+fn count(xs out [int]) int
     xs.push(1)
     return xs.length()
 
@@ -249,13 +258,14 @@ fn main()
     var a = List([1, 2, 3])
     var i = 0
     while i < 1000
-        a = step(a)
+        step(out a)
         i += 1
     println(f"{a.length()}")
     var t = 0
     i = 0
     while i < 1000
-        t += count(List([1, 2]))
+        var pair = List([1, 2])
+        t += count(out pair)
         i += 1
     println(f"{t}")
 "#;
@@ -275,9 +285,10 @@ use system.io
 use system.collections.list
 
 fn fill(xs [int]) int
-    while xs.length() < 10
-        xs.push(0)
-    return xs.length()
+    var own = xs
+    while own.length() < 10
+        own.push(0)
+    return own.length()
 
 fn main()
     var a = List([1, 2, 3])
@@ -313,8 +324,9 @@ use system.io
 use system.collections.list
 
 fn f(g [[int]]) int
-    g[0].push(9)
-    return g[0].length()
+    var own = g
+    own[0].push(9)
+    return own[0].length()
 
 fn main()
     var grid = List([List([1, 2]), List([3])])
@@ -376,8 +388,9 @@ use system.io
 use system.collections.list
 
 fn inner(xs [int]) int
-    xs.push(1)
-    return xs.length()
+    var own = xs
+    own.push(1)
+    return own.length()
 
 fn outer(xs [int]) int
     return inner(xs)
@@ -399,9 +412,10 @@ use system.io
 use system.collections.list
 
 fn maybe(xs [int], w bool) int
+    var own = xs
     if w
-        xs.push(1)
-    return xs.length()
+        own.push(1)
+    return own.length()
 
 fn main()
     var a = List([1, 2, 3])
@@ -421,10 +435,11 @@ use system.io
 use system.collections.list
 
 fn r(xs [int], n int) int
+    var own = xs
     if n == 0
-        return xs.length()
-    xs.push(n)
-    return r(xs, n - 1)
+        return own.length()
+    own.push(n)
+    return r(own, n - 1)
 
 fn main()
     var a = List<int>()
@@ -451,14 +466,14 @@ struct S
     h Handle
     items [int]
 
-fn f(s S) int
+fn f(s out S) int
     s.items.push(1)
     return s.items.length()
 
 fn main()
     var s = S(h: Handle(id: 7), items: List([1, 2]))
     let keep = s.items
-    let n = f(s)
+    let n = f(out s)
     println(f"{keep.length()} {n}")
     println("end")
 "#,
@@ -478,8 +493,9 @@ use system.collections.list
 use system.collections.map
 
 fn f(m Map<String, [int]>) int
-    m["k"].push(1)
-    return m["k"].length()
+    var own = m
+    own["k"].push(1)
+    return own["k"].length()
 
 fn main()
     var m = Map<String, [int]>()
@@ -525,8 +541,9 @@ class Counter
         self.count = 0
 
 fn wipe(m Map<String, Counter>) int
-    m.clear()
-    return m.length() + 5
+    var own = m
+    own.clear()
+    return own.length() + 5
 
 fn main()
     var m = Map<String, Counter>()

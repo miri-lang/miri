@@ -1,0 +1,11 @@
+// expect: MER_TYP_042
+// summary: Triggers MER_TYP_042: a method that writes its receiver is called on a parameter the function was lent.
+use system.collections.list
+
+fn fill(xs [int])
+    xs.push(1)
+
+fn main()
+    var ys = List<int>()
+    fill(ys)
+    println(f"{ys.length()}")

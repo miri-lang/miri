@@ -179,6 +179,11 @@ const PROVOCATIONS: &[Provocation] = &[
         source: "fn bump(n out int)\n    n += 1\n\nfn main()\n    var k = 1\n    bump(k)\n    println(f\"{k}\")\n",
     },
     Provocation {
+        repair: RepairId::DeclareOutParameter,
+        code: "MER_TYP_042",
+        source: "fn fill(xs [int])\n    xs.push(1)\n\nfn main()\n    let ys = List<int>()\n    fill(ys)\n    println(f\"{ys.length()}\")\n",
+    },
+    Provocation {
         repair: RepairId::DropOutArgument,
         code: "MER_TYP_109",
         source: "fn show(n int)\n    println(f\"{n}\")\n\nfn main()\n    var k = 1\n    k += 1\n    show(out k)\n",

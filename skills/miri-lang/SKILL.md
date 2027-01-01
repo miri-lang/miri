@@ -200,6 +200,7 @@ The auto-applicable repairs are:
 - `cast-to-slot-type`: Convert a number with `as` to the width of the place it is stored; a value outside that width's range is truncated or rounded.
 - `colon-annotation`: Drop the `:` before a type annotation.
 - `concat-to-formatted-string`: Rewrite a `+` chain joining text to values as one f-string.
+- `declare-out-parameter`: Declare `out` a parameter the function writes, so its caller sees the write.
 - `drop-extra-arguments`: Drop positional arguments a call does not declare.
 - `drop-iterator-accessor`: Drop a `keys` accessor on a keyed collection and iterate it directly.
 - `drop-out-argument`: Drop `out` from an argument whose parameter is not declared `out`.

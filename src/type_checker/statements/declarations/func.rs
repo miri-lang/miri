@@ -39,6 +39,9 @@
 //! - Implicit vs explicit returns
 //! - Return type compatibility
 
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use crate::ast::captures::collect_free_identifier_reads_excluding;
 use crate::ast::factory::make_type;
 use crate::ast::gpu_wire::{device_scalar, scalar_capture_wire};
@@ -49,8 +52,12 @@ use crate::ast::types::{
 use crate::ast::*;
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
-use crate::type_checker::context::{Context, FunctionSite, SymbolInfo};
+use crate::type_checker::context::{
+    class_ancestry, trait_lineage, Context, FunctionSite, OutInsertion, ParameterSlot, SymbolInfo,
+    TypeDefinition,
+};
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::escape_analysis::FunctionId;
 use crate::type_checker::function_analysis::NestedCapture;
 use crate::type_checker::statements::entry_point::EntryPointCandidate;
 use crate::type_checker::statements::returns::collect_tail_expression_spans;
@@ -114,6 +121,30 @@ pub(crate) struct FunctionBodyInfo<'a> {
 fn is_body_binding_captured(name: &str, context: &Context) -> bool {
     context.captured_binding(name).is_some()
         && (name == RECEIVER_PARAM_NAME || context.declared_in_body(name))
+}
+
+/// What the declaration of a function says about each of its parameters.
+struct ParameterDeclaration {
+    /// The key of the function's escape summary.
+    function: Rc<FunctionId>,
+    /// The position the summary counts the first parameter a caller supplies
+    /// at.
+    first_index: usize,
+    /// What declaring a parameter `out` takes, its offset left for the
+    /// parameter to fill.
+    out_insertion: Option<OutInsertion>,
+}
+
+/// Whether a class the class `class` extends, or a trait it or one of those implements,
+/// declares the method `name`. `init` is no override: each class has its own.
+fn inherits_method(class: &str, name: &str, definitions: &HashMap<String, TypeDefinition>) -> bool {
+    name != "init"
+        && class_ancestry(class, definitions).any(|(level, ancestor)| {
+            level != class && ancestor.methods.contains_key(name)
+                || (ancestor.traits.iter())
+                    .flat_map(|listed| trait_lineage(definitions, listed))
+                    .any(|(_, declared)| declared.methods.contains_key(name))
+        })
 }
 
 impl TypeChecker {
@@ -202,7 +233,12 @@ impl TypeChecker {
         context.gpu_for_depth = 0;
         let infer_main_return = name == "main" && return_type_expr.is_none();
 
-        self.check_function_parameters(params, context);
+        let declaration = ParameterDeclaration {
+            function: self.summarized_as(name, (is_member, nested), context),
+            first_index: usize::from(is_member),
+            out_insertion: self.out_insertion_of(name, (is_member, nested), properties, context),
+        };
+        self.check_function_parameters(params, declaration, context);
 
         // Validate parameter residency annotations
         self.validate_parameter_residencies(params, properties);
@@ -408,8 +444,68 @@ impl TypeChecker {
         }
     }
 
-    fn check_function_parameters(&mut self, params: &[Parameter], context: &mut Context) {
-        for param in params {
+    /// What declaring `out` a parameter of the function or method `name`
+    /// takes, its offset left for the parameter to fill; `None` for a method
+    /// of a trait, and for one a base class or a trait declares too, which
+    /// agrees with that declaration.
+    fn out_insertion_of(
+        &self,
+        name: &str,
+        (is_member, nested): (bool, Option<usize>),
+        properties: &FunctionProperties,
+        context: &Context,
+    ) -> Option<OutInsertion> {
+        let definitions = &self.type_table.global_type_definitions;
+        let owner = context.current_class.as_deref().filter(|_| is_member);
+        let method = match owner.and_then(|owner| definitions.get(owner)) {
+            Some(TypeDefinition::Trait(_)) => return None,
+            Some(TypeDefinition::Class(_)) => {
+                if owner.is_some_and(|class| inherits_method(class, name, definitions)) {
+                    return None;
+                }
+                Some(Rc::from(name))
+            }
+            Some(
+                TypeDefinition::Struct(_)
+                | TypeDefinition::Enum(_)
+                | TypeDefinition::Generic(_)
+                | TypeDefinition::Alias(_),
+            )
+            | None => None,
+        };
+        Some(OutInsertion {
+            at: 0,
+            is_public: nested.is_none() && properties.visibility != MemberVisibility::Private,
+            method,
+        })
+    }
+
+    /// The key of the escape summary of the function or method `name`.
+    fn summarized_as(
+        &self,
+        name: &str,
+        (is_member, nested): (bool, Option<usize>),
+        context: &Context,
+    ) -> Rc<FunctionId> {
+        let owner = context.current_class.as_deref().filter(|_| is_member);
+        Rc::new(match owner {
+            Some(owner) => FunctionId::method(owner, name),
+            None => FunctionId::Declared(self.declared_in_module(name, nested)),
+        })
+    }
+
+    /// Defines each parameter of the function `declaration` describes in the
+    /// function's scope.
+    fn check_function_parameters(
+        &mut self,
+        params: &[Parameter],
+        declaration: ParameterDeclaration,
+        context: &mut Context,
+    ) {
+        let receivers = (params.iter())
+            .take_while(|param| param.name == RECEIVER_PARAM_NAME)
+            .count();
+        for (position, param) in params.iter().enumerate() {
             let param_type = self.resolve_type_expression(&param.typ, context);
 
             if let Some(default_val) = &param.default_value {
@@ -453,6 +549,16 @@ impl TypeChecker {
                 info.residency = r;
             }
             info.is_parameter = true;
+            info.parameter_slot = position.checked_sub(receivers).map(|index| ParameterSlot {
+                function: declaration.function.clone(),
+                index: index + declaration.first_index,
+            });
+            info.out_insertion = (declaration.out_insertion.clone())
+                .filter(|_| !param.is_out && !param.name_span.is_empty())
+                .map(|insertion| OutInsertion {
+                    at: param.name_span.end,
+                    ..insertion
+                });
             self.check_parameter_name(param, context);
             context.define(param.name.clone(), info);
 

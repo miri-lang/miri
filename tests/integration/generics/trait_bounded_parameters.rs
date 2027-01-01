@@ -268,12 +268,12 @@ class Box<T>
     fn set(a T)
         self.v = a
 
-fn fill(b Box<Animal>)
+fn fill(b out Box<Animal>)
     b.set(Animal(5))
 
 fn main()
-    let b = Box<Dog>()
-    fill(b)
+    var b = Box<Dog>()
+    fill(out b)
 "#,
         "Type mismatch for argument 'b': expected Box<Animal>, got Box<Dog>",
     );

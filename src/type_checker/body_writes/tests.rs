@@ -269,11 +269,11 @@ fn main()
 }
 
 #[test]
-fn a_loop_binding_written_over_a_lent_parameter_writes_the_parameter() {
+fn a_loop_binding_written_over_a_parameter_writes_the_parameter() {
     let source = r#"
 use system.collections.list
 
-fn sort_rows(rows [[int]])
+fn sort_rows(rows out [[int]])
     for row in rows
         row.sort()
 
@@ -284,7 +284,8 @@ fn count_rows(rows [[int]]) int
     return n
 
 fn main()
-    sort_rows(List([List([3, 1])]))
+    var rows = List([List([3, 1])])
+    sort_rows(out rows)
     println(f"{count_rows(List([List([3, 1])]))}")
 "#;
     let result = checked(source);

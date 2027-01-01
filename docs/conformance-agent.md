@@ -7,7 +7,7 @@ Fixtures are executed by `tests/conformance/mod.rs` against the shipped binary. 
 Each fixture carries `// summary:` describing it, plus `// expect: <CODE>` (fail, warn) or `// expect-stdout: <text>` (pass). A live diagnostic code must have a fixture here or an entry in the harness exclusion table with a reason; a code covered by neither fails the completeness gate.
 
 
-## Error fixtures (`fail/`) — 147
+## Error fixtures (`fail/`) — 148
 
 Each program must be rejected with the named code. A fixture whose diagnostic is only raised while the program runs declares `// command: run`.
 
@@ -109,6 +109,7 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_040 | Triggers MER_TYP_040: Invalid Index Operation. |
 | MER_TYP_041 | Triggers MER_TYP_041: Invalid Slice Operation. |
 | MER_TYP_042 | Triggers MER_TYP_042: Immutability Violation. |
+| MER_TYP_042_lent_parameter | Triggers MER_TYP_042: a method that writes its receiver is called on a parameter the function was lent. |
 | MER_TYP_043 | Triggers MER_TYP_043: Type Not Found. |
 | MER_PAR_001_let_mut | let mut binding (Rust-like, not Miri). |
 | MER_TYP_044 | Triggers MER_TYP_044: Type Already Defined. |
@@ -186,7 +187,7 @@ Each program must emit the named code at warning severity and still compile (`ok
 | MER_TYP_104 | Triggers MER_TYP_104: the result of a function marked @must_use is ignored. |
 | MER_TYP_107 | Triggers MER_TYP_107: an arm follows one whose binding matches every value. |
 
-## Accepted fixtures (`pass/`) — 158
+## Accepted fixtures (`pass/`) — 159
 
 Near-miss twins of the rejected programs, plus representative end-to-end programs. Each must compile, run, and exit zero.
 
@@ -295,6 +296,7 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_TYP_039 | Accepted counterpart of MER_TYP_039: Invalid Collection Element Type does not fire. |
 | MER_TYP_040 | Accepted counterpart of MER_TYP_040: Invalid Index Operation does not fire. |
 | MER_TYP_042 | Mutable variable can be reassigned |
+| MER_TYP_042_lent_parameter | Accepted counterpart of MER_TYP_042: the parameter is declared out, so the push lands in the caller's list. |
 | MER_TYP_043 | Accepted counterpart of MER_TYP_043: Type Not Found does not fire. |
 | MER_TYP_044 | Accepted counterpart of MER_TYP_044: Type Already Defined does not fire. |
 | MER_TYP_048 | Accepted counterpart of MER_TYP_048: Type Inference Failure does not fire. |

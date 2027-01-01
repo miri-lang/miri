@@ -274,6 +274,9 @@ pub struct TypeChecker {
     /// Every mention of a constant, recorded as names are resolved, which
     /// the refusal of a method call writing a constant reads.
     pub constant_mentions: body_writes::ConstantMentions,
+    /// Every mention of a parameter declared without `out`, in every body
+    /// checked.
+    pub lent_mentions: body_writes::LentMentions,
     /// The matches whose arms name a constant, each such name replaced by
     /// the constant's value once every body is checked; see
     /// [`expressions::constant_patterns`].
@@ -550,6 +553,7 @@ impl TypeChecker {
             parameter_writes: body_writes::ParameterWrites::default(),
             captured_mentions: body_writes::CapturedMentions::default(),
             constant_mentions: body_writes::ConstantMentions::default(),
+            lent_mentions: body_writes::LentMentions::default(),
             compared_constants: expressions::constant_patterns::ComparedConstants::default(),
             binding_renames: statements::binding_names::BindingRenames::default(),
             receiver_slots: body_writes::ReceiverSlotMentions::default(),
@@ -1529,6 +1533,7 @@ impl TypeChecker {
         self.report_constant_writes(writes.constants);
         self.report_loop_refusals(writes.loop_refusals);
         self.report_lent_receiver_holders(writes.lent_holders);
+        self.report_lent_writes(writes.lent_writes);
         self.global_scope = Some(compiled_instances::GlobalScope(context));
 
         if self.diagnostics.is_empty() {

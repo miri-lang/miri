@@ -153,7 +153,7 @@ impl TypeChecker {
                 let param_type = self.resolve_type_expression(&param.typ, context);
                 let info = SymbolInfo::new(
                     param_type.clone(),
-                    false,
+                    param.is_out,
                     false,
                     MemberVisibility::Public,
                     self.modules.current_module.clone(),

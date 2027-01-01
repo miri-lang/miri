@@ -45,11 +45,11 @@ class Cellar
 fn bottles(id int) [Bottle]
     return List([Bottle(id), Bottle(id + 10)])
 
-fn refilled(box Crate) int
+fn refilled(box out Crate) int
     box.refill(88)
     return box.bottle.id
 
-fn counted(count int, box Crate) int
+fn counted(count int, box out Crate) int
     box.refill(77)
     return count
 "#;
@@ -129,10 +129,10 @@ fn a_field_stays_borrowed_past_a_call_writing_an_unrelated_resource_of_the_same_
         r#"
 fn main()
     let box = Crate(1)
-    let other = Crate(2)
+    var other = Crate(2)
     let bottle = box.bottle
     other.refill(9)
-    let read = refilled(other)
+    let read = refilled(out other)
     println(f"{bottle.id} {read}")
 "#,
         "closed 2\nclosed 9\n1 88\nclosed 88\nclosed 1",
@@ -154,25 +154,24 @@ fn main()
     );
 }
 
-/// `box` names the crate `cellar` holds, so the call releases the string
-/// `mark` reads while `cellar` itself is handed over only by a number.
+/// The call writes the crate `cellar` holds, so it releases the string `mark`
+/// reads while `cellar` itself is handed over only by a number.
 #[test]
-fn a_string_outlives_a_call_handed_a_second_name_for_its_owner() {
+fn a_string_outlives_a_call_writing_the_place_it_was_read_from() {
     assert_cellar(
         r#"
 fn main()
-    let cellar = Cellar(1)
-    let box = cellar.box
+    var cellar = Cellar(1)
     let mark = cellar.box.mark
-    let count = counted(cellar.count, box)
-    println(f"{mark} {count} {box.mark}")
+    let count = counted(cellar.count, out cellar.box)
+    println(f"{mark} {count} {cellar.box.mark}")
 "#,
         "closed 1\ncrate 1 1 crate 77\nclosed 77",
     );
 }
 
-/// The same with the second name read out of the first, and no other
-/// argument naming the owner.
+/// The same through a second name for the crate, read out of the first, with
+/// no argument naming the owner.
 #[test]
 fn a_string_outlives_a_method_called_on_a_second_name_for_its_owner() {
     assert_cellar(

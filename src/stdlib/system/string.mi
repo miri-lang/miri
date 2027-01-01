@@ -254,8 +254,8 @@ public class String implements Equatable, Hashable, Comparable, Steppable, Addab
     ///
     /// The pieces are found as they are read rather than built into a list up
     /// front, so walking the pieces of a large text holds one piece at a time.
-    /// Reading them in order costs one pass over the text, plus one to count
-    /// them the first time `length()` is asked. Each piece read is a new string.
+    /// This call counts them in one pass over the text, and reading them in
+    /// order costs one more. Each piece read is a new string.
     ///
     /// Example:
     ///     for field in "a,,b".pieces(",")   // "a", "", "b"
@@ -273,7 +273,7 @@ public class String implements Equatable, Hashable, Comparable, Steppable, Addab
     /// `"a"` but splits into `"a\r"`; `""` gives no lines but splits into `[""]`.
     /// A `"\r"` anywhere else stays part of its line.
     ///
-    /// Lines are found as they are read, as with `pieces`.
+    /// Lines are counted here and found as they are read, as with `pieces`.
     ///
     /// Example:
     ///     "one\r\ntwo\n".lines()   // "one", "two"
@@ -394,10 +394,10 @@ public class String implements Equatable, Hashable, Comparable, Steppable, Addab
 /// The pieces of a string between the occurrences of a separator, or its
 /// lines, read one at a time: what `String.pieces` and `String.lines` return.
 ///
-/// Holds the string it reads and the place of the last piece read, so reading
-/// the pieces in order resumes where the previous one ended and walks the text
-/// once. Reading an earlier piece walks again from the start. The number of
-/// pieces is counted the first time `length()` is asked and remembered.
+/// The pieces are counted when the value is made. Reading them in order resumes
+/// where the previous one ended and walks the text once; reading an earlier
+/// piece walks again from the start. That place is kept beside the value, for
+/// the walks read most recently, so reading a piece writes nothing in it.
 ///
 /// An index outside `0 <= index < length()` stops the program with the
 /// index-out-of-bounds error list indexing reports.
@@ -409,65 +409,37 @@ public class String implements Equatable, Hashable, Comparable, Steppable, Addab
 public class StringPieces implements Indexed<String>
     private var source String
     private var separator String
-    /// The separator's byte length: how far the next piece starts past the
-    /// end of the last.
-    private var step int
     private var is_lines bool
-    /// The number of pieces, or -1 until it is first asked for.
     private var count int
-    /// The index of the next piece in order, and the byte where it starts.
-    private var cursor_index int
-    private var cursor_byte int
+    /// The number the place of the last piece read is kept under.
+    private var walk int
 
     @reads("s, separator")
     runtime "core" fn miri_rt_string_piece_count(s String, separator String) int
     @reads("s")
     runtime "core" fn miri_rt_string_line_count(s String) int
+    runtime "core" fn miri_rt_string_new_walk() int
     @reads("s, separator")
-    runtime "core" fn miri_rt_string_piece_end(s String, separator String, start int) int
+    runtime "core" fn miri_rt_string_piece_at(s String, separator String, walk int, index int) String
     @reads("s")
-    runtime "core" fn miri_rt_string_slice_bytes(s String, start int, end int) String
-    @reads("s")
-    runtime "core" fn miri_rt_string_line_text(s String, start int, end int) String
+    runtime "core" fn miri_rt_string_line_at(s String, walk int, index int) String
     runtime "core" fn miri_rt_string_piece_index(index int, count int) int
 
     fn init(source String, separator String, is_lines bool)
+        self.count = miri_rt_string_line_count(source) if is_lines else miri_rt_string_piece_count(source, separator)
         self.source = source
-        self.step = separator.size()
         self.separator = separator
         self.is_lines = is_lines
-        self.count = -1
-        self.cursor_index = 0
-        self.cursor_byte = 0
+        self.walk = miri_rt_string_new_walk()
 
     /// How many pieces there are.
-    public fn length() int
-        if self.count < 0
-            if self.is_lines
-                self.count = miri_rt_string_line_count(self.source)
-            else
-                self.count = miri_rt_string_piece_count(self.source, self.separator)
-        self.count
+    public fn length() int: self.count
 
     /// The piece at `index`, as a new string.
     ///
     /// This enables for-loop iteration: `for line in text.lines()`.
     public fn element_at(index int) String
-        let wanted = miri_rt_string_piece_index(index, self.length())
-        if wanted < self.cursor_index
-            self.cursor_index = 0
-            self.cursor_byte = 0
-        while self.cursor_index < wanted
-            self.cursor_byte = self.end_of_piece() + self.step
-            self.cursor_index += 1
-        let start = self.cursor_byte
-        let end = self.end_of_piece()
-        self.cursor_byte = end + self.step
-        self.cursor_index = wanted + 1
+        let wanted = miri_rt_string_piece_index(index, self.count)
         if self.is_lines
-            return miri_rt_string_line_text(self.source, start, end)
-        miri_rt_string_slice_bytes(self.source, start, end)
-
-    /// The byte where the piece starting at the cursor ends.
-    private fn end_of_piece() int
-        miri_rt_string_piece_end(self.source, self.separator, self.cursor_byte)
+            return miri_rt_string_line_at(self.source, self.walk, wanted)
+        miri_rt_string_piece_at(self.source, self.separator, self.walk, wanted)

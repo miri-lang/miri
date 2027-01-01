@@ -272,7 +272,8 @@ class Box<T>
         return a
 
 fn t2(b Box<String>, n int = 3) String
-    return b.put(f"a{n}")
+    var own = b
+    return own.put(f"a{n}")
 
 fn main()
     let s = "x"

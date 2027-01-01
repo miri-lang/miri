@@ -356,9 +356,10 @@ for line in text.lines()
   line but splits into `["a", ""]`, `"a\r\nb"` gives `"a"` where `split` gives
   `"a\r"`, and `""` has no lines where `split` gives `[""]`. A `"\r"` not
   followed by `"\n"` stays in its line.
-- Both are `Indexed<String>`: `length()` counts the pieces once and remembers
-  the count, and `element_at(i)` builds piece `i` as a new string. Reading in
-  order resumes from the previous piece, so a `for` loop walks the text once;
+- Both are `Indexed<String>`: the pieces are counted when the value is made, and
+  `element_at(i)` builds piece `i` as a new string. Neither writes the value, so
+  a function it is lent to reads it. Reading in order resumes from the previous
+  piece, so a `for` loop walks the text once;
   reading an earlier piece walks again from the start. An index outside
   `0 <= i < length()` is an index-out-of-bounds error at run time.
 
@@ -820,9 +821,9 @@ a = [4, 5, 6]        // the old block loses its last holder and is released
 
 A call lends its arguments: the callee reads them and the caller keeps them. The compiler infers, over the whole program, which callees keep an argument (store it, return it, capture it); only a resource argument the callee keeps is consumed by the call, and every other argument is still the caller's afterwards. A constructor is a call like any other: a class with `init` keeps what its `init` keeps and lends the rest, while a class without `init`, a struct and an enum variant are built from their arguments and keep every one. The rule is the same at the top level of a file as inside a function.
 
-A **method is the object's business**: it may be called on any binding, `let` included. A method that writes its receiver, called on a parameter the function was lent, is a write through that parameter and follows the rule of every such write: it is refused unless the parameter is declared `out`, and the refusal names that repair. With `out`, the caller's value is taken for the call and restored after it, and the write is part of the function's type, so no write is ever lost and none is hidden from the caller.
+A **method is the object's business**: it may be called on any binding, `let` included. A method that writes its receiver, called on a parameter the function was lent, is a write through that parameter and follows the rule of every such write: it is refused unless the parameter is declared `out`, and the refusal names that repair. Called through a trait or a base class, a method writes its receiver when the body of any type implementing or extending it does. A runtime function handed the parameter where its `@writes` names that argument is the same write. With `out`, the caller's value is taken for the call and restored after it, and the write is part of the function's type, so no write is ever lost and none is hidden from the caller.
 
-A **loop binding is the element it iterates**: `for e in es` binds `es[i]`, and `for k, v in m` binds `v` to `m[k]`; a name a destructured variable binds is its part of the element, so in `for (a, b) in pairs` `a` is `pairs[i].0`. A method on `e` that writes its receiver, an assignment to `e` (`e = x`, `e += 1`), a store through it (`e.hp = 1`, `e[0] = 9`) and an `out` argument (`step(out e)`) all write that element; a map's key is never written, and its value binding, like `m[k]`, is no place an `out` parameter takes. Calling a method on `e` needs nothing of `es`; every other write needs `es` to be writable — a `var`, an `out` parameter, `self`, or a field or element of one — and is otherwise refused, repaired by declaring `var es` or the parameter `out`. A loop over a value that is no place — a call's result, an iterator, an `Indexed` class read through `element_at` — has no element to write, so a body writing its binding is refused: the write would be lost. A range's numbers and a string's characters are computed as the loop goes, not stored, so its binding is never written. A body that only reads its binding may write the collection it walks: the loop holds the block it started with, and the write copies that block when it is still shared, so the loop sees the old contents and the write lands in the new ones, never reading a released element or skipping one.
+A **loop binding is the element it iterates**: `for e in es` binds `es[i]`, and `for k, v in m` binds `v` to `m[k]`; a name a destructured variable binds is its part of the element, so in `for (a, b) in pairs` `a` is `pairs[i].0`. A method on `e` that writes its receiver, an assignment to `e` (`e = x`, `e += 1`), a store through it (`e.hp = 1`, `e[0] = 9`) and an `out` argument (`step(out e)`) all write that element; a map's key is never written, and its value binding, like `m[k]`, is no place an `out` parameter takes. Calling a method on `e` needs nothing of an `es` the function owns; where `es` is a parameter the function was lent, or a place in one, a method that writes `e` is a write through that parameter and needs it declared `out`. Every other write needs `es` to be writable — a `var`, an `out` parameter, `self`, or a field or element of one — and is otherwise refused, repaired by declaring `var es` or the parameter `out`. A loop over a value that is no place — a call's result, an iterator, an `Indexed` class read through `element_at` — has no element to write, so a body writing its binding is refused: the write would be lost. A range's numbers and a string's characters are computed as the loop goes, not stored, so its binding is never written. A body that only reads its binding may write the collection it walks: the loop holds the block it started with, and the write copies that block when it is still shared, so the loop sees the old contents and the write lands in the new ones, never reading a released element or skipping one.
 
 `let` and `var` govern what this code assigns: rebinding, a field, an element. The compiler refuses, each with a repair that compiles:
 
@@ -892,6 +893,31 @@ fn insert(root out Node?, v int)
 ```
 
 `var` binds a slot this way in the payload of any enum's variant, the library's (`Some`, `Result.Ok`) or the program's (`Shape.Circle(var r)`), and in each element of a tuple or payload of a variant that payload holds (`Some((var a, b))`, `Layer.Top(Shape.Circle(var r))`); a write through a slot of an enum or an optional another name shares copies it first, and a resource enum has one owner, so moving it ends its slots as a write does (`MER_OWN_011`). A slot inside a variant other than `Some` is refused for now when the matched value lies in a field of a class instance another binding may hold, judged through every slot and loop element it is reached by, and the repair binds a copy and writes the whole value back (`MER_TYP_062`). Each slot is a place of its own, so a write through one leaves its siblings standing, while a write to the matched value ends them all. The matched value must be writable, as an `out` argument must: `Some(var cur)` over a `let` is refused with the repair `var`, over a lent parameter with the repair `out` (`MER_TYP_042`), and over a value no binding holds, such as a call's result, it is refused because the write would be lost (`MER_TYP_062`). A cursor that must also move up, or stay on a node while others change, is a handle into an arena, not a payload binding.
+
+A cursor over input, a parser's position for one, has a single owner: each helper that advances it declares it `out` and passes it on, so the one cursor moves and every call that moves it says so. A structure walked and written from many places at once is an `Arena<T>` with handles instead:
+
+```miri
+class Cursor
+    public var at int
+    fn advance()
+        self.at += 1
+
+fn blanks(text String, cursor out Cursor)
+    while cursor.at < text.length() and text[cursor.at] == " "
+        cursor.advance()
+
+fn word(text String, cursor out Cursor) int
+    blanks(text, out cursor)
+    let start = cursor.at
+    while cursor.at < text.length() and text[cursor.at] != " "
+        cursor.advance()
+    return cursor.at - start
+
+fn main()
+    var cursor = Cursor(0)
+    let text = "ab  cde"
+    println(f"{word(text, out cursor)} {word(text, out cursor)}")  // 2 3
+```
 
 A closure holds a copy of each value it captures, so a write to a captured value is refused (`MER_TYP_090`). To give a callback state it changes, pass the state as an `out` parameter of the function type, or make it a class whose method is called on a `var`.
 

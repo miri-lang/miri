@@ -113,6 +113,38 @@ pub struct SymbolInfo {
     /// a parameter or a pattern's binding may hold a function value, and
     /// declares no function whatever its name is.
     pub declares_function: Option<FunctionSite>,
+    /// Where this parameter is declared `out`, when that is an edit of its
+    /// own ([`OutInsertion`]). `None` for a parameter already `out`, and for
+    /// every other symbol.
+    pub out_insertion: Option<OutInsertion>,
+    /// Which parameter of a function this is ([`ParameterSlot`]). `None` for
+    /// a lambda's, and for every other symbol.
+    pub parameter_slot: Option<ParameterSlot>,
+}
+
+/// The place of a parameter in its function's escape summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParameterSlot {
+    /// The function declaring the parameter.
+    pub function: Rc<FunctionId>,
+    /// Its position, counted as the summary counts: a method's receiver is 0.
+    pub index: usize,
+}
+
+/// Where the declaration of a lent parameter takes the word `out`.
+///
+/// Recorded only where the function's own declaration can decide its type: a
+/// method a base class or a trait declares too agrees with that one on
+/// `out`, and a lambda with the slot it is stored in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutInsertion {
+    /// The offset right after the parameter's name.
+    pub at: usize,
+    /// Whether another file may call the function, so its calls change too.
+    pub is_public: bool,
+    /// The method's name, for a method of a class: one a class extending that
+    /// class overrides has to agree with the override as well.
+    pub method: Option<Rc<str>>,
 }
 
 /// Where a function is declared within its module.
@@ -208,6 +240,12 @@ impl PassBody {
 }
 
 impl SymbolInfo {
+    /// Whether this is a parameter the caller lends: a function's or a
+    /// lambda's, declared without `out`.
+    pub fn is_lent_parameter(&self) -> bool {
+        (self.is_parameter || self.is_lambda_parameter) && !self.mutable
+    }
+
     pub fn new(
         ty: Type,
         mutable: bool,
@@ -240,6 +278,8 @@ impl SymbolInfo {
             slot_root: None,
             declared_at: None,
             declares_function: None,
+            out_insertion: None,
+            parameter_slot: None,
         }
     }
 
@@ -1226,8 +1266,7 @@ impl Context {
 
     /// What the binding `info`, which `name` resolves to, is to a read of it.
     pub fn read_binding(&self, name: &str, info: &SymbolInfo) -> ReadBinding {
-        let holds_argument = (info.is_parameter && !info.mutable) || info.is_lambda_parameter;
-        let declared = (self.declared_in_body(name), holds_argument);
+        let declared = (self.declared_in_body(name), info.is_lent_parameter());
         match (declared, info.declaration_keyword_start) {
             ((false, _), _) => ReadBinding::Module,
             ((true, true), _) => ReadBinding::Argument,
