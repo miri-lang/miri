@@ -285,7 +285,7 @@ fn changes(
         .filter_map(|mention| {
             let written = written_place(mention)?;
             let written = map_given_a_key(written, mention, checker).unwrap_or(written);
-            let place = written_key(mention, written, bound, checker)?;
+            let place = place_key(written, bound, checker)?;
             let changes = place.changes_walked(&iterated)
                 && writes_through(checker, mention, ReceiverWrites::shows_value_change);
             changes.then(|| Change {
@@ -348,24 +348,24 @@ fn key_step(step: &PlaceStep) -> KeyStep {
     }
 }
 
-/// The key of `written`, the place `mention` writes: a loop binding at its
-/// root followed into the place it names, the element its loop walks or a
-/// part of it ([`BoundMentions`]), any other binding as [`binding_key`]
-/// keys it.
-fn written_key(
-    mention: &Mention,
-    written: &Expression,
+/// The key of the place `place` names: a loop binding at its root followed
+/// into the place it names, the element its loop walks or a part of it
+/// ([`BoundMentions`]), any other binding as [`binding_key`] keys it. `None`
+/// for an expression starting at no binding, and for a loop binding naming
+/// no place.
+pub(super) fn place_key(
+    place: &Expression,
     bound: &BoundMentions,
     checker: &TypeChecker,
 ) -> Option<PlaceKey> {
-    let (root, links) = path_links(written);
-    let mut key = if checker.loops.variable(mention.expression.id).is_none() {
+    let (root, links) = path_links(place);
+    let mut key = if checker.loops.variable(root.id).is_none() {
         let ExpressionKind::Identifier(name, _) = &root.node else {
             return None;
         };
         binding_key(name, root.id, checker)
     } else {
-        resolved_key(bound.place(mention)?, checker)
+        resolved_key(bound.named_by(root.id)?, checker)
     };
     key.extend(&links)?;
     Some(key)

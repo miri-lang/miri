@@ -561,7 +561,14 @@ impl LentReceiver {
     pub(crate) fn finish(self, ctx: &mut LoweringContext, watermark: usize, span: Span) {
         match (self.held, self.taken_from) {
             (Some(held), Some((place, is_counted_field))) => {
-                let restored = Rvalue::Use(Operand::Move(Place::new(held)));
+                // Device code holds no counts to hand on, and stores every
+                // value a call left in a temporary back as a copy of it.
+                let left = if ctx.body.is_gpu() {
+                    Operand::Copy(Place::new(held))
+                } else {
+                    Operand::Move(Place::new(held))
+                };
+                let restored = Rvalue::Use(left);
                 let kind = if is_counted_field {
                     StatementKind::Reassign(place, restored)
                 } else {
@@ -597,6 +604,11 @@ fn is_counted_field(ctx: &LoweringContext, place: &Place, ty: &Type) -> bool {
 /// the body only lends, its own receiver included, holds a reference its
 /// caller owns, so the call is handed a copy, and so is a receiver naming no
 /// place; that copy is released once the call returns.
+///
+/// Device code takes a bare local into a temporary too, as it does every
+/// `out` argument (`out_places.rs`): a device pointer parameter reaches only
+/// a whole function variable, and a local that is itself an `out` parameter
+/// is a pointer already.
 pub(crate) fn lend_restored_receiver(
     ctx: &mut LoweringContext,
     receiver_ty: &Type,
@@ -621,14 +633,18 @@ pub(crate) fn lend_restored_receiver(
     }
     let lent = match receiver {
         Operand::Copy(place) | Operand::Move(place)
-            if place.projection.is_empty() && !holds_a_lent_reference(ctx, place.local) =>
+            if place.projection.is_empty()
+                && !ctx.body.is_gpu()
+                && !holds_a_lent_reference(ctx, place.local) =>
         {
             LentReceiver {
                 held: None,
                 taken_from: None,
             }
         }
-        Operand::Copy(place) | Operand::Move(place) if !place.projection.is_empty() => {
+        Operand::Copy(place) | Operand::Move(place)
+            if !place.projection.is_empty() || !holds_a_lent_reference(ctx, place.local) =>
+        {
             let is_counted_field = is_counted_field(ctx, place, receiver_ty);
             LentReceiver {
                 taken_from: Some((place.clone(), is_counted_field)),

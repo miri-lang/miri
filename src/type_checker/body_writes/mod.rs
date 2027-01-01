@@ -183,6 +183,8 @@ pub(crate) struct ProgramWrites {
     pub loops: LoopWrites,
     /// The writes a loop's place refuses.
     pub loop_refusals: LoopRefusals,
+    /// The method calls lending a value that holds the receiver they write.
+    pub lent_holders: LentHolders,
 }
 
 /// What every function and closure `statements` declare writes, at any
@@ -199,6 +201,7 @@ pub(crate) fn analyse<'s>(
     let mut constants = ConstantWrites::default();
     let mut loops = LoopWrites::default();
     let mut loop_refusals = LoopRefusals::default();
+    let mut lent_holders = LentHolders::default();
     for statement in statements {
         for_each_member(statement, &mut |member| {
             let writes = BodyWrites::of(member);
@@ -209,6 +212,7 @@ pub(crate) fn analyse<'s>(
             constants.record((&writes, &bound), checker);
             loops.record((&writes, &bound), checker);
             loop_refusals.record((&writes, &bound), checker, (&loops, &constants));
+            lent_holders.record((&writes, &bound), checker, statement);
         });
     }
     ProgramWrites {
@@ -218,6 +222,7 @@ pub(crate) fn analyse<'s>(
         constants,
         loops,
         loop_refusals,
+        lent_holders,
     }
 }
 
@@ -666,6 +671,7 @@ pub(crate) fn argument_value(argument: &Expression) -> (&Expression, bool) {
 mod capture_writes;
 mod constant_writes;
 mod held_operands;
+mod lent_holders;
 mod loop_writes;
 mod parameters;
 mod receiver;
@@ -676,6 +682,7 @@ pub use capture_writes::{CapturedMentions, LostCaptureWrites};
 pub(crate) use constant_writes::constant_copy_help;
 pub use constant_writes::{ConstantMentions, ConstantWrites};
 pub use held_operands::{HeldOperand, HeldOperands};
+pub use lent_holders::LentHolders;
 use loop_writes::BoundMentions;
 pub use loop_writes::{LoopBindingMentions, LoopWrites};
 pub use parameters::binds_out_parameter;

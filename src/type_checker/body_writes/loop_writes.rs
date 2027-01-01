@@ -145,7 +145,13 @@ impl BoundMentions {
     /// The place `mention` names, when it is of a loop binding whose place
     /// is known and may write it.
     pub(crate) fn place(&self, mention: &Mention) -> Option<&ResolvedPlace> {
-        self.places.get(&mention.expression.id)
+        self.named_by(mention.expression.id)
+    }
+
+    /// The place the mention written as the expression `id` names, as
+    /// [`Self::place`] answers it.
+    pub(super) fn named_by(&self, id: usize) -> Option<&ResolvedPlace> {
+        self.places.get(&id)
     }
 }
 

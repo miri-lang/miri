@@ -81,6 +81,7 @@ pub mod launch;
 pub mod launch_3d;
 pub mod launch_aliasing;
 pub mod launch_failure;
+pub mod lent_receiver_holders;
 pub mod loop_scoped_array_reinit;
 pub mod loops_in_branches;
 pub mod match_arm_order;

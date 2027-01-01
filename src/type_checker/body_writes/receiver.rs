@@ -54,7 +54,7 @@ use crate::error::syntax::Span;
 use crate::runtime_effects::{RuntimeEffect, RuntimeEffects};
 use crate::type_checker::TypeChecker;
 
-use super::{BodyWrites, Mention, Place, Role, Scope};
+use super::{argument_value, BodyWrites, Mention, Place, Role, Scope};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::statement::{Statement, StatementKind};
 use crate::type_checker::loop_facts::LoopFacts;
@@ -118,6 +118,9 @@ pub struct ReceiverWrites {
     /// `writers`, writes, for those whose writes each name a field; any
     /// other writes every field.
     value_fields: FieldsWritten,
+    /// The methods whose text states a write of their receiver, with the
+    /// fields each writes ([`StatedWrites`]).
+    stated: StatedWrites,
     analysed: MethodSet,
     replacers: MethodSet,
     refused: Vec<RefusedReplacement>,
@@ -313,6 +316,31 @@ impl ReceiverWrites {
             }
             CalledReceiver::Unknown | CalledReceiver::Ownerless => false,
         }
+    }
+
+    /// The fields of `receiver` a call of `method` on it writes by what the
+    /// bodies it may run state ([`StatedWrites`]), a type parameter's call
+    /// answered by each trait bounding it; `None` when no body states a
+    /// write. Unlike [`Self::shows_value_change`], a body that only hands its
+    /// receiver on, binds it or captures it states none: a call lends, and a
+    /// second name is a copy. A refusal of the call itself reads this answer.
+    pub(crate) fn stated_fields(
+        &self,
+        receiver: &CalledReceiver,
+        method: &str,
+    ) -> Option<WrittenFields> {
+        let owners = match receiver {
+            CalledReceiver::Owned { owner, .. } => std::slice::from_ref(owner),
+            CalledReceiver::Parameter(bounds) => bounds.as_slice(),
+            CalledReceiver::Unknown | CalledReceiver::Ownerless => &[],
+        };
+        self.stated.fields_of(owners, method)
+    }
+
+    /// Adds the writes the method bodies state, found by
+    /// [`MethodBodies::settle_stated_writes`].
+    pub(crate) fn add_stated_writes(&mut self, stated: StatedWrites) {
+        self.stated = stated;
     }
 
     /// Adds `writers`, found by [`MethodBodies::settle_value_writers`], with
@@ -731,6 +759,11 @@ struct BodyFacts<'b> {
     /// whole, to an element of it, or of a kind naming no field counting
     /// as every field.
     written: WrittenFields,
+    /// The fields of `self` the writes among those the text states land in:
+    /// an assignment, an `out` argument, or an argument a runtime entry point
+    /// writes in place. Handing `self` on, binding it or capturing it states
+    /// no write.
+    stated: WrittenFields,
     /// Where the body first assigns the receiver whole itself, if it does.
     replaced_at: Option<Span>,
     /// Whether the body names the receiver anywhere.
@@ -755,7 +788,7 @@ impl<'b> BodyFacts<'b> {
             if let Some(word) = receiver_word(mention.expression) {
                 facts.receiver_mention(mention, word, callees);
             } else if slots.names(mention) && writes_slot_in_place(mention, callees) {
-                facts.write(slot_field(loops, mention.expression.id).as_deref());
+                facts.state_write(slot_field(loops, mention.expression.id).as_deref());
             }
         }
         facts
@@ -766,6 +799,13 @@ impl<'b> BodyFacts<'b> {
     fn write(&mut self, field: Option<&str>) {
         self.writes = true;
         self.written.add(field);
+    }
+
+    /// A write the text states, landing in `field` of the receiver, or in
+    /// every field when `None`.
+    fn state_write(&mut self, field: Option<&str>) {
+        self.write(field);
+        self.stated.add(field);
     }
 
     /// A mention of the receiver: a write when a closure holds it, when it
@@ -782,7 +822,7 @@ impl<'b> BodyFacts<'b> {
         }
         match mention.role {
             Some(Role::Assigned { target, .. }) => {
-                self.write(assigned_field(target).as_deref());
+                self.state_write(assigned_field(target).as_deref());
                 let replaces = word == ReceiverWord::Itself
                     && mention.scope == Scope::Body
                     && std::ptr::eq(target, mention.expression);
@@ -813,6 +853,8 @@ impl<'b> BodyFacts<'b> {
                 && (callees.binds_out)(callee, arguments, index) =>
             {
                 self.write(None);
+                let handed = arguments.get(index).map(|handed| argument_value(handed).0);
+                self.stated.add(handed.and_then(assigned_field).as_deref());
                 if is_bare && self.replaced_at.is_none() {
                     self.replaced_at = Some(mention.expression.span);
                 }
@@ -823,11 +865,14 @@ impl<'b> BodyFacts<'b> {
                 is_bare,
                 ..
             }) => {
-                let writes = match runtime_callee(callee, callees.runtime).filter(|_| is_bare) {
+                let effect = runtime_callee(callee, callees.runtime).filter(|_| is_bare);
+                let writes = match effect {
                     Some(effect) => !effect.only_reads(index),
                     None => mention.place == Place::Value,
                 };
-                if writes {
+                if effect.is_some_and(|effect| effect.changes_argument(index)) {
+                    self.state_write(None);
+                } else if writes {
                     self.write(None);
                 }
             }
@@ -905,9 +950,11 @@ fn runtime_callee<'r>(
     runtime.get(name.as_str()).map(|effect| &**effect)
 }
 
+mod stated_writes;
 #[cfg(test)]
 mod tests;
 mod value_writers;
 
+use stated_writes::StatedWrites;
 pub use value_writers::WrittenFields;
 use value_writers::{slot_field, FieldsWritten, PathFacts, ValueWriters};

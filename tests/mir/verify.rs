@@ -17,6 +17,7 @@ mod absent_values;
 mod class_equality_checks;
 mod closure_captures;
 mod collection_types;
+mod containment;
 mod departed_locals;
 mod device_out_places;
 mod device_releases;
