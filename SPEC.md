@@ -567,7 +567,7 @@ m["y"] = 2
 
 Methods: `length`, `get`, `set`, `contains_key`, `remove`, `clear`, `is_empty`, `clone`, `filter`, `map`, `reduce`.
 
-A map is iterated directly: `for k in m` visits each key, and `for k, v in m` each key with its value, in an unspecified order.
+A map is iterated directly: `for k in m` visits each key, and `for k, v in m` each key with its value, in an unspecified order. No entry has a position, so a map has no `element_at` (MER_TYP_033).
 
 The `get` method returns an option type (`V?`) — use pattern matching to handle missing keys safely.
 
@@ -587,7 +587,9 @@ if 2 in s
     println("found")
 ```
 
-Methods: `length`, `element_at`, `add`, `contains`, `remove`, `clear`, `is_empty`.
+Methods: `length`, `add`, `contains`, `remove`, `clear`, `is_empty`.
+
+A set is walked with `for x in s`, in an unspecified order. No element has a position, so a set has no `element_at` and no index (MER_TYP_033).
 
 The `in` operator checks set membership.
 

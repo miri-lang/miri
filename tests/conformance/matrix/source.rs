@@ -176,13 +176,21 @@ fn placement(slot: Slot, s: &Spelling) -> Placement {
         ),
         Slot::ArrayElement => simple(vec!["var arr = [a]".into()], "arr[0]", Some("arr[0]")),
         Slot::SetElement => simple(
-            vec![format!("var s = Set<{t}>()"), "s.add(a)".into()],
-            "s.element_at(0)",
+            walked_into_x(
+                vec![format!("var s = Set<{t}>()"), "s.add(a)".into()],
+                "s",
+                t,
+            ),
+            "x",
             None,
         ),
         Slot::MapKey => simple(
-            vec![format!("var m = Map<{t}, int>()"), "m[a] = 1".into()],
-            "m.element_at(0)",
+            walked_into_x(
+                vec![format!("var m = Map<{t}, int>()"), "m[a] = 1".into()],
+                "m",
+                t,
+            ),
+            "x",
             None,
         ),
         Slot::MapValue => simple(
@@ -221,6 +229,17 @@ fn placement(slot: Slot, s: &Spelling) -> Placement {
             )
         },
     }
+}
+
+/// `place` followed by a walk of `collection` that leaves its one element in
+/// `x`. `x` starts as the other value, so a walk that reads nothing shows.
+fn walked_into_x(mut place: Vec<String>, collection: &str, t: &str) -> Vec<String> {
+    place.extend([
+        format!("var x {t} = b"),
+        format!("for element in {collection}"),
+        "    x = element".to_string(),
+    ]);
+    place
 }
 
 fn holder_class(name: &str, t: &str) -> String {

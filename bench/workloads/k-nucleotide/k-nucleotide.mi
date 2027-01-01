@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
-// port-checklist: reviewed 2026-10-16 by review-agent sha256=11dc0b3c4d654057517ea2920015d131ff2f8e8234437aab76b573c3550a89ea
+// port-checklist: reviewed 2027-01-01 by review-agent sha256=b7dffc4899c9638bcb6f92b9fa608a0767487a801b85a896df911dd5680e9381
 
 // k-nucleotide: count every substring of length 1, 2, 3, 4, 6, 12 and 18 of a
 // generated DNA sequence in a map, and report the counts. Stresses short
@@ -29,12 +29,12 @@ fn frequencies(sequence String, k int) {String: int}
 fn listing(sequence String, k int) String
     let counts = frequencies(sequence, k)
     var keys = List<String>()
-    var i = 0
-    while i < counts.length()
-        keys.push(counts.element_at(i))
-        i += 1
+    keys.reserve(counts.length())
+    for key in counts
+        keys.push(key)
     keys.sort()
     var parts = List<String>()
+    parts.reserve(keys.length())
     for key in keys
         parts.push(f"{key}={counts.get(key) ?? 0}")
     " ".join(parts)

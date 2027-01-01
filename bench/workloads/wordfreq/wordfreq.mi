@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
-// port-checklist: reviewed 2026-10-25 by review-agent sha256=aaeaac31af6dd2cf133de6c063f22b7717728801151d4645a9f1d6f60c8bbc00
+// port-checklist: reviewed 2027-01-01 by review-agent sha256=24960d3a1ef87ffeb4333e00711d634f54ff94fe4dba316331771e5b9fd64657
 
 // wordfreq: count every word of a generated text in a map and report the ten
 // most frequent. Stresses string splitting, string-keyed map growth and
@@ -27,13 +27,12 @@ fn kernel(text String) String
             if word != ""
                 counts[word] = (counts.get(word) ?? 0) + 1
     var entries = List<Entry>()
-    var i = 0
-    while i < counts.length()
-        entries.push(Entry(word: counts.element_at(i), count: counts.value_at(i)))
-        i += 1
+    entries.reserve(counts.length())
+    for word, count in counts
+        entries.push(Entry(word: word, count: count))
     let ranked = entries.sorted_by(fn(a Entry, b Entry) int: if a.count != b.count: b.count - a.count else: a.word.compare(b.word))
     var top = List<String>()
-    i = 0
+    var i = 0
     while i < 10 and i < ranked.length()
         top.push(f"{ranked[i].word}={ranked[i].count}")
         i += 1

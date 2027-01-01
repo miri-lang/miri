@@ -2,11 +2,12 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! A method whose body only returns what a runtime getter lends out of its
-//! receiver (`Map.value_at`, `Map.element_at`, `Set.element_at`) hands that
-//! borrow on: the collection keeps owning the entry, the call takes no
-//! reference of its own, and a resource entry keeps its one holder while it
-//! is read. A binding that keeps what it read takes a reference of its own,
-//! so the value outlives the entry it was read from.
+//! receiver hands that borrow on: the collection keeps owning the entry, the
+//! call takes no reference of its own, and a resource entry keeps its one
+//! holder while it is read. `Set` and `Map` read their entries so inside
+//! `hash`, `equals`, `filter`, `map` and `reduce`, which are what these
+//! programs call. A binding that keeps what it read takes a reference of its
+//! own, so the value outlives the entry it was read from.
 
 use super::super::utils::*;
 
@@ -28,35 +29,37 @@ fn with_resource(body: &str) -> String {
 }
 
 #[test]
-fn a_resource_value_read_by_position_keeps_the_map_its_one_holder() {
+fn hashing_a_map_reads_a_resource_value_without_a_second_holder() {
     let code = with_resource(
         r#"
 fn main()
     var m = Map<String, K>()
     m.set("abc", K(3))
-    println(f"{m.value_at(0).n}")
+    println(f"{m.hash() == m.hash()}")
     println("read")
 "#,
     );
-    assert_heap_guard_output(&code, "3\nread\ndrop 3");
+    assert_heap_guard_output(&code, "true\nread\ndrop 3");
 }
 
 #[test]
-fn a_resource_element_read_by_position_keeps_the_set_its_one_holder() {
+fn comparing_sets_reads_a_resource_element_without_a_second_holder() {
     let code = with_resource(
         r#"
 fn main()
     var s = Set<K>()
     s.add(K(5))
-    println(f"{s.element_at(0).n}")
+    var t = Set<K>()
+    t.add(K(6))
+    println(f"{s == s} {s == t} {s.hash() == t.hash()}")
     println("read")
 "#,
     );
-    assert_heap_guard_output(&code, "5\nread\ndrop 5");
+    assert_heap_guard_output(&code, "true false false\nread\ndrop 6\ndrop 5");
 }
 
 #[test]
-fn a_map_built_for_the_read_lives_until_the_entry_is_read() {
+fn a_map_built_for_the_read_lives_until_its_entries_are_read() {
     let code = with_resource(
         r#"
 fn build() {String: K}
@@ -65,15 +68,15 @@ fn build() {String: K}
     return m
 
 fn main()
-    println(f"{build().value_at(0).n}")
+    println(f"{build().hash() != 0}")
     println("read")
 "#,
     );
-    assert_heap_guard_output(&code, "1\nread\ndrop 1");
+    assert_heap_guard_output(&code, "drop 1\ntrue\nread");
 }
 
 #[test]
-fn copying_a_set_of_maps_reads_each_inner_map_without_a_second_holder() {
+fn hashing_a_set_of_maps_reads_each_inner_map_without_a_second_holder() {
     let code = with_resource(
         r#"
 fn main()
@@ -81,10 +84,10 @@ fn main()
     inner.set("a", K(7))
     var outer = Set<{String: K}>()
     outer.add(inner)
-    println(f"{outer.element_at(0).value_at(0).n} {outer.length()}")
+    println(f"{outer.hash() == outer.hash()} {outer.length()}")
 "#,
     );
-    assert_heap_guard_output(&code, "7 1\ndrop 7");
+    assert_heap_guard_output(&code, "true 1\ndrop 7");
 }
 
 #[test]
@@ -96,8 +99,11 @@ use system.collections.map
 fn main()
     var m = Map<String, String>()
     m.set("k" + "1", "v" + "1")
-    let key = m.element_at(0)
-    let value = m.value_at(0)
+    var key = ""
+    var value = ""
+    for k, v in m
+        key = k
+        value = v
     m.clear()
     println(f"{key} {value} {m.length()}")
 "#,
@@ -106,7 +112,7 @@ fn main()
 }
 
 #[test]
-fn library_methods_reading_counted_entries_by_position_copy_what_they_keep() {
+fn library_methods_reading_counted_entries_copy_what_they_keep() {
     assert_heap_guard_output(
         r#"
 use system.collections.map
@@ -125,8 +131,9 @@ fn main()
     let marked = s.map(fn(e String) String: e + "!")
     s.clear()
     let copy = doubled.clone()
-    println(f"{kept.value_at(0)} {joined.length()} {marked.element_at(0)} {copy == doubled}")
+    let ab = kept.get("ab") ?? "none"
+    println(f"{kept.length()} {ab} {joined.length()} {marked.contains('pq!')} {copy == doubled}")
 "#,
-        "xyxy 12 pq! true",
+        "1 xyxy 12 true true",
     );
 }

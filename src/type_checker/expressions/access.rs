@@ -62,6 +62,7 @@ use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::identifiers::declares_type_parameters;
 use crate::type_checker::generics::value_generic_marker_type;
 use crate::type_checker::instantiation_requirements::pins_of;
+use crate::type_checker::iteration_plan::IterationPlan;
 use crate::type_checker::member_hints::{self, MemberCandidate};
 use crate::type_checker::reached_instantiations::Naming;
 use crate::type_checker::statements::declarations::generic_method_rules::DEVICE_GENERIC_METHOD_HELP;
@@ -2102,6 +2103,20 @@ impl TypeChecker {
         span: Span,
         call_arity: Option<usize>,
     ) -> Type {
+        if let Some(help) = self.walk_instead_of_position(name, prop_name, type_args) {
+            self.report_error_with_help(
+                DiagnosticCode::TypFieldNotFound,
+                format!(
+                    "Type '{}' has no field or method '{}'",
+                    crate::type_checker::diagnostics::shown_type_name(name),
+                    prop_name
+                ),
+                span,
+                help,
+            );
+            return make_type(TypeKind::Error);
+        }
+
         let member_candidates =
             inherited_member_candidates(name, context, &self.type_table.global_type_definitions);
 
@@ -2158,6 +2173,29 @@ impl TypeChecker {
             );
         }
         make_type(TypeKind::Error)
+    }
+
+    /// The help for a read by position, `prop_name`, on a receiver a `for`
+    /// loop walks through its iterator: its elements have no positions. `None`
+    /// for any other member, and for a receiver read by position.
+    fn walk_instead_of_position(
+        &self,
+        name: &str,
+        prop_name: &str,
+        type_args: &Option<Vec<TypeArgument>>,
+    ) -> Option<String> {
+        if !member_hints::reads_by_position(prop_name) {
+            return None;
+        }
+        let receiver = make_type(TypeKind::Custom(name.to_string(), type_args.clone()));
+        match self.iteration_plan(&receiver)? {
+            IterationPlan::Indexed(_) => None,
+            IterationPlan::Protocol(walk) => Some(member_hints::walk_instead_of_position_help(
+                prop_name,
+                crate::type_checker::diagnostics::shown_type_name(name),
+                walk.entries.is_some(),
+            )),
+        }
     }
 
     /// The repair that replaces a key accessor with iterating the receiver.

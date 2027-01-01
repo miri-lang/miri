@@ -106,7 +106,7 @@ the sort and holds the list as it was.
 
 Open-addressing hash set with linear probing. `states` is a byte array with values
 `0=EMPTY`, `1=OCCUPIED`, `2=TOMBSTONE`. The first two fields (`data`, `len`) intentionally
-match `MiriList`/`MiriArray` so that `Rvalue::Len` and `element_at` work uniformly.
+match `MiriList`/`MiriArray` so that `Rvalue::Len` works uniformly.
 
 #### MiriMap (`map.rs`)
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
-// port-checklist: reviewed 2026-10-25 by review-agent sha256=d86b85cdcc038e434611afc55ef43df53b5019bf417ff4928cecedbea31311dd
+// port-checklist: reviewed 2027-01-01 by review-agent sha256=52549bdf24c4c01cf5a622700282c6e652563747741cb0a2e6d84c923413d736
 
 // csv-aggregate: read a generated CSV file, split each line, parse its
 // numbers, and total them by key. Stresses string splitting, number parsing
@@ -34,12 +34,12 @@ fn kernel(text String) String
         let before = groups.get(fields[0]) ?? Totals(count: 0, quantity: 0, amount: 0.0)
         groups[fields[0]] = Totals(count: before.count + 1, quantity: before.quantity + quantity, amount: before.amount + amount)
     var keys = List<String>()
-    var i = 0
-    while i < groups.length()
-        keys.push(groups.element_at(i))
-        i += 1
+    keys.reserve(groups.length())
+    for key in groups
+        keys.push(key)
     keys.sort()
     var parts = List<String>()
+    parts.reserve(keys.length())
     for key in keys
         let t = groups.get(key) ?? Totals(count: 0, quantity: 0, amount: 0.0)
         parts.push(f"{key}:{t.count}:{t.quantity}:{(t.amount * 100.0) as int}")

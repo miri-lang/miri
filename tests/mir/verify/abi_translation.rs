@@ -51,8 +51,8 @@ fn main()
     places[1] = Point(x: 3, y: 4)
     for name in ages
         println(name)
-    let q = places.value_at(0)
-    let n = ages.value_at(0)
+    let q = places[1]
+    let n = ages["ann"]
     println(f"{first} {p.x} {flags[0]} {q.y} {n}")
     let has = ages.contains_key("ann")
     println(f"{has}")

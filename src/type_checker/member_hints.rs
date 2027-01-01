@@ -90,6 +90,9 @@ const ITERATOR_GROUP: SynonymGroup = SynonymGroup {
 /// receiver that iterates its keys does not produce those.
 pub(crate) const KEY_ACCESSOR: &str = "keys";
 
+/// Names that read a collection's element by its position.
+const POSITIONAL_READ_NAMES: [&str; 5] = ["element_at", "value_at", "key_at", "at", "nth"];
+
 /// Empty-check method names.
 const EMPTY_GROUP: SynonymGroup = SynonymGroup {
     names: &["is_empty", "empty", "is_blank"],
@@ -258,6 +261,29 @@ pub(crate) fn suggest_iteration_help(
     Some(format!(
         "'{type_name}' is iterable: use a 'for' loop over it instead of '{failing_name}'."
     ))
+}
+
+/// Whether `failing_name` asks a collection for an element by its position.
+pub(crate) fn reads_by_position(failing_name: &str) -> bool {
+    POSITIONAL_READ_NAMES.contains(&failing_name)
+}
+
+/// The help for `failing_name`, a read by position, on a type only its
+/// iterator walks. `has_entries` says whether that iterator hands out a value
+/// beside each element, which a second loop variable reads.
+pub(crate) fn walk_instead_of_position_help(
+    failing_name: &str,
+    type_name: &str,
+    has_entries: bool,
+) -> String {
+    let walk = if has_entries {
+        "`for x, y in ...`, which reads the value beside each element,"
+    } else {
+        "`for x in ...`,"
+    };
+    format!(
+        "'{type_name}' has no positions: walk it with a 'for' loop, {walk} instead of '{failing_name}'"
+    )
 }
 
 #[cfg(test)]

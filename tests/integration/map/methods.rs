@@ -156,20 +156,32 @@ println(f"{r2}")
     );
 }
 
+/// A map has no positions, so no index can name an entry it does not hold:
+/// the read is refused, whatever the index and the value type.
 #[test]
-fn map_method_element_and_value_at() {
-    assert_runs_with_output(
-        r#"
+fn a_map_entry_read_by_position_is_refused() {
+    for member in ["element_at", "value_at"] {
+        let program = format!(
+            r#"
 use system.collections.map
 
-let m = {"single": 100}
-let k = m.element_at(0)
-let v = m.value_at(0)
-println(f"{k}")
-println(f"{v}")
-"#,
-        "single\n100",
-    );
+class Tag
+    var n int
+
+fn main()
+    var m = Map<String, Tag>()
+    m.set("a", Tag(n: 1))
+    let read = m.{member}(3)
+"#
+        );
+        let refused = assert_refused_at(&program, "MER_TYP_033", &format!("m.{member}(3)"));
+        assert_eq!(
+            refused.message,
+            format!("Type 'Map' has no field or method '{member}'")
+        );
+        let help = refused.help.unwrap_or_default();
+        assert!(help.contains("`for x, y in ...`"), "{help}");
+    }
 }
 
 /// Set method with a projected int value field.

@@ -18,16 +18,28 @@ println(f"{s.is_empty()}")
     );
 }
 
+/// A set has no positions, so no index can name an element it does not
+/// hold: the read is refused, whatever the index and the element type.
 #[test]
-fn test_set_element_at_out_of_bounds() {
-    // Runtime's miri_rt_set_element_at returns 0 on OOB index (no crash).
-    assert_runs(
+fn a_set_element_read_by_position_is_refused() {
+    let refused = assert_only_refusal(
+        "MER_TYP_033",
         r#"
 use system.collections.set
-let s = {1, 2, 3}
-let x = s.element_at(99)
+
+class Tag implements Equatable, Hashable
+    var n int
+
+fn main()
+    var s = Set<Tag>()
+    s.add(Tag(n: 1))
+    println(f"{s.element_at(3).n}")
 "#,
+        "s.element_at(3)",
+        "Type 'Set' has no field or method 'element_at'",
     );
+    let help = refused.help.unwrap_or_default();
+    assert!(help.contains("`for x in ...`"), "{help}");
 }
 
 #[test]

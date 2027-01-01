@@ -5,7 +5,7 @@
 //! reference-counts.
 //!
 //! These are methods `Set` declares itself, and each builds its result out of
-//! what its function argument hands back and what `element_at` reads. A body
+//! what its function argument hands back and the elements it reads. A body
 //! that treats the element type as unmanaged gets both wrong: the strings `map`
 //! and `reduce` receive from the function are never released, and the set
 //! `filter` fills holds pointers it does not own, so releasing the source frees

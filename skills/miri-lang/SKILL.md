@@ -106,8 +106,9 @@ fn main()
   and is refused when compiled (`MER_TYP_065`) where both operands are known
   then. Where wrapping is meant — a hash, a checksum — write `wrapping_add`,
   `wrapping_sub` or `wrapping_mul` from `system.math`.
-- **Walk with `for`, not by position.** `for ch in s` and `for k in m` are one
-  pass; indexing a `String`, `Map` or `Set` by a counter repeats lookups.
+- **Walk with `for`, not by position.** `for ch in s` is one pass; indexing a
+  `String` by a counter repeats lookups. A `Map` or `Set` has no positions:
+  write `for k, v in m` and `for x in s`, never `element_at` (MER_TYP_033).
 - **In a file with a `main`, every statement belongs in it.** A statement
   beside `main` never runs and is refused (MER_TYP_069). A file without `main`
   is a script and runs its top-level statements from top to bottom.

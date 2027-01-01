@@ -415,12 +415,25 @@ fn the_standard_library_collections_write_only_through_their_writers() {
             writers, expected,
             "{class} writers; its readers are {readers:?}"
         );
-        for reader in ["length", "element_at", "clone"] {
+        for reader in ["length", "clone"] {
             assert!(
                 readers.contains(&reader.to_string()),
                 "{class}.{reader} in {readers:?}"
             );
         }
+    }
+    for (class, reader) in [
+        ("List", "element_at"),
+        ("Array", "element_at"),
+        ("Map", "nth_key"),
+        ("Map", "nth_value"),
+        ("Set", "nth_element"),
+    ] {
+        let (_, readers) = split_of(&writes, class);
+        assert!(
+            readers.contains(&reader.to_string()),
+            "{class}.{reader} in {readers:?}"
+        );
     }
     let (_, list_readers) = split_of(&writes, "List");
     for reader in [

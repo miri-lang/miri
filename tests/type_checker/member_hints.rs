@@ -89,6 +89,72 @@ m.keys()
     );
 }
 
+/// A set hands its elements out in no order a program may rely on, so it
+/// reads none by position: the help points at the loop that walks it.
+#[test]
+fn test_set_element_at_suggests_a_loop() {
+    type_checker_error_with_help_test(
+        "
+let s = {1, 2}
+let x = s.element_at(0)
+",
+        "Type 'Set' has no field or method 'element_at'",
+        "'Set' has no positions: walk it with a 'for' loop, `for x in ...`, instead of 'element_at'",
+    );
+}
+
+/// A map's loop reads each value beside its key, which is what `value_at`
+/// asks for.
+#[test]
+fn test_map_positional_reads_suggest_a_loop_over_entries() {
+    for member in ["element_at", "value_at"] {
+        type_checker_error_with_help_test(
+            &format!("\nlet m = {{\"a\": 1}}\nlet x = m.{member}(0)\n"),
+            &format!("Type 'Map' has no field or method '{member}'"),
+            &format!(
+                "'Map' has no positions: walk it with a 'for' loop, `for x, y in ...`, \
+                 which reads the value beside each element, instead of '{member}'"
+            ),
+        );
+    }
+}
+
+/// The hint follows the traits a class implements, not its name: a class of
+/// the program walked through its iterator gets it, and one read by position
+/// does not.
+#[test]
+fn test_positional_read_hint_follows_the_traits_of_the_receiver() {
+    type_checker_error_with_help_test(
+        "
+use system.ops
+
+class Countdown implements Iterable<int>
+    public fn iterator() Iterator<int>
+        return CountdownIterator()
+
+class CountdownIterator implements Iterator<int>
+    public fn next() int?
+        return None
+
+let x = Countdown().element_at(0)
+",
+        "Type 'Countdown' has no field or method 'element_at'",
+        "'Countdown' has no positions: walk it with a 'for' loop, `for x in ...`, instead of 'element_at'",
+    );
+    type_checker_error_without_help_test(
+        "
+use system.ops
+
+class Squares implements Indexed<int>
+    public fn length() int: 3
+    public fn element_at(index int) int: index * index
+
+let x = Squares().value_at(0)
+",
+        "Type 'Squares' has no field or method 'value_at'",
+    );
+}
+
 /// The suggestion is read off the receiver's own members, so a class that names
 /// its accessor `size` is served without the compiler knowing any stdlib name.
 #[test]
