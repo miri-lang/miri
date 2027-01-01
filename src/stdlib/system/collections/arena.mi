@@ -104,23 +104,25 @@ public class Arena<T>
         if generation < RETIRED: self.vacant.push(index)
         return taken
 
-    /// Replaces the element `handle` names with what `change` makes of it and
-    /// answers `true`, or answers `false` without calling `change` when the
-    /// handle is stale.
+    /// Hands the element `handle` names to `change`, which writes it in place,
+    /// and answers `true`, or answers `false` without calling `change` when
+    /// the handle is stale.
     ///
     /// Example:
-    ///     if not counts.update(h, fn(n int) int: n + 1): println("stale")
-    // TODO: take `change` as `fn(e out T)` and write the slot in place, so an
-    // update copies nothing; a function type cannot declare an `out`
-    // parameter yet (the parser refuses `out` there), so the element is taken
-    // out, handed to `change`, and what it returns is stored back.
+    ///     if not counts.update(h, fn(n out int): n += 1): println("stale")
     @must_use
-    public fn update(handle Handle<T>, change fn(T) T) bool
+    public fn update(handle Handle<T>, change fn(e out T)) bool
         if not self.contains(handle): return false
         let index = handle.slot.index
-        match replace(out self.values[index], None)
-            Some(current)
-                self.values[index] = Some(change(current))
-                return true
-            None
-                return false
+        // The element is moved out of the slot and back, so `change` is handed
+        // the one reference to it: a place inside the arena, which is a class
+        // instance, is handed over as a second one, and a write would then
+        // copy the element first.
+        var held = replace(out self.values[index], None)
+        let is_held = match held
+            Some(var element)
+                change(out element)
+                true
+            None: false
+        self.values[index] = held
+        return is_held

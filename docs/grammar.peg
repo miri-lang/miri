@@ -1,4 +1,4 @@
-# version: 12
+# version: 13
 
 # The Miri language grammar, over the token stream the lexer produces.
 #
@@ -47,7 +47,7 @@ function_declaration <- FN function_name generic_parameters? L_PAREN parameter_l
 function_name <- IDENT / DEFAULT
 function_tail <- body / STMT_END
 parameter_list <- parameter (COMMA parameter)* COMMA?
-parameter <- OUT? IDENT OUT? type_expression? parameter_guard? (ASSIGN expression)?
+parameter <- IDENT OUT? type_expression? parameter_guard? (ASSIGN expression)?
 parameter_guard <- (GREATER_THAN_EQUAL / GREATER_THAN / LESS_THAN_EQUAL / LESS_THAN / IN / NOT IN?) expression
 
 class_declaration <- CLASS IDENT generic_parameters? extends_clause? implements_clause? member_block
@@ -68,6 +68,7 @@ type_declaration <- TYPE IDENT generic_parameters? (IS type_set / EXTENDS type_e
 
 compound_statement <- if_statement / unless_statement / while_statement / until_statement / do_statement / for_statement / forall_statement / match_statement / gpu_statement / forever_statement
 
+# NOTE: the parser accepts `if let`, this grammar does not describe it yet, so no corpus file may use it.
 if_statement <- IF expression body else_clause?
 unless_statement <- UNLESS expression body else_clause?
 else_clause <- ELSE (if_statement / body)
@@ -158,7 +159,7 @@ generic_parameters <- LESS_THAN generic_parameter (COMMA generic_parameter)* COM
 generic_parameter <- IDENT (IS type_set / (EXTENDS / IMPLEMENTS / INCLUDES) bound_list)?
 type_set <- type_expression (OR type_expression)*
 bound_list <- type_expression (AND type_expression)*
-fn_type_parameter <- IDENT type_expression / type_expression
+fn_type_parameter <- IDENT OUT? type_expression / OUT? type_expression
 
 # ---------------------------------------------------------------------------
 # Lexical appendix

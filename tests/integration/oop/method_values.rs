@@ -59,6 +59,39 @@ fn main()
     );
 }
 
+/// A static method has no receiver, and is still a method: read off the type
+/// that declares it, it is refused like one read off a value, and wrapped the
+/// same way.
+#[test]
+fn a_static_method_read_off_its_type_is_refused() {
+    let counter = r#"
+class Counter
+    var k int
+    public static fn after(n int) int
+        return n + 1
+"#;
+    assert_compiler_error(
+        &format!(
+            r#"{counter}
+fn main()
+    let next = Counter.after
+    println(f"{{next(1)}}")
+"#
+        ),
+        "the method `after` is read as a value, but a method can only be called",
+    );
+    assert_runs_with_output(
+        &format!(
+            r#"{counter}
+fn main()
+    let next = fn(n int) int: Counter.after(n)
+    println(f"{{next(1)}}")
+"#
+        ),
+        "2",
+    );
+}
+
 /// A field holding a function is a value, not a method, and a lambda
 /// wrapping a method call hands the method on with its receiver.
 #[test]

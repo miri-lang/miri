@@ -490,6 +490,14 @@ fn test_fmt_keeps_format_specs() {
     assert!(formatted.contains(":>4}"), "{formatted}");
 }
 
+/// The `out` of a function type is part of the type, and the name beside it
+/// is the author's, so formatting keeps both.
+#[test]
+fn test_fmt_keeps_the_out_of_a_function_type() {
+    let source = "fn twice(step fn(n out int), other fn(out int), count out int)\n    step(out count)\n    other(out count)\n\nfn main()\n    let f fn(out int) = fn(n out int): n += 1\n";
+    assert_eq!(formatted(source), source);
+}
+
 #[test]
 fn test_fmt_accepts_a_file_holding_an_if_let() {
     let source = "fn first_or_zero(value int?) int\n    if let Some(inner) = value\n        return inner\n    0\n";

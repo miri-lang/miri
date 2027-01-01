@@ -37,7 +37,7 @@ use super::escape_analysis::{EscapeNextHop, EscapeSummary, FunctionId};
 use super::function_analysis::ModuleId;
 use super::optional_enum::OptionalEnum;
 use super::returned_places::{Returned, ReturnedPlaces};
-use super::use_after_move::consumed_because_chain;
+use super::use_after_move::{because_note, consumed_because_chain, keeping_chain};
 use crate::runtime_effects::{ParamUse, RuntimeEffects};
 
 /// A place a value handed to a keeper is borrowed from.
@@ -1025,6 +1025,38 @@ pub(crate) fn kept_place_refusal(
     declared: Span,
 ) -> Option<TypeError> {
     let summary = summaries.get(function)?;
+    let mut error = kept_in_body_refusal((function, summary), place, repairs, declared)?;
+    error.related = consumed_because_chain(summaries, function, place.slot());
+    Some(error)
+}
+
+/// [`kept_place_refusal`] of a closure named `function`, whose body
+/// `summary` describes and no summary of the program does.
+pub(crate) fn kept_closure_place_refusal(
+    (function, summary): (&FunctionId, &EscapeSummary),
+    place: &CallerPlace<'_>,
+    (summaries, repairs): (&HashMap<FunctionId, EscapeSummary>, &PlaceRepairs),
+    declared: Span,
+) -> Option<TypeError> {
+    let mut error = kept_in_body_refusal((function, summary), place, repairs, declared)?;
+    if let Some(site) = summary.escape_next_hops.get(&place.slot()) {
+        error.related.push(because_note(function, site));
+        if let EscapeNextHop::Call { callee, param_slot } = &site.hop {
+            let next = keeping_chain(summaries, callee.followed(), *param_slot);
+            error.related.extend(next);
+        }
+    }
+    Some(error)
+}
+
+/// The refusal of `function`, whose body `summary` describes, keeping the
+/// place `place`, with no chain of callees; `None` when it does not keep it.
+fn kept_in_body_refusal(
+    (function, summary): (&FunctionId, &EscapeSummary),
+    place: &CallerPlace<'_>,
+    repairs: &PlaceRepairs,
+    declared: Span,
+) -> Option<TypeError> {
     let slot = place.slot();
     if !summary.directly_escapes(slot) {
         return None;
@@ -1033,9 +1065,8 @@ pub(crate) fn kept_place_refusal(
     let span = site.and_then(|site| site.span).unwrap_or(declared);
     let keeper = site.map_or_else(|| format!("'{function}'"), |site| keeper_of(&site.hop));
     let borrowed = place.borrowed();
-    let mut error = handed_out_of_a_place(place.name(), &borrowed, (&keeper, repairs), span);
-    error.related = consumed_because_chain(summaries, function, slot);
-    Some(error)
+    let handed = (&*keeper, repairs);
+    Some(handed_out_of_a_place(place.name(), &borrowed, handed, span))
 }
 
 /// How a refusal names what keeps a value at the step `hop`.

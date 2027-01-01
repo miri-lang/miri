@@ -180,6 +180,33 @@ fn test_a_runtime_writer_cannot_be_called_through_a_module_alias() {
     );
 }
 
+/// Nor can it be read as a value there, so the `out` its type declares as a
+/// value need only be worked out for a plain name.
+#[test]
+fn a_runtime_writer_is_not_read_as_a_value_through_a_module_alias() {
+    assert_project_compiler_error(
+        &[
+            (
+                "main.mi",
+                concat!(
+                    "use system.collections.list\n",
+                    "use local.lists as L\n",
+                    "\n",
+                    "fn main()\n",
+                    "    var a = List([1, 2, 3])\n",
+                    "    let f = L.miri_rt_list_clear\n",
+                    "    f(out a)\n",
+                ),
+            ),
+            (
+                "lists.mi",
+                "@writes(\"l\")\n@removes(\"l\")\nruntime \"core\" fn miri_rt_list_clear(l [int])\n",
+            ),
+        ],
+        "'miri_rt_list_clear' is not visible",
+    );
+}
+
 /// The list a runtime writer is handed is made the call's own only after
 /// the closure argument is built, so the closure, which captures the list as
 /// it was, holds it when the check runs: the check copies it, the sort writes

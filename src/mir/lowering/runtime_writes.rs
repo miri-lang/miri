@@ -17,10 +17,10 @@
 //!
 //! A parameter whose value its caller still holds is never handed here: a
 //! body that hands one to a runtime writer binds a copy of it on entry
-//! (`lowering::written_parameters`), and the copy is what is written. The
-//! thunk that forwards its parameters to a runtime entry point taken as a
-//! value has no source to scan, so it binds the copy where it forwards the
-//! parameter ([`copy_forwarded_argument`]).
+//! (`lowering::written_parameters`), and the copy is what is written. An
+//! entry point taken as a value declares each collection it writes `out`, so
+//! the thunk that forwards its parameters makes the caller's place its own
+//! where it forwards it, and hands that on ([`own_forwarded_argument`]).
 //!
 //! A GPU-resident binding is left alone, the way every write's copy-on-write
 //! leaves it: its host block mirrors a device buffer and holds no count of
@@ -33,7 +33,7 @@ use crate::ast::types::Type;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::compiler_intrinsics::copy_on_write_of;
-use crate::mir::{Local, Operand, Place, Rvalue, Statement, StatementKind};
+use crate::mir::{Local, Operand, Place};
 use crate::runtime_effects::RuntimeEffect;
 
 use super::method_dispatch::emit_cow_check;
@@ -103,31 +103,25 @@ pub(super) fn lower_call_argument<'e>(
 }
 
 /// The operand a forwarding thunk hands `callee` at `position` for its own
-/// parameter `parameter`, with the copy it bound for it, if any.
+/// parameter `parameter`.
 ///
-/// The parameter's value is its caller's, so when the entry point writes it
-/// in place the thunk binds a copy, makes the copy the call's own the way any
-/// binding's value is made its own before a write, and hands the copy on.
-/// The caller releases the copy once the call returns.
-pub(crate) fn copy_forwarded_argument(
+/// A collection the entry point writes in place is an `out` parameter of the
+/// thunk, as it is of the value's type: it is made the call's own the way any
+/// binding's value is before a write, so another name holding it keeps what it
+/// held, and the thunk restores what the call leaves to the caller's place.
+pub(crate) fn own_forwarded_argument(
     ctx: &mut LoweringContext,
     callee: Option<RuntimeCallee<'_>>,
     position: usize,
     parameter: Local,
     span: Span,
-) -> Result<(Operand, Option<Local>), LoweringError> {
+) -> Result<Operand, LoweringError> {
     let forwarded = Operand::Copy(Place::new(parameter));
     let Some(written) = callee.and_then(|callee| callee.written_parameter(position)) else {
-        return Ok((forwarded, None));
+        return Ok(forwarded);
     };
     let Some(cow) = written.kind.as_builtin_collection().map(copy_on_write_of) else {
-        return Ok((forwarded, None));
+        return Ok(forwarded);
     };
-    let copy = ctx.push_temp(written.clone(), span);
-    ctx.push_statement(Statement {
-        kind: StatementKind::Assign(Place::new(copy), Rvalue::Use(forwarded)),
-        span,
-    });
-    let operand = emit_cow_check(ctx, Operand::Copy(Place::new(copy)), written, cow, span)?;
-    Ok((operand, Some(copy)))
+    emit_cow_check(ctx, forwarded, written, cow, span)
 }

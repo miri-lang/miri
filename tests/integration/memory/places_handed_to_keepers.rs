@@ -289,6 +289,104 @@ fn main()
     );
 }
 
+/// A lambda and a function declared inside another hold their caller's place
+/// through an `out` parameter as a top-level function does, so each way of
+/// keeping it is refused there with the same repair.
+#[test]
+fn an_out_parameter_kept_by_a_lambda_or_a_nested_function_is_refused() {
+    for (body, line) in [
+        ("    let f = fn(c out Res) Res: c", "fn(c out Res) Res: c"),
+        (
+            "    let f = fn(c out Res) Res\n        return c",
+            "        return c",
+        ),
+        (
+            "    fn f(c out Res) Res\n        return c",
+            "        return c",
+        ),
+        (
+            "    let f = fn(c out Res) int\n        keep(c)",
+            "        keep(c)",
+        ),
+        (
+            "    fn f(c out Res) int\n        keep(c)",
+            "        keep(c)",
+        ),
+        (
+            "    let f = fn(c out Res)\n        var mine = List<Res>()\n        mine.push(c)",
+            "        mine.push(c)",
+        ),
+    ] {
+        assert_refused(
+            &format!("\nfn main()\n    var r = Res(1)\n{body}\n    f(out r)\n"),
+            line,
+            "'c'",
+            "`replace(out c, <new value>)` (use system.memory)",
+        );
+    }
+}
+
+/// Inside a generic body the parameter's type is open, and the refusal is
+/// made at the copies reading it as a resource alone.
+#[test]
+fn an_out_parameter_kept_by_a_lambda_in_a_generic_body_is_refused_at_a_resource() {
+    let held = "\nfn handed<T>(place out T) T\n    let give = fn(c out T) T: c\n    return give(out place)\n";
+    assert_refused(
+        &format!("{held}\nfn main()\n    var r = Res(1)\n    println(f\"{{handed(out r).id}}\")\n"),
+        "fn(c out T) T: c",
+        "'c'",
+        "`replace(out c, <new value>)` (use system.memory)",
+    );
+    assert_runs_with_output(
+        &program(&format!(
+            "{held}\nfn main()\n    var n = 4\n    println(f\"{{handed(out n)}}\")\n"
+        )),
+        "4",
+    );
+}
+
+/// The result of a call through a function value is not the place the value
+/// was handed `out`, so a body handing its own `out` resource on may return it.
+#[test]
+fn the_result_of_a_function_value_handed_an_out_resource_is_returned() {
+    assert_heap_guard_output(
+        &program(
+            r#"
+fn run(change fn(out Res) Res, c out Res) Res
+    return change(out c)
+
+fn swapped(c out Res) Res
+    let swap = fn(at out Res) Res: replace(out at, Res(3))
+    return swap(out c)
+
+fn main()
+    var r = Res(1)
+    let first = run(fn(c out Res) Res: replace(out c, Res(2)), out r)
+    let second = swapped(out r)
+    println(f"{first.id} {second.id} {r.id}")
+"#,
+        ),
+        "1 2 3\nclosed 2\nclosed 1\nclosed 3",
+    );
+}
+
+/// The repair runs in a lambda, every hook once.
+#[test]
+fn a_lambda_replacing_its_out_parameter_hands_the_old_value_on() {
+    assert_heap_guard_output(
+        &program(
+            r#"
+fn main()
+    var r = Res(1)
+    let swap = fn(c out Res) Res: replace(out c, Res(2))
+    let old = swap(out r)
+    println(f"{old.id} {r.id}")
+"#,
+        ),
+        "1 2\nclosed 1\nclosed 2",
+    );
+}
+
 #[test]
 fn an_out_parameter_used_as_a_kept_receiver_is_refused() {
     assert_refused(

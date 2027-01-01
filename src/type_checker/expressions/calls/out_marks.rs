@@ -20,14 +20,15 @@ use crate::ast::types::TypeKind;
 use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::error::syntax::Span;
 use crate::type_checker::body_writes::argument_value;
+use crate::type_checker::diagnostics::spelled_out_declaration;
 use crate::type_checker::TypeChecker;
 
 impl TypeChecker {
-    /// Refuses `argument`, handed to the `out` parameter `param_name`, when
-    /// the call at `site` does not spell `out` before it.
+    /// Refuses `argument`, handed to the `out` parameter `param_label`,
+    /// when the call at `site` does not spell `out` before it.
     pub(super) fn require_out_mark(
         &mut self,
-        param_name: &str,
+        param_label: &str,
         argument: OutArgument<'_>,
         site: OutSite<'_>,
     ) {
@@ -53,7 +54,7 @@ impl TypeChecker {
         self.report_error_with_help_and_optional_repair(
             DiagnosticCode::TypOutNotSpelledAtCall,
             format!(
-                "this call writes '{place}' and does not say so: {called} declares the parameter '{param_name}' 'out'"
+                "this call writes '{place}' and does not say so: {called} declares the parameter {param_label} 'out'"
             ),
             value.span,
             format!("spell 'out' before the argument: 'out {place}'"),
@@ -88,7 +89,8 @@ impl TypeChecker {
                 Some(_) | None => None,
             };
             let place = spelled_argument(argument_value(arg).0);
-            let (what, help) = undeclared_mark(func, param.as_ref());
+            let param = param.as_ref().map(|param| (position, param));
+            let (what, help) = undeclared_mark(func, param);
             self.report_error_with_help_and_optional_repair(
                 DiagnosticCode::TypOutNotDeclaredByCallee,
                 format!(
@@ -107,19 +109,19 @@ impl TypeChecker {
 
 /// What a refusal says of `func`, called with an `out` its declaration does
 /// not ask for, and the repair: `param` is the parameter the marked argument
-/// binds, `None` where the callee declares none, as the constructor of a
+/// binds, with its position, `None` where the callee declares none, as the constructor of a
 /// collection or a variant does not.
-fn undeclared_mark(func: &Expression, param: Option<&Parameter>) -> (String, String) {
+fn undeclared_mark(func: &Expression, param: Option<(usize, &Parameter)>) -> (String, String) {
     let called = callee_name(func);
     match param {
-        Some(param) => {
-            let name = &param.name;
+        Some((position, param)) => {
+            let label = parameter_label(&param.name, position);
             let owner = called.map_or_else(String::new, |called| format!(" of '{called}'"));
-            let declared = expression_text(&param.typ);
+            let declaration = spelled_out_declaration(param);
             (
-                format!("the parameter '{name}'{owner} is not declared 'out'"),
+                format!("the parameter {label}{owner} is not declared 'out'"),
                 format!(
-                    "drop 'out' here, or declare the parameter 'out' ('{name} out {declared}') if the function is to write it"
+                    "drop 'out' here, or declare the parameter 'out' ('{declaration}') if the function is to write it"
                 ),
             )
         }
@@ -133,6 +135,15 @@ fn undeclared_mark(func: &Expression, param: Option<&Parameter>) -> (String, Str
             ),
             "drop 'out' here: an argument is marked 'out' only where the parameter it is handed to is declared 'out'".to_string(),
         ),
+    }
+}
+
+/// A parameter as a refusal names it: `'n'`, or its place in the list, `#1`,
+/// where a function type gives it no name.
+pub(super) fn parameter_label(name: &str, position: usize) -> String {
+    match name {
+        "" => format!("#{}", position + 1),
+        name => format!("'{name}'"),
     }
 }
 

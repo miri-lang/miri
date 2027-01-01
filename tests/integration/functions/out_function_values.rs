@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! A function value is called through the type it is held at, and a function
-//! type cannot declare `out`, so a function taking a parameter `out` is
-//! refused where a function type is expected: the call through the value
-//! would hand it a value where it reads the address of a slot.
+//! A function value is called through the type it is held at, so a function
+//! taking a parameter `out` is refused where a function type without the
+//! `out` is expected: the call through the value would hand it a value where
+//! it reads the address of a slot.
 
 use super::utils::*;
 use crate::utils::miri_check_json;
@@ -25,7 +25,7 @@ fn with_out_fold(program: &str) -> String {
     format!("{OUT_FOLD}\n{program}")
 }
 
-const OUT_FOLD_HELP: &str = "a function value takes each parameter as its type `fn(int, int) int` declares, and a function type cannot declare `out`: pass a function that takes the value as a plain parameter and returns the new one";
+const OUT_FOLD_HELP: &str = "a call through a function value writes the caller's place only where its type declares `out`: declare this type as `fn(out int, int) int`, or pass a function that takes the value as a plain parameter and returns the new one";
 
 #[test]
 fn a_function_taking_out_passed_as_a_value_type_without_it_is_refused() {

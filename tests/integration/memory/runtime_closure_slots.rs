@@ -110,10 +110,9 @@ fn main()
 
 /// The runtime function named as a value and called through it: the
 /// forwarding body is the call the runtime is reached by, and it adapts the
-/// comparator the same way. A call through a function value takes every
-/// resource argument, so the list of a resource is handed over and released
-/// by the call, each hook running once in the order the list held them: the
-/// sort writes a copy of its own.
+/// comparator the same way. The value declares the list it writes `out`, so
+/// the caller's list is the one sorted and stays the caller's, each hook
+/// running once in the order the sort left.
 #[test]
 fn a_runtime_sort_named_as_a_value_runs_each_hook_once() {
     assert_heap_guard_output(
@@ -128,11 +127,11 @@ fn main()
     l.push(H(k: 2))
     l.push(H(k: 1))
     let s = miri_rt_list_sort_by
-    s(l, fn(a H, b H) int: a.k - b.k)
-    println("sorted")
+    s(out l, fn(a H, b H) int: a.k - b.k)
+    println(f"sorted {l[0].k} {l[1].k}")
 "#,
         ),
-        "closed 2\nclosed 1\nsorted",
+        "sorted 1 2\nclosed 1\nclosed 2",
     );
 }
 

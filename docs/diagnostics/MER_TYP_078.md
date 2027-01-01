@@ -1,6 +1,6 @@
 ## Rule
 
-A method is called on the value it is read from: `k.a()` runs `a` with `k` as its receiver. Read without a call — `let g = k.a` — the method has no receiver bound to it, so it names no function a caller could run, and the program is refused. To hand a method on as a value, wrap the call in a lambda, which captures the receiver: `let g = fn() int: k.a()`. A field holding a function value is not a method and is read as a value as usual.
+A method is called on the value it is read from: `k.a()` runs `a` with `k` as its receiver. Read without a call — `let g = k.a` — the method has no receiver bound to it, so it names no function a caller could run, and the program is refused. To hand a method on as a value, wrap the call in a lambda, which captures the receiver: `let g = fn() int: k.a()`. A static method read off its type, `let g = K.make`, is refused the same way, and wrapped the same way: `let g = fn() K: K.make()`. A field holding a function value is not a method and is read as a value as usual.
 
 ## Messages
 

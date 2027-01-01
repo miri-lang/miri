@@ -12,14 +12,18 @@
 
 use super::utils::MatchedBy;
 use super::TypeChecker;
+use crate::ast::common::Parameter;
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::factory::make_type;
 use crate::ast::type_arguments::argument_type_at;
-use crate::ast::types::{is_open_argument, BuiltinCollectionKind, Type, TypeKind};
+use crate::ast::types::{
+    is_open_argument, BuiltinCollectionKind, FunctionTypeData, Type, TypeKind,
+};
 use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
 use crate::error::type_error::TypeError;
-use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::diagnostics::{spelled, spelled_out_declaration};
 use crate::type_checker::expressions::collections::{
     fill_open_arguments, holds_bare_none, is_bare_none, is_unnamed, optional_where_none,
 };
@@ -206,12 +210,8 @@ impl TypeChecker {
                  outside its range"
             );
         }
-        if takes_out_where_a_value_is_expected(expected, found) {
-            return format!(
-                "a function value takes each parameter as its type `{expected_text}` declares, \
-                 and a function type cannot declare `out`: pass a function that takes the \
-                 value as a plain parameter and returns the new one"
-            );
+        if let Some(help) = out_difference_help(expected, found) {
+            return help;
         }
         if let TypeKind::Option(inner) = &found.kind {
             if spelled(inner) == expected_text {
@@ -442,6 +442,8 @@ impl TypeChecker {
             format!("convert the value with `as {}`", spelled(expected))
         } else if let Some(difference) = told_apart(expected, found) {
             difference.help(&spelled(expected))
+        } else if let Some(help) = out_difference_help(expected, found) {
+            help
         } else {
             // A bare `None` names no type to declare: the function that may
             // return one returns an optional.
@@ -545,18 +547,51 @@ pub(crate) fn binds_tighter_than_a_cast(value: &Expression) -> bool {
     }
 }
 
-/// Whether `found` is a function taking some parameter `out` where
-/// `expected`, a function type of the same arity, takes it as a value: a
-/// mismatch no change to the declared type can repair, since a function type
-/// cannot spell `out`.
-fn takes_out_where_a_value_is_expected(expected: &Type, found: &Type) -> bool {
-    let (TypeKind::Function(expected), TypeKind::Function(found)) = (&expected.kind, &found.kind)
+/// The fix where `expected` and `found` are function types of one arity and
+/// some parameter is `out` in one and not in the other, `None` for any other
+/// two types. A function value is called as its type declares, so neither
+/// converts to the other: the declared type gains the `out`, or the function
+/// declares its parameter as the type does.
+fn out_difference_help(expected: &Type, found: &Type) -> Option<String> {
+    let (TypeKind::Function(wanted), TypeKind::Function(given)) = (&expected.kind, &found.kind)
     else {
-        return false;
+        return None;
     };
-    expected.params.len() == found.params.len()
-        && (expected.params.iter().zip(&found.params))
-            .any(|(wanted, given)| given.is_out && !wanted.is_out)
+    if wanted.params.len() != given.params.len() {
+        return None;
+    }
+    let mut pairs = wanted.params.iter().zip(&given.params);
+    let wanted_declaring = |is_out: fn(bool, bool) -> bool| {
+        let params = (pairs.clone())
+            .map(|(wanted, given)| Parameter {
+                is_out: is_out(wanted.is_out, given.is_out),
+                ..wanted.clone()
+            })
+            .collect();
+        spelled(&make_type(TypeKind::Function(Box::new(FunctionTypeData {
+            params,
+            ..(**wanted).clone()
+        }))))
+    };
+    if (pairs.clone()).any(|(wanted, given)| given.is_out && !wanted.is_out) {
+        let declaring_out = wanted_declaring(|wanted, given| wanted || given);
+        return Some(format!(
+            "a call through a function value writes the caller's place only where its type \
+             declares `out`: declare this type as `{}`, or pass a function that takes the value \
+             as a plain parameter and returns the new one",
+            declaring_out
+        ));
+    }
+    let declaring_value = wanted_declaring(|wanted, given| wanted && given);
+    let (_, lent) = pairs.find(|(wanted, given)| wanted.is_out && !given.is_out)?;
+    Some(format!(
+        "a call through a `{}` hands its function a place to write, so the function declares the \
+         parameter `out` too: write `{}` in the function, or change the type this \
+         place declares to `{}`",
+        spelled(expected),
+        spelled_out_declaration(lent),
+        declaring_value
+    ))
 }
 
 /// The fix for two literal elements, `first` and `found`, one holding a

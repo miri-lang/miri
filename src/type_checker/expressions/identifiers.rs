@@ -391,10 +391,33 @@ impl TypeChecker {
             if self.callee_expr_id == Some(expr_id) {
                 return Some(info.ty);
             }
-            return Some(self.spelled_function_value(info.ty, span, context));
+            let ty = if info.is_runtime {
+                self.runtime_function_value(name, info.ty)
+            } else {
+                info.ty
+            };
+            return Some(self.spelled_function_value(ty, span, context));
         }
 
         None
+    }
+
+    /// The type of the runtime entry point `name`, declared as `declared`,
+    /// read as a value: each parameter it states it writes in place is `out`.
+    /// A direct call reads the effect off the declaration and writes its
+    /// argument; a call through the value sees nothing but this type.
+    fn runtime_function_value(&self, name: &str, declared: Type) -> Type {
+        let Some(effect) = self.runtime_effects.get(name) else {
+            return declared;
+        };
+        let Type { kind, span } = declared;
+        let TypeKind::Function(mut function) = kind else {
+            return Type::new(kind, span);
+        };
+        for (position, param) in function.params.iter_mut().enumerate() {
+            param.is_out |= effect.writes_in_place(position);
+        }
+        Type::new(TypeKind::Function(function), span)
     }
 
     /// `ty`, the type of a binding read as a value, as the stages after

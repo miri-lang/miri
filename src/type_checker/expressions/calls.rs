@@ -88,6 +88,7 @@ pub(in crate::type_checker::expressions) use argument_literals::leaves_its_eleme
 use argument_literals::ArgumentSlot;
 pub(crate) use device_callees::DeviceCallee;
 use out_arguments::CallPlaces;
+use out_marks::parameter_label;
 
 /// A call's arguments once inferred: the positional ones in the order they
 /// are written, and the named ones by name with the span each is written at.
@@ -2365,7 +2366,8 @@ impl TypeChecker {
         let mut pos_iter = positional_args.iter();
         let mut places = CallPlaces::default();
 
-        for param in &func_data.params {
+        for (position, param) in func_data.params.iter().enumerate() {
+            let param_label = parameter_label(&param.name, position);
             let param_type = self.reading_declared_signature(span, |checker| {
                 checker.resolve_type_expression(&param.typ, context)
             });
@@ -2405,7 +2407,7 @@ impl TypeChecker {
 
                 if param.is_out {
                     self.validate_out_parameter(
-                        &param.name,
+                        &param_label,
                         arg_expr.map(|value| OutArgument { value, written_at }),
                         (&concrete_param_type, &arg_type),
                         site,
@@ -2414,7 +2416,7 @@ impl TypeChecker {
                     );
                 } else {
                     let passed = (&concrete_param_type, arg_type);
-                    self.check_argument(&param.name, passed, arg_expr, site, context);
+                    self.check_argument(&param_label, passed, arg_expr, site, context);
                 }
                 if let (false, Some(arg)) = (param.is_out, arg_expr) {
                     places.lend(arg);
@@ -2427,7 +2429,7 @@ impl TypeChecker {
             } else if param.default_value.is_none() {
                 self.report_error(
                     DiagnosticCode::TypArgumentCountMismatch,
-                    format!("Missing argument for parameter '{}'", param.name),
+                    format!("Missing argument for parameter {param_label}"),
                     span,
                 );
             }
@@ -2571,14 +2573,14 @@ impl TypeChecker {
         }
     }
 
-    /// Check the argument `arg_expr` against the parameter `param_name`, with
+    /// Check the argument `arg_expr` against the parameter `param_label`, with
     /// `passed` holding the parameter's type and the argument's. One the
     /// receiver's type refuses only because the receiver was written holding
     /// nothing but `None` (`xs.push(Some(1))` after `var xs = List([None])`)
     /// names that type instead.
     fn check_argument(
         &mut self,
-        param_name: &str,
+        param_label: &str,
         passed: (&Type, Type),
         arg_expr: Option<&Expression>,
         site: OutSite<'_>,
@@ -2593,16 +2595,16 @@ impl TypeChecker {
             self.refine_binding_to_hold(receiver, param_type, arg_type, stored, context)
         });
         if !names_receiver {
-            self.report_argument_mismatch(param_name, passed, arg_expr, site.span);
+            self.report_argument_mismatch(param_label, passed, arg_expr, site.span);
         }
     }
 
-    /// Report the argument `arg_expr` refused for the parameter `param_name`,
+    /// Report the argument `arg_expr` refused for the parameter `param_label`,
     /// with `mismatch` holding the parameter's type and the argument's, read
     /// again in case storing it bound a call the argument is.
     fn report_argument_mismatch(
         &mut self,
-        param_name: &str,
+        param_label: &str,
         mismatch: (&Type, Type),
         arg_expr: Option<&Expression>,
         span: Span,
@@ -2614,7 +2616,7 @@ impl TypeChecker {
         };
         let worded = worded_sides(expected, &arg_type);
         let message = format!(
-            "Type mismatch for argument '{param_name}': expected {}, got {}",
+            "Type mismatch for argument {param_label}: expected {}, got {}",
             worded.expected, worded.found
         );
         match arg_expr {
@@ -2748,7 +2750,7 @@ impl TypeChecker {
 
     fn validate_out_parameter<'e>(
         &mut self,
-        param_name: &str,
+        param_label: &str,
         argument: Option<OutArgument<'e>>,
         (param_type, arg_type): (&Type, &Type),
         site: OutSite<'e>,
@@ -2763,9 +2765,9 @@ impl TypeChecker {
                 ..site
             };
             let is_kept =
-                self.validate_out_argument_place(param_name, arg, places, out_site, context);
+                self.validate_out_argument_place(param_label, arg, places, out_site, context);
             if is_kept {
-                self.require_out_mark(param_name, argument, site);
+                self.require_out_mark(param_label, argument, site);
             }
         }
         let value = argument.map(|argument| argument.value);
@@ -2777,7 +2779,7 @@ impl TypeChecker {
                 self.refine_binding_to_hold(value, arg_type, param_type, read, context)
             });
         if !agrees {
-            self.refuse_out_argument_type(param_name, (param_type, arg_type), value, site.span);
+            self.refuse_out_argument_type(param_label, (param_type, arg_type), value, site.span);
         }
     }
 
@@ -2816,12 +2818,12 @@ impl TypeChecker {
     }
 
     /// Refuses the argument `arg_expr`, whose type does not agree with the
-    /// `out` parameter `param_name` (see [`Self::out_types_agree`]), pointing
+    /// `out` parameter `param_label` (see [`Self::out_types_agree`]), pointing
     /// at the use its binding took that type from when it was written without
     /// one.
     fn refuse_out_argument_type(
         &mut self,
-        param_name: &str,
+        param_label: &str,
         (param_type, arg_type): (&Type, &Type),
         arg_expr: Option<&Expression>,
         span: Span,
@@ -2845,7 +2847,7 @@ impl TypeChecker {
         self.push_type_mismatch(
             DiagnosticCode::TypTypeMismatch,
             format!(
-                "Type mismatch for argument '{param_name}': expected {}, got {}",
+                "Type mismatch for argument {param_label}: expected {}, got {}",
                 worded.expected, worded.found
             ),
             arg_expr.map_or(span, |arg| arg.span),
@@ -3751,7 +3753,7 @@ impl TypeChecker {
             };
             if init_method.is_param_out(position) {
                 self.validate_out_parameter(
-                    param_name,
+                    &parameter_label(param_name, position),
                     Some(OutArgument { value, written_at }),
                     (&concrete_param_type, &arg_type),
                     site,

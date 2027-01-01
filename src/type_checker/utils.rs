@@ -3317,7 +3317,8 @@ impl TypeChecker {
             .iter()
             .zip(&wanted.params)
             .all(|(own, wanted)| {
-                only_widths_differ(written(Some(&own.typ)), written(Some(&wanted.typ)))
+                own.is_out == wanted.is_out
+                    && only_widths_differ(written(Some(&own.typ)), written(Some(&wanted.typ)))
             });
         let result_agrees = only_widths_differ(
             written(inferred.return_type.as_deref()),
@@ -3331,7 +3332,10 @@ impl TypeChecker {
             .params
             .iter()
             .zip(&wanted.params)
-            .map(|(own, wanted)| Some(format!("{} {}", own.name, written_text(&wanted.typ)?)))
+            .map(|(own, wanted)| {
+                let mark = if own.is_out { "out " } else { "" };
+                Some(format!("{} {mark}{}", own.name, written_text(&wanted.typ)?))
+            })
             .collect::<Option<_>>()?;
         let result = match wanted.return_type.as_deref() {
             Some(ty) => format!(" {}", written_text(ty)?),

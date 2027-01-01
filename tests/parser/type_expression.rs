@@ -6,7 +6,7 @@ use super::utils::{
     type_statement_test, type_tuple_expr,
 };
 use miri::ast::factory::{
-    func, generic_type, let_variable, parameter, type_array, type_bool, type_custom,
+    func, generic_type, let_variable, out_parameter, parameter, type_array, type_bool, type_custom,
     type_expr_non_null, type_expr_option, type_f32, type_f64, type_float, type_function,
     type_future, type_i128, type_i16, type_i32, type_i64, type_i8, type_int, type_list, type_map,
     type_result, type_set, type_string, type_tuple, type_u128, type_u16, type_u32, type_u64,
@@ -519,4 +519,52 @@ fn an_argument_that_is_neither_a_type_nor_a_value_is_refused() {
             },
         );
     }
+}
+
+/// `fn(<params>)` as the parser reads it.
+fn function_type(params: Vec<miri::ast::common::Parameter>) -> miri::ast::expression::Expression {
+    type_expr_non_null(type_function(None, params, None))
+}
+
+#[test]
+fn a_function_type_declares_an_out_parameter() {
+    let out = |name: &str| out_parameter(name.into(), type_expr_non_null(type_int()), None, None);
+    let lent = |name: &str| parameter(name.into(), type_expr_non_null(type_int()), None, None);
+    type_statement_test("fn(out int)", function_type(vec![out("")]));
+    type_statement_test("fn(n out int)", function_type(vec![out("n")]));
+    type_statement_test(
+        "fn(int, out int, n out int, m int,)",
+        function_type(vec![lent(""), out(""), out("n"), lent("m")]),
+    );
+}
+
+#[test]
+fn an_out_parameter_of_a_function_type_takes_any_type() {
+    let out = |ty| out_parameter(String::new(), ty, None, None);
+    type_statement_test(
+        "fn(out [int], out fn(out int), out int?)",
+        function_type(vec![
+            out(type_expr_non_null(type_list(type_int()))),
+            out(function_type(vec![out(type_expr_non_null(type_int()))])),
+            out(type_expr_option(type_int())),
+        ]),
+    );
+}
+
+#[test]
+fn an_out_in_a_function_type_needs_the_type_it_writes() {
+    for written in ["let f fn(out)", "let f fn(n out)", "let f fn(n out, int)"] {
+        parser_error_test(written, &SyntaxErrorKind::MissingTypeExpression);
+    }
+}
+
+#[test]
+fn an_out_before_the_name_in_a_function_type_is_refused_as_in_a_declaration() {
+    parser_error_test(
+        "let f fn(out n int)",
+        &SyntaxErrorKind::UnexpectedToken {
+            expected: "the name before `out`, as in `n out int`".to_string(),
+            found: "out".to_string(),
+        },
+    );
 }

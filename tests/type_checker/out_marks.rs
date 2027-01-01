@@ -67,6 +67,31 @@ const WRITING_CALLEES: &[(&str, &str, &str)] = &[
         "step({}k)",
     ),
     (
+        "fn bump(n out int)\n    n += 1\n",
+        "    var k = 1\n    let step fn(out int) = bump\n",
+        "step({}k)",
+    ),
+    (
+        "struct Ops\n    step fn(n out int)\n\nfn bump(n out int)\n    n += 1\n",
+        "    var k = 1\n    let ops = Ops(step: bump)\n",
+        "ops.step({}k)",
+    ),
+    (
+        "fn bump(n out int)\n    n += 1\n\nfn give() fn(out int)\n    return bump\n",
+        "    var k = 1\n",
+        "give()({}k)",
+    ),
+    (
+        "type Step is fn(out int)\n\nfn bump(n out int)\n    n += 1\n\nfn give() Step\n    return bump\n",
+        "    var k = 1\n    let step = give()\n",
+        "step({}k)",
+    ),
+    (
+        "",
+        "    var k = 1\n    let step = fn(n out int): n += 1\n",
+        "step({}k)",
+    ),
+    (
         "class C\n    var at int\n    fn init(n out int)\n        self.at = n\n        n += 1\n",
         "    var k = 1\n",
         "let c = C({}k)",
@@ -269,4 +294,20 @@ fn an_argument_past_the_last_parameter_is_refused_as_one_and_not_for_its_mark() 
 fn a_value_no_call_can_write_is_not_refused_for_its_mark_as_well() {
     let source = "fn bump(n out int)\n    n += 1\n\nfn main()\n    bump(5)\n";
     assert_refused_at_each(source, "MER_TYP_054", &["5"]);
+}
+
+/// A function type may leave its parameters unnamed, and a refusal then names
+/// the one it is about by its position.
+#[test]
+fn a_parameter_a_function_type_leaves_unnamed_is_named_by_its_position() {
+    let source = "fn run(write fn(int, out int), read fn(int, int))\n    var k = 1\n    write(1, k)\n    read(1, out k)\n    write(1, out 5)\n\nfn main()\n    println(\"x\")\n";
+    let errors = type_checker_errors(source);
+    assert_eq!(errors.len(), 3, "{errors:?}");
+    for (error, says) in errors.iter().zip([
+        "'write' declares the parameter #2 'out'",
+        "the parameter #2 of 'read' is not declared 'out'",
+        "'out' parameter #2 is handed a value",
+    ]) {
+        assert!(error.contains(says), "{error}");
+    }
 }

@@ -37,11 +37,12 @@ use crate::mir::{
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
 use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::expression::lambda_expr::closure_out_params;
 use crate::mir::lowering::kept_parameters::{
     emit_forwarded_call, record_and_bind_value_parameters, value_convention_in, without_positions,
     ForwardedCall,
 };
-use crate::mir::lowering::runtime_writes::{copy_forwarded_argument, RuntimeCallee};
+use crate::mir::lowering::runtime_writes::{own_forwarded_argument, RuntimeCallee};
 use crate::mir::place_type::PlaceTypes;
 use crate::type_checker::escape_analysis::FunctionValue;
 use crate::type_checker::CalleeKind;
@@ -292,10 +293,11 @@ struct ForwardingTarget<'t> {
 /// the rest end where the thunk's owned locals do, once the target returns:
 /// the thunk releases what it was handed and its target did not keep.
 ///
-/// A parameter a runtime entry point writes in place is forwarded as a copy
-/// the thunk makes its own (`runtime_writes::copy_forwarded_argument`),
-/// released once the call returns, so the write never reaches the caller's
-/// value; a closure it hands a runtime closure slot is adapted
+/// A parameter a runtime entry point writes in place is `out` in the value's
+/// type: the thunk makes the caller's place its own before it forwards it
+/// (`runtime_writes::own_forwarded_argument`), and the entry point, which
+/// takes the collection and not a place, is handed it as any argument. A
+/// closure it hands a runtime closure slot is adapted
 /// ([`adapt_runtime_slot_closures`]).
 ///
 /// Answers the thunk's body, then the body of every adapter it builds.
@@ -317,21 +319,20 @@ fn build_forwarding_thunk(
         record_and_bind_value_parameters(&mut thunk_ctx, &convention, named, span)?;
 
     let func = Operand::function(target.symbol.clone(), span);
-    let ForwardedArguments {
-        mut args,
-        copies,
-        watermark,
-    } = forward_parameters(&mut thunk_ctx, &func, &params, &owned_locals)?;
+    let mut args = forward_parameters(&mut thunk_ctx, &func, &params, &owned_locals)?;
 
     let captures = capture_allocator(&mut thunk_ctx, allocator, span, &mut args);
+    let adapters_mark = thunk_ctx.body.local_decls.len();
     let slot_call = SlotCall {
         id: expr.id,
-        arg_watermark: thunk_ctx.body.local_decls.len(),
+        arg_watermark: adapters_mark,
         named_in: Some(ctx),
     };
     let adapters = adapt_runtime_slot_closures(&mut thunk_ctx, slot_call, &func, &mut args)?;
-    let arg_modes: Vec<ArgMode> = (func_data.params.iter())
-        .map(|param| ArgMode::from_out_flag(param.is_out))
+    let takes_the_value =
+        |at| (func.called_runtime_effect()).is_some_and(|effect| effect.writes_in_place(at));
+    let arg_modes: Vec<ArgMode> = (func_data.params.iter().enumerate())
+        .map(|(at, param)| ArgMode::from_out_flag(param.is_out && !takes_the_value(at)))
         .collect();
     let forwarded = ForwardedCall {
         func,
@@ -341,8 +342,8 @@ fn build_forwarding_thunk(
         owned_locals: &owned_locals,
     };
     emit_forwarded_call(&mut thunk_ctx, forwarded, span)?;
-    for copy in copies.into_iter().chain(adapters) {
-        thunk_ctx.emit_temp_drop(copy, watermark, span);
+    for adapter in adapters {
+        thunk_ctx.emit_temp_drop(adapter, adapters_mark, span);
     }
     owned.close(&mut thunk_ctx, span);
     thunk_ctx.set_terminator(Terminator::new(TerminatorKind::Return, span));
@@ -375,12 +376,7 @@ fn thunk_context<'a>(
 
     let mut body = Body::new(1 + func_data.params.len(), span, ExecutionModel::Cpu);
     body.new_local(LocalDecl::new(ret_ty, span));
-    // An `out` parameter is the caller's place, handed over as a slot the
-    // thunk writes back on return, as the function it forwards to does; the
-    // environment pointer ahead of the parameters is never `out`.
-    body.signature.out_params = std::iter::once(false)
-        .chain(func_data.params.iter().map(|param| param.is_out))
-        .collect();
+    body.signature.out_params = closure_out_params(&func_data.params);
 
     let mut thunk_ctx = LoweringContext::new(body, ctx.type_checker, ctx.is_release);
     thunk_ctx.read_source_like(ctx);
@@ -458,39 +454,23 @@ fn declare_thunk_parameters(
     ThunkParameters { names, tys, locals }
 }
 
-/// The arguments a thunk hands the function it forwards to, with the copies
-/// it bound for them and the local count from before the first copy.
-struct ForwardedArguments {
-    args: Vec<Operand>,
-    copies: Vec<Local>,
-    watermark: usize,
-}
-
 /// The arguments a thunk forwards its parameters, `params`, to `func` as:
 /// the local each owned one was bound to, `owned_locals`, or the parameter,
-/// each as it is, or a copy of its own where `func` is a runtime entry point
-/// writing it in place.
+/// made the thunk's own first where `func` is a runtime entry point writing
+/// it in place.
 fn forward_parameters(
     thunk_ctx: &mut LoweringContext,
     func: &Operand,
     params: &ThunkParameters,
     owned_locals: &[Option<Local>],
-) -> Result<ForwardedArguments, LoweringError> {
+) -> Result<Vec<Operand>, LoweringError> {
     let span = thunk_ctx.body.span;
     let callee = RuntimeCallee::of(func, &params.tys);
-    let mut forwarded = ForwardedArguments {
-        args: Vec::with_capacity(params.locals.len()),
-        copies: Vec::new(),
-        watermark: thunk_ctx.body.local_decls.len(),
-    };
     let sources =
         (params.locals.iter().zip(owned_locals)).map(|(&param, owned)| owned.unwrap_or(param));
-    for (position, local) in sources.enumerate() {
-        let (arg, copy) = copy_forwarded_argument(thunk_ctx, callee, position, local, span)?;
-        forwarded.args.push(arg);
-        forwarded.copies.extend(copy);
-    }
-    Ok(forwarded)
+    (sources.enumerate())
+        .map(|(position, local)| own_forwarded_argument(thunk_ctx, callee, position, local, span))
+        .collect()
 }
 
 /// Wraps each closure `args` hands a runtime function in an adapter, when

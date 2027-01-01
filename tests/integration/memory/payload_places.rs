@@ -258,6 +258,79 @@ fn main()
     );
 }
 
+/// The payload of an optional held as its payload's own pointer is the
+/// element itself, which an element store releases as it replaces it: a
+/// payload replaced there, by an assignment or by an `out` argument, is
+/// released once, wherever the collection is held.
+#[test]
+fn replacing_the_payload_of_an_optional_element_releases_it_once() {
+    let source = r#"
+use system.collections.list
+
+fn shout(s out String)
+    s = s + "!"
+
+fn up(words out [String?])
+    match words[0]
+        Some(var word): word = word + "?"
+        None: println("none")
+    match words[0]
+        Some(var word): shout(out word)
+        None: println("none")
+
+struct Kept
+    words [String?]
+
+class Holder
+    var words [String?]
+    var rows [[int]?]
+    fn up(i int)
+        match self.words[i]
+            Some(var word): word = word + "+"
+            None: println("none")
+        match self.words[i]
+            Some(var word): shout(out word)
+            None: println("none")
+        match self.rows[i]
+            Some(var row): row = List([7, 8, 9])
+            None: println("none")
+
+fn main()
+    var words = List<String?>()
+    words.push(Some("a" + "b"))
+    words.push(None)
+    let before = words
+    match words[0]
+        Some(var word): word = word + "-"
+        None: println("none")
+    match words[0]
+        Some(var word): shout(out word)
+        None: println("none")
+    up(out words)
+    println(words[0] ?? "none")
+    println(before[0] ?? "none")
+    var kept = Kept(words: before)
+    match kept.words[0]
+        Some(var word): word = "c" + word
+        None: println("none")
+    println(kept.words[0] ?? "none")
+    println(before[0] ?? "none")
+    var rows = List<[int]?>()
+    rows.push(Some(List([1])))
+    var holder = Holder(words: before, rows: rows)
+    holder.up(0)
+    println(holder.words[0] ?? "none")
+    println(before[0] ?? "none")
+    for held in [holder.rows[0], rows[0]]
+        match held
+            Some(row): println(f"{row.length()}")
+            None: println("none")
+"#;
+    let expected = "ab-!?!\nab\ncab\nab\nab+!\nab\n3\n1";
+    assert_runs_with_output(source, expected);
+    assert_heap_guard_output(source, expected);
+}
+
 #[test]
 fn an_if_let_binds_the_payload_place_too() {
     assert_heap_guard_output(

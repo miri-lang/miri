@@ -70,13 +70,10 @@ pub struct SymbolInfo {
     pub residency: BindingResidency,
     /// True if this symbol represents a `gpu fn` (GPU kernel function).
     pub is_gpu_fn: bool,
-    /// True if this symbol is a parameter of the function being checked. A
-    /// gpu-resident parameter aliases its caller's buffer, which a local
-    /// `gpu var` never does.
+    /// True if this symbol is a parameter of the function or the lambda
+    /// being checked. A gpu-resident parameter aliases its caller's buffer,
+    /// which a local `gpu var` never does.
     pub is_parameter: bool,
-    /// True if this symbol is a parameter of a lambda, which
-    /// [`Self::is_parameter`] does not mark.
-    pub is_lambda_parameter: bool,
     /// Byte offset of the `let` keyword that introduced this binding.
     ///
     /// Set only for an immutable local declared alone in its statement, which
@@ -255,7 +252,7 @@ impl SymbolInfo {
     /// Whether this is a parameter the caller lends: a function's or a
     /// lambda's, declared without `out`.
     pub fn is_lent_parameter(&self) -> bool {
-        (self.is_parameter || self.is_lambda_parameter) && !self.mutable
+        self.is_parameter && !self.mutable
     }
 
     pub fn new(
@@ -281,7 +278,6 @@ impl SymbolInfo {
             residency: BindingResidency::Host,
             is_gpu_fn: false,
             is_parameter: false,
-            is_lambda_parameter: false,
             declaration_keyword_start: None,
             module_scope: false,
             inferred_from: None,
@@ -1489,7 +1485,7 @@ impl Context {
         };
         let mut unconsumed: Vec<(String, Span)> = (scope.iter())
             .filter(|(_, info)| matches!(info.ty.kind, TypeKind::Linear(_)) && !info.consumed)
-            .filter(|(_, info)| !info.is_parameter && !info.is_lambda_parameter)
+            .filter(|(_, info)| !info.is_parameter)
             .map(|(name, info)| (name.clone(), info.declared_at.unwrap_or(info.ty.span)))
             .collect();
         unconsumed.sort_by_key(|(_, span)| (span.start, span.end));

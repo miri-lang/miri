@@ -1305,15 +1305,7 @@ fn emit_unshare_by(
     let copy = ctx.push_temp(ty.clone(), span);
     build(ctx, copy)?;
     let write_back = Rvalue::Use(Operand::Move(Place::new(copy)));
-    // An element slot releases the element it replaces as part of the store,
-    // the way every element write does; any other place releases it through
-    // `Reassign`. The payload of an optional held as its payload's own
-    // pointer is the optional's one word, so under an index it is the
-    // element itself.
-    let stored = crate::mir::lowering::helpers::nullable_optional_of(ctx, place)
-        .map_or_else(|| place.clone(), |(optional, _)| optional);
-    let releases = !matches!(stored.projection.last(), Some(PlaceElem::Index(_, _)));
-    crate::mir::lowering::helpers::push_place_store(ctx, place.clone(), write_back, releases, span);
+    crate::mir::lowering::helpers::push_place_store(ctx, place.clone(), write_back, true, span);
     ctx.set_terminator(Terminator::new(
         TerminatorKind::Goto { target: join_bb },
         span,

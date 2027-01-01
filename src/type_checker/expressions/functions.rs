@@ -138,10 +138,11 @@ impl TypeChecker {
         expected_return_type
     }
 
-    /// Defines each parameter in the lambda's scope and returns the
-    /// parameters as the lambda's type carries them: each type resolved, so
-    /// later stages read one spelling of every type (an optional written
-    /// `Option<T>` is `T?`) rather than resolving the written one again.
+    /// Defines each parameter in the lambda's scope, writable when it is
+    /// declared `out`, and returns the parameters as the lambda's type
+    /// carries them: each type resolved, so later stages read one spelling of
+    /// every type (an optional written `Option<T>` is `T?`) rather than
+    /// resolving the written one again.
     fn define_lambda_parameters(
         &mut self,
         params: &[Parameter],
@@ -160,7 +161,7 @@ impl TypeChecker {
                     None,
                 );
                 let info = SymbolInfo {
-                    is_lambda_parameter: true,
+                    is_parameter: true,
                     declared_at: Some(param.name_span).filter(|name| !name.is_empty()),
                     ..info
                 };

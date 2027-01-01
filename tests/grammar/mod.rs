@@ -20,7 +20,7 @@ use self::parser::{PegExpr, PegGrammar, PegMatcher};
 const ACCEPT_CORPUS_SIZE: usize = 96;
 
 /// Number of fixtures the reject gate must exercise, pinned for the same reason.
-const REJECT_CORPUS_SIZE: usize = 24;
+const REJECT_CORPUS_SIZE: usize = 26;
 
 /// Files that are not accepted into the grammar corpus and why.
 fn exclusion_table() -> HashMap<String, String> {

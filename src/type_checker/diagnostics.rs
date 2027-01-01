@@ -104,6 +104,16 @@ pub(crate) fn spelled(ty: &crate::ast::types::Type) -> String {
     crate::ast::formatter::types::type_text(&ty.kind)
 }
 
+/// `param` as it is written once declared `out`: `n out int`, or `out int`
+/// where a function type gives it no name.
+pub(crate) fn spelled_out_declaration(param: &crate::ast::common::Parameter) -> String {
+    let declared = crate::ast::formatter::expression_text(&param.typ);
+    match param.name.as_str() {
+        "" => format!("out {declared}"),
+        name => format!("{name} out {declared}"),
+    }
+}
+
 /// [`spelled`] for a bare kind, for a caller holding no [`Type`] around it.
 ///
 /// [`Type`]: crate::ast::types::Type
