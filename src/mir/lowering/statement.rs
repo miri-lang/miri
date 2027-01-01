@@ -47,7 +47,7 @@ use super::variable::lower_variable;
 pub fn lower_statement(ctx: &mut LoweringContext, stmt: &Statement) -> Result<(), LoweringError> {
     ctx.leave_terminated_block();
     let mark = ctx.statement_temps_mark();
-    lower_statement_kind(ctx, stmt)?;
+    ctx.interrupting_evaluation(|ctx| lower_statement_kind(ctx, stmt))?;
     if stores_a_borrowed_resource(ctx, stmt) {
         ctx.keep_statement_temps(mark);
     } else {

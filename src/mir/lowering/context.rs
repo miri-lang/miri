@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::expression::unshare::ElementPath;
+use super::interrupted_evaluations::{Evaluation, InterruptedEvaluation};
 
 /// What a name the body mentions resolves to while it is lowered.
 #[derive(Debug, Clone)]
@@ -135,6 +136,12 @@ pub struct LoweringContext<'a> {
     /// than for the scope: each is released where its statement ends
     /// ([`Self::register_statement_temp`]).
     statement_temps: Vec<Local>,
+    /// The expression being lowered, until a statement inside it interrupts
+    /// it.
+    evaluation: Option<Evaluation>,
+    /// The expressions statements inside them interrupted, outermost first:
+    /// an exit releases what each it leaves still holds.
+    interrupted: Vec<InterruptedEvaluation>,
     /// The environment pointer a nested function's name resolves to inside its
     /// own body, mapped to the function's type. The pointer is the function's
     /// closure, borrowed; reading it as a value, or capturing it, must take its
@@ -356,6 +363,8 @@ impl<'a> LoweringContext<'a> {
             rendered_types: Vec::new(),
             borrowed_temps: std::collections::HashSet::new(),
             statement_temps: Vec::new(),
+            evaluation: None,
+            interrupted: Vec::new(),
             self_references: HashMap::new(),
             lambda_bodies: Vec::new(),
             requests: Default::default(),
@@ -945,6 +954,43 @@ impl<'a> LoweringContext<'a> {
         self.statement_temps.truncate(mark);
     }
 
+    /// Note that an expression is about to be lowered. Answers whether no
+    /// other expression of its statement encloses it: the one to close with
+    /// [`Self::end_evaluation`].
+    pub(crate) fn begin_evaluation(&mut self) -> bool {
+        if self.evaluation.is_some() {
+            return false;
+        }
+        let scope = self.scope_depth();
+        self.evaluation = Some(Evaluation::beginning_in(
+            &self.body,
+            self.current_block,
+            scope,
+        ));
+        true
+    }
+
+    /// Note that the expression [`Self::begin_evaluation`] opened is lowered.
+    pub(crate) fn end_evaluation(&mut self) {
+        self.evaluation = None;
+    }
+
+    /// Lower a statement with `lower`, interrupting the expression it stands
+    /// in, if any: an exit inside the statement leaves that expression half
+    /// evaluated, and releases what it holds there
+    /// ([`super::interrupted_evaluations`]).
+    pub(super) fn interrupting_evaluation<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> T {
+        let Some(evaluation) = self.evaluation.take() else {
+            return lower(self);
+        };
+        let interrupted = InterruptedEvaluation::of(evaluation, &self.body);
+        self.interrupted.push(interrupted);
+        let lowered = lower(self);
+        self.interrupted.pop();
+        self.evaluation = Some(evaluation);
+        lowered
+    }
+
     /// Hand a temp to the open scope at `index` in the scope stack
     /// ([`Self::register_scope_temp`]).
     fn register_temp_at(&mut self, index: usize, local: Local) {
@@ -1075,35 +1121,70 @@ impl<'a> LoweringContext<'a> {
         self.emit_scope_exit_drops(loop_scope_depth, span);
     }
 
-    /// Emit `StorageDead` for every named local and scope-owned temp of the
-    /// scopes at `outermost..`, innermost first, leaving the scope stack and
-    /// `variable_map` untouched.
+    /// Emit `StorageDead` for everything the scopes at `outermost..` hold,
+    /// innermost scope first, leaving the scope stack and `variable_map`
+    /// untouched: in each scope what the statement being left holds, which
+    /// ends with it, then the scope's named locals, and last the temps the
+    /// scopes hold for those to borrow from.
     fn emit_scope_exit_drops(&mut self, outermost: usize, span: Span) {
-        let (to_drop, temps_to_drop) = self.scope_exit_drops(outermost);
-        for local in to_drop {
-            self.push_statement(crate::mir::Statement {
-                kind: StatementKind::storage_dead(Place::new(local)),
-                span,
-            });
+        let innermost_first = (outermost..self.scope_stack.len()).rev();
+        for index in innermost_first.clone() {
+            for local in self.statement_holders(index) {
+                self.emit_managed_temp_dead(local, span);
+            }
+            let introduced = self.scope_stack[index].introduced.iter().rev();
+            let named: Vec<Local> = introduced.map(|(_, local)| *local).collect();
+            for local in named {
+                self.push_statement(crate::mir::Statement {
+                    kind: StatementKind::storage_dead(Place::new(local)),
+                    span,
+                });
+            }
         }
-        for local in temps_to_drop {
-            self.emit_managed_temp_dead(local, span);
+        for index in innermost_first {
+            for local in self.scope_holders(index) {
+                self.emit_managed_temp_dead(local, span);
+            }
         }
     }
 
-    /// The named locals and the temps that popping the scopes at `outermost..`
-    /// would release, innermost scope first: each scope's own declarations,
-    /// which it records by local, so a name two of them share releases both.
-    fn scope_exit_drops(&self, outermost: usize) -> (Vec<Local>, Vec<Local>) {
-        let mut to_drop: Vec<Local> = Vec::new();
-        let mut temps_to_drop: Vec<Local> = Vec::new();
-        let scopes = self.scope_stack.get(outermost..).unwrap_or(&[]);
-
-        for scope in scopes.iter().rev() {
-            to_drop.extend(scope.introduced.iter().rev().map(|(_, local)| *local));
-            temps_to_drop.extend(scope.owned_temps.iter().rev().copied());
+    /// The temps the statements being lowered in the scope at `index` hold,
+    /// newest first: those handed to a statement
+    /// ([`Self::register_statement_temp`]), and those an expression a
+    /// statement inside it interrupted holds.
+    fn statement_holders(&self, index: usize) -> Vec<Local> {
+        let handed = &self.scope_stack[index].owned_temps;
+        let mut holders: Vec<Local> = (handed.iter().copied())
+            .filter(|temp| self.statement_temps.contains(temp))
+            .collect();
+        for interrupted in &self.interrupted {
+            if interrupted.scope() == index {
+                let held = interrupted.held_at(&self.body, self.current_block, |local| {
+                    self.is_held_by_expression(local)
+                });
+                holders.extend(held);
+            }
         }
-        (to_drop, temps_to_drop)
+        holders.sort_unstable_by(|left, right| right.cmp(left));
+        holders
+    }
+
+    /// The temps the scope at `index` holds for itself, newest first.
+    fn scope_holders(&self, index: usize) -> Vec<Local> {
+        (self.scope_stack[index].owned_temps.iter().rev().copied())
+            .filter(|temp| !self.statement_temps.contains(temp))
+            .collect()
+    }
+
+    /// Whether `local`, created while an expression was lowered, is a temp
+    /// the expression itself releases. A slot beside a branching value ends
+    /// with the temp holding that value.
+    fn is_held_by_expression(&self, local: Local) -> bool {
+        let declaration = &self.body.local_decls[local.0];
+        !declaration.is_user_variable
+            && declaration.holds_for.is_none()
+            && self.is_released_by_expression(local, 0)
+            && self.body.is_counted_local(local)
     }
 
     pub fn push_local(&mut self, name: String, ty: Type, span: Span) -> Local {
