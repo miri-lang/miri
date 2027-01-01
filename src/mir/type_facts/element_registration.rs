@@ -32,9 +32,11 @@ use std::collections::HashSet;
 /// callback and what it reads back, which fixes the callback's signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CallbackRole {
-    /// Handed an element; answers nothing.
+    /// Handed the address of an element's slot, whose element it releases;
+    /// answers nothing.
     Drop,
-    /// Handed an element; answers its copy.
+    /// Handed the address of a slot holding the bits of an element, which it
+    /// replaces by a copy of that element; answers nothing.
     Clone,
     /// Handed two elements; answers their order as a pointer-sized word.
     Compare,
@@ -57,7 +59,8 @@ pub enum CallbackAnswer {
 }
 
 impl CallbackRole {
-    /// How many element words the container hands the callback.
+    /// How many words the container hands the callback: a slot's address for a
+    /// release and a copy, an element for a question.
     pub fn arity(self) -> usize {
         match self {
             CallbackRole::Drop | CallbackRole::Clone | CallbackRole::Hash => 1,
@@ -68,24 +71,28 @@ impl CallbackRole {
     /// What the container reads back from the callback.
     pub fn answer(self) -> CallbackAnswer {
         match self {
-            CallbackRole::Drop => CallbackAnswer::Nothing,
-            CallbackRole::Clone | CallbackRole::Compare => CallbackAnswer::Word,
+            CallbackRole::Drop | CallbackRole::Clone => CallbackAnswer::Nothing,
+            CallbackRole::Compare => CallbackAnswer::Word,
             CallbackRole::Equals => CallbackAnswer::Byte,
             CallbackRole::Hash => CallbackAnswer::Int64,
         }
     }
 }
 
-/// What a callback does with the element words it is handed.
+/// What a callback does with the words it is handed. A release and a copy are
+/// handed the address of a slot and read the element there themselves: a null
+/// one has nothing to release or copy.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallbackBody {
     /// Releases one reference to the element, by the release plan of its
     /// type.
     Release,
-    /// Copies an inner collection through this runtime entry point, which
-    /// copies each of its own elements through the callbacks it holds.
+    /// Copies an inner collection in its slot through this runtime entry
+    /// point, which copies each of its own elements through the callbacks it
+    /// holds.
     RuntimeCopy(&'static str),
-    /// Copies the element through this `clone` body of its class.
+    /// Copies the element through this `clone` body of its class, whose answer
+    /// goes into the slot.
     Clone(Symbol),
     /// Asks the element's own method `body`, with the two elements as its
     /// receiver and argument; a null element is answered without calling it
@@ -514,13 +521,13 @@ fn float_kind(width: FloatWidth) -> i64 {
     }
 }
 
-/// The runtime entry point copying a `collection` held as an element, which
-/// copies each of its own elements through the callback it was built with.
+/// The runtime entry point copying a `collection` held as an element in its
+/// slot, which copies each of its own elements through the callback it was built with.
 fn runtime_collection_copy(collection: CopiedCollection) -> &'static str {
     match collection {
-        CopiedCollection::List => rt::LIST_CLONE,
-        CopiedCollection::Map => rt::MAP_CLONE,
-        CopiedCollection::Set => rt::SET_CLONE,
+        CopiedCollection::List => rt::LIST_CLONE_ELEMENT,
+        CopiedCollection::Map => rt::MAP_CLONE_ELEMENT,
+        CopiedCollection::Set => rt::SET_CLONE_ELEMENT,
     }
 }
 

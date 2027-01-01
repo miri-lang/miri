@@ -201,8 +201,12 @@ pub mod rt {
     pub const LIST_NEW_FROM_RAW: &str = "miri_rt_list_new_from_raw";
     /// Compiler-internal: constructs a list from a managed array, not in stdlib.
     pub const LIST_NEW_FROM_MANAGED_ARRAY: &str = "miri_rt_list_new_from_managed_array";
-    /// Compiler-internal: decrements the RC of a list element, not in stdlib.
+    /// Compiler-internal: releases the list an element slot refers to, not in
+    /// stdlib.
     pub const LIST_DECREF_ELEMENT: &str = "miri_rt_list_decref_element";
+    /// Compiler-internal: replaces the list an element slot refers to by a clone
+    /// of it, not in stdlib.
+    pub const LIST_CLONE_ELEMENT: &str = "miri_rt_list_clone_element";
     /// Compiler-internal: registers the element drop function, not in stdlib.
     pub const LIST_SET_ELEM_DROP_FN: &str = "miri_rt_list_set_elem_drop_fn";
     /// Compiler-internal: registers the element clone function, not in stdlib.
@@ -249,8 +253,12 @@ pub mod rt {
     pub const MAP_CLONE: &str = "miri_rt_map_clone";
     /// Compiler-internal: Copy-on-Write check before mutation, not in stdlib.
     pub const MAP_COW: &str = "miri_rt_map_cow";
-    /// Compiler-internal: decrements the RC of a map element, not in stdlib.
+    /// Compiler-internal: releases the map an element slot refers to, not in
+    /// stdlib.
     pub const MAP_DECREF_ELEMENT: &str = "miri_rt_map_decref_element";
+    /// Compiler-internal: replaces the map an element slot refers to by a clone
+    /// of it, not in stdlib.
+    pub const MAP_CLONE_ELEMENT: &str = "miri_rt_map_clone_element";
 
     // Hash
     pub const HASH_COMBINE: &str = "miri_rt_hash_combine";
@@ -283,8 +291,12 @@ pub mod rt {
     pub const SET_SET_ELEM_EQUALS_FN: &str = "miri_rt_set_set_elem_equals_fn";
     /// Compiler-internal: hashes elements through the element type's `hash`, not in stdlib.
     pub const SET_SET_ELEM_HASH_FN: &str = "miri_rt_set_set_elem_hash_fn";
-    /// Compiler-internal: decrements the RC of a set element, not in stdlib.
+    /// Compiler-internal: releases the set an element slot refers to, not in
+    /// stdlib.
     pub const SET_DECREF_ELEMENT: &str = "miri_rt_set_decref_element";
+    /// Compiler-internal: replaces the set an element slot refers to by a clone
+    /// of it, not in stdlib.
+    pub const SET_CLONE_ELEMENT: &str = "miri_rt_set_clone_element";
 
     // IO
     pub const PRINT: &str = "miri_rt_print";
@@ -564,6 +576,7 @@ pub mod rt {
         LIST_NEW_FROM_RAW,
         LIST_NEW_FROM_MANAGED_ARRAY,
         LIST_DECREF_ELEMENT,
+        LIST_CLONE_ELEMENT,
         LIST_SET_ELEM_DROP_FN,
         LIST_SET_ELEM_CLONE_FN,
         LIST_SET_ELEM_COMPARE_FN,
@@ -596,6 +609,7 @@ pub mod rt {
         MAP_SET_KEY_EQUALS_FN,
         MAP_SET_KEY_HASH_FN,
         MAP_DECREF_ELEMENT,
+        MAP_CLONE_ELEMENT,
         // Set
         SET_NEW,
         SET_FREE,
@@ -620,6 +634,7 @@ pub mod rt {
         HASH_COMBINE,
         FLOAT_HASH,
         SET_DECREF_ELEMENT,
+        SET_CLONE_ELEMENT,
         // IO
         PRINT,
         PRINTLN,

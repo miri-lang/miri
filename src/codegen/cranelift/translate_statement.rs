@@ -1776,11 +1776,12 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// After `miri_rt_list_new_from_managed_array`: the runtime preset is
-    /// `elem_drop_fn = miri_rt_list_decref_element`, which reads each element as
-    /// a list. Every other element kind — a string, a collection, a class, a
-    /// structural value — gets the release the element plan names for it, so
-    /// the per-element release dispatched on clear/remove/remove_at matches the
-    /// element. The copy and the order come from the same plan.
+    /// `elem_drop_fn = miri_rt_list_decref_element`, which releases what
+    /// each slot refers to as a list. Every other element kind — a string, a
+    /// collection, a class, a structural value — gets the release the element
+    /// plan names for it, so the per-element release dispatched on
+    /// clear/remove/remove_at matches the element. The copy and the order come
+    /// from the same plan.
     fn apply_list_from_managed_overrides(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,

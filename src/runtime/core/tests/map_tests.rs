@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+mod element_slot;
+
 use by_address::{
     miri_rt_map_contains_key, miri_rt_map_get, miri_rt_map_key_at, miri_rt_map_key_in_slot,
     miri_rt_map_remove, miri_rt_map_set, miri_rt_map_slot_of, miri_rt_map_value_at,
     miri_rt_map_value_in_slot,
 };
+use element_slot::run_on_slot;
 use miri_runtime_core::map::ffi::*;
 
 /// The map entry points that take or hand back a key or a value, called the
@@ -633,7 +636,7 @@ fn test_map_val_drop_fn_called_on_decref_element() {
 
         // miri_rt_map_decref_element decrements RC (1 → 0) and must call
         // val_drop_fn once per occupied slot.
-        miri_rt_map_decref_element(map as *mut u8);
+        run_on_slot(miri_rt_map_decref_element, map);
         assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 2);
     }
 }
@@ -723,12 +726,12 @@ fn test_map_val_drop_fn_not_called_on_shared_decref() {
         *rc_ptr = 2;
 
         // First decref: RC 2 → 1. Must NOT call val_drop_fn.
-        miri_rt_map_decref_element(map as *mut u8);
+        run_on_slot(miri_rt_map_decref_element, map);
         assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 0);
         assert_eq!(*rc_ptr, 1);
 
         // Second decref: RC 1 → 0. Must call val_drop_fn for each occupied slot.
-        miri_rt_map_decref_element(map as *mut u8);
+        run_on_slot(miri_rt_map_decref_element, map);
         assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 2);
     }
 }
@@ -754,7 +757,7 @@ fn test_map_val_drop_fn_not_called_without_setting() {
         miri_rt_map_clear(map);
         // Re-populate and use decref_element path too.
         miri_rt_map_set(map, 3, 0xCCCC_0000);
-        miri_rt_map_decref_element(map as *mut u8); // RC 1 → 0, frees map
+        run_on_slot(miri_rt_map_decref_element, map); // RC 1 → 0, frees map
 
         assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 0);
         let _ = counting_drop as unsafe extern "C" fn(*mut u8);
@@ -1242,7 +1245,7 @@ fn test_map_key_in_a_slot_with_no_entry_reads_zero() {
     }
 }
 
-unsafe extern "C" fn keep_key(_key: *mut u8) {}
+unsafe extern "C" fn keep_key(_slot: *mut u8) {}
 
 #[test]
 fn test_map_key_in_slot_hands_a_managed_key_out_owned() {
@@ -1268,16 +1271,15 @@ fn test_map_key_in_slot_hands_a_managed_key_out_owned() {
 /// How many times [`counted_key_clone`] has run.
 static KEY_CLONES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// A key clone that counts its calls and copies the key word as it is, so
+/// A key clone that counts its calls and leaves the slot's word as it is, so
 /// the copy matches the original by bytes.
-extern "C" fn counted_key_clone(key: *mut u8) -> *mut u8 {
+unsafe extern "C" fn counted_key_clone(_slot: *mut u8) {
     KEY_CLONES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    key
 }
 
 /// A key drop that releases nothing: the stand-in keys are plain words, and a
 /// clone is registered only after a drop.
-extern "C" fn ignored_key_drop(_key: *mut u8) {}
+extern "C" fn ignored_key_drop(_slot: *mut u8) {}
 
 /// A copy of a map with a registered key clone clones each key exactly once,
 /// whatever order the map holds its keys in.
@@ -1317,8 +1319,8 @@ unsafe extern "C" fn equal_once(stored: *const u8, _other: *const u8) -> u8 {
     u8::from(stored.asked.get() == 1)
 }
 
-unsafe extern "C" fn release_equal_once(key: *mut u8) {
-    let key = &*(key as *const EqualOnce);
+unsafe extern "C" fn release_equal_once(slot: *mut u8) {
+    let key = &**(slot as *const *const EqualOnce);
     key.released.set(key.released.get() + 1);
 }
 

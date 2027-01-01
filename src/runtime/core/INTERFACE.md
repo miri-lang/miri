@@ -49,9 +49,8 @@ header. The RC header is at `ptr - RC_HEADER_SIZE` (8 bytes on 64-bit platforms)
 ```
 
 `data` points to a separately-allocated zeroed buffer of `elem_count * elem_size` bytes.
-The element count is fixed at creation. `elem_drop_fn`, when non-zero, is called on
-each element pointer (read as a pointer-sized word) when the array is freed so that
-managed elements have their RC decremented.
+The element count is fixed at creation. `elem_drop_fn` and `elem_clone_fn` are the
+[element callbacks](#element-callbacks) its elements are released and copied through.
 
 #### MiriList (`list.rs`)
 
@@ -60,8 +59,9 @@ managed elements have their RC decremented.
           [elem_clone_fn: usize][elem_order_kind: usize][elem_compare_fn: usize]
 ```
 
-`data` points to a separately-allocated buffer that grows by doubling. `elem_drop_fn`,
-when non-zero, is called on each removed element pointer to decrement its RC.
+`data` points to a separately-allocated buffer that grows by doubling. `elem_drop_fn`
+and `elem_clone_fn` are the [element callbacks](#element-callbacks) its elements are
+released and copied through.
 
 Both sortable containers carry an element order (`element_order.rs`): a kind
 saying whether `sort` reads an element's bytes as a signed, unsigned or float
@@ -102,7 +102,10 @@ the sort and holds the list as it was.
 
 ```
 [RC: usize][data: *mut u8][len: usize][states: *mut u8][capacity: usize][elem_size: usize]
+          [elem_drop_fn: usize][elem_clone_fn: usize][element identity][cursor]
 ```
+
+Elements are released and copied through the set's [element callbacks](#element-callbacks).
 
 Open-addressing hash set with linear probing. `states` is a byte array with values
 `0=EMPTY`, `1=OCCUPIED`, `2=TOMBSTONE`. The first two fields (`data`, `len`) intentionally
@@ -112,12 +115,15 @@ match `MiriList`/`MiriArray` so that `Rvalue::Len` works uniformly.
 
 ```
 [RC: usize][states: *mut u8][keys: *mut u8][values: *mut u8][len: usize][capacity: usize]
-          [key_size: usize][value_size: usize][key_kind: usize][val_drop_fn: usize]
+          [key_size: usize][value_size: usize][key identity]
+          [val_drop_fn: usize][val_clone_fn: usize][key_drop_fn: usize][key_clone_fn: usize]
+          [cursor][last found slot]
 ```
 
-Open-addressing hash map. `key_kind`: `0` = value type (int/float/bool, compared by
-raw bytes), `1` = string type (dereferences `MiriString` pointer for hash/compare).
-`val_drop_fn`, when non-zero, is called on each removed value pointer to decrement its RC.
+Open-addressing hash map. The key identity starts with a kind: `0` = value type
+(int/float/bool, compared by raw bytes), `1` = string type (dereferences `MiriString`
+pointer for hash/compare). Values and keys each have a pair of
+[element callbacks](#element-callbacks).
 
 #### MiriString (`string/core.rs`)
 
@@ -144,6 +150,43 @@ bytes the block holds past the header; the block is always released at the heade
 size plus `block_room`, which stays right after an append has moved inline bytes
 into a heap buffer. An append to a string that is not heap-backed first copies its
 bytes into a heap buffer of its own.
+
+### Element callbacks
+
+A container knows an element only as the bytes of its slot. What releasing and copying
+those bytes means is registered by compiled code, as two function addresses in the
+container's header (`element_callbacks.rs`); zero for a plain element, whose bytes are
+the whole value. Both functions are handed the **address of the slot**, whatever it
+holds: one word referring to a counted value, or an aggregate laid out in the slot
+with counted members of its own. The container never reads a reference out of a slot
+itself to release it.
+
+| Word | Signature | What it does |
+|------|-----------|--------------|
+| drop | `fn(slot: *mut u8)` | Releases what the slot holds. Reads the slot, never writes it; the container forgets or overwrites the bytes after. |
+| clone | `fn(slot: *mut u8)` | Copies in place: the slot holds the bits of the element copied on entry, and an element the container owns on return. |
+
+- A slot may hold a null reference, or a null member. The function skips it; the
+  container does not look.
+- A slot is a container's own, or a scratch copy the runtime makes of an element a
+  caller lent. It is aligned to 8 bytes and as wide as the container's slots.
+- With a drop function and no clone function, a copy of a one-word element counts
+  the reference in the slot again. A wider element cannot be copied that way, so it
+  is registered with a clone function too; a container copying one that was not
+  reports a compiler defect and ends the process.
+- A clone function is registered after the drop function of the same elements, or the
+  process ends the same way: its copies would never be released.
+- Handing out an element the container keeps (`miri_rt_map_get`, `*_in_slot`,
+  `miri_rt_array_slice`) counts a one-word element again even where a clone function is
+  registered: the caller gets the element, not a clone of it.
+- `miri_rt_{string,array,list,map,set}_decref_element` are the drop functions of an
+  element that is a string or a collection, and `miri_rt_{list,map,set}_clone_element`
+  the clone functions of one that is a collection. They take a slot's address, as
+  every element callback does, never the collection itself.
+
+The functions that compare, match and hash elements are handed the word a slot holds,
+or the slot's address where the element kind says so (`element_order.rs`,
+`element_identity.rs`).
 
 ---
 

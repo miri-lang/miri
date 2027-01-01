@@ -2449,7 +2449,7 @@ impl<'a> FunctionTranslator<'a> {
             return Ok(builder.ins().iconst(ptr_type, 0));
         }
         let thunk = Symbol::environment_thunk(ThunkKind::Drop, closure);
-        Self::get_custom_decref_thunk_addr(builder, ctx, &thunk, ptr_type)
+        Self::drop_thunk_addr(builder, ctx, &thunk, ptr_type)
     }
 
     /// Heap-allocate `[size][RC]` followed by a `payload_bytes` payload (the

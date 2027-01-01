@@ -11,6 +11,7 @@ use std::alloc::{alloc, dealloc, realloc, Layout};
 use std::ptr;
 
 use crate::element_bytes::{fits_slot, read_slot, require_fits_slot, write_slot};
+use crate::element_callbacks::{clone_reference_in_slot, reference_in_slot, ElementCallbacks};
 use crate::element_order::ElementOrder;
 use crate::rc::{alloc_with_rc, free_with_rc};
 
@@ -37,14 +38,9 @@ struct DetachedStorage {
 /// - `len`: Number of elements (not bytes)
 /// - `capacity`: Allocated capacity in elements
 /// - `elem_size`: Size of each element in bytes
-/// - `elem_drop_fn`: If non-zero, called on each element pointer when that element is
-///   removed by a mutation operation (`clear`, `remove_at`). Allows managed elements
-///   (Lists, Maps, class instances) to have their RC decremented on removal.
-///   Set by `miri_rt_list_new_from_managed_array` when elements are heap-allocated.
-/// - `elem_clone_fn`: If non-zero, called on each element pointer during
-///   `miri_rt_list_clone` to produce a deep copy instead of an IncRef.
-///   Signature: `fn(*mut u8) -> *mut u8`. Must only be set for user-defined class
-///   elements that implement `Cloneable`.
+/// - `elem_callbacks`: The functions an element is released and copied through,
+///   each handed the address of a slot; none for plain elements. See
+///   [`crate::element_callbacks`].
 /// - `elem_order`: How `miri_rt_list_sort` orders two elements: by reading their
 ///   bytes as a signed, unsigned or float value, or through a comparator
 ///   registered for element types whose bytes are a reference rather than a
@@ -55,12 +51,8 @@ pub struct MiriList {
     len: usize,
     capacity: usize,
     elem_size: usize,
-    /// Drop function for managed elements: `fn(elem_ptr: *mut u8)`.
-    /// Zero means elements are plain values (no RC management on removal).
-    elem_drop_fn: usize,
-    /// Clone function for managed elements: `fn(*mut u8) -> *mut u8`.
-    /// When non-zero, `miri_rt_list_clone` calls this instead of IncRef-ing.
-    elem_clone_fn: usize,
+    /// How an element is released and copied; see [`crate::element_callbacks`].
+    elem_callbacks: ElementCallbacks,
     /// How `sort` orders two elements; see [`ElementOrder`].
     elem_order: ElementOrder,
 }
@@ -84,8 +76,7 @@ impl MiriList {
             len: 0,
             capacity: 0,
             elem_size,
-            elem_drop_fn: 0,
-            elem_clone_fn: 0,
+            elem_callbacks: ElementCallbacks::PLAIN,
             elem_order: ElementOrder::SIGNED,
         }
     }
@@ -115,8 +106,7 @@ impl MiriList {
             len: 0,
             capacity,
             elem_size,
-            elem_drop_fn: 0,
-            elem_clone_fn: 0,
+            elem_callbacks: ElementCallbacks::PLAIN,
             elem_order: ElementOrder::SIGNED,
         }
     }
@@ -125,6 +115,33 @@ impl MiriList {
     /// from a container whose elements must sort alike.
     pub(crate) fn set_element_order(&mut self, order: ElementOrder) {
         self.elem_order = order;
+    }
+
+    /// Releases and copies this list's elements the way `callbacks` does, for a
+    /// list handed the elements of another container.
+    pub(crate) fn set_element_callbacks(&mut self, callbacks: ElementCallbacks) {
+        self.elem_callbacks = callbacks;
+    }
+
+    /// Gives the list a hold of its own on the last element, pushed from a
+    /// container that keeps its own.
+    ///
+    /// # Safety
+    /// The last slot holds the bits of a live element.
+    #[track_caller]
+    pub(crate) unsafe fn share_last(&mut self) {
+        if let Some(slot) = self.last_slot() {
+            self.elem_callbacks.share_slot(slot, self.elem_size);
+        }
+    }
+
+    /// The address of the last element's slot, or `None` in an empty list.
+    fn last_slot(&self) -> Option<*mut u8> {
+        if self.len == 0 || self.data.is_null() {
+            return None;
+        }
+        // SAFETY: the list holds `len` slots.
+        Some(unsafe { self.data.add((self.len - 1) * self.elem_size) })
     }
 
     /// Take the list's storage out of it, leaving it empty and holding none.
@@ -253,24 +270,6 @@ impl MiriList {
         if let Some(dest) = self.open_slot(self.len) {
             write_slot(dest, src, payload, self.elem_size);
         }
-    }
-
-    /// Makes the reference in the slot at `slot` this list's own copy of
-    /// the element it refers to: the element's `clone` when one is
-    /// registered, a reference of its own otherwise. A plain element, and
-    /// any slot that is not one reference word wide, is left untouched.
-    ///
-    /// # Safety
-    /// `slot` must point at a slot of this list holding an element whose
-    /// reference, if any, is still the one it was read from.
-    unsafe fn copy_referenced_element(&self, slot: *mut u8) {
-        let is_counted = self.elem_clone_fn != 0 || self.elem_drop_fn != 0;
-        if !is_counted || self.elem_size != std::mem::size_of::<usize>() {
-            return;
-        }
-        let slot = slot.cast::<usize>();
-        let copy = crate::rc::copy_reference(slot.read_unaligned(), self.elem_clone_fn);
-        slot.write_unaligned(copy);
     }
 
     /// Inserts the element `payload` bytes wide at `src` at `index`, shifting
@@ -415,22 +414,13 @@ impl MiriList {
 
     /// Clears all elements from the list.
     ///
-    /// If `elem_drop_fn` is set, calls it on each element pointer before clearing
-    /// so that managed elements (Lists, Maps, etc.) have their RC decremented.
+    /// Releases every element first, when elements are counted.
     pub fn clear(&mut self) {
-        if self.elem_drop_fn != 0 && !self.data.is_null() && self.len > 0 {
-            let drop_fn: unsafe extern "C" fn(*mut u8) =
-                unsafe { std::mem::transmute(self.elem_drop_fn) };
-            for i in 0..self.len {
-                unsafe {
-                    let slot = self.data.add(i * self.elem_size) as *const usize;
-                    let elem_ptr = *slot;
-                    if elem_ptr != 0 {
-                        drop_fn(elem_ptr as *mut u8);
-                    }
-                }
-            }
-        }
+        // SAFETY: the first `len` slots each hold an element of this list.
+        unsafe {
+            self.elem_callbacks
+                .drop_slots(self.data, self.len, self.elem_size)
+        };
         self.len = 0;
     }
 }
@@ -513,15 +503,17 @@ pub mod ffi {
         list
     }
 
-    /// Creates a new list from a MiriArray whose elements are RC-managed pointers.
+    /// Creates a new list from a MiriArray whose elements are counted.
     ///
-    /// Same as `miri_rt_list_new_from_raw` but IncRefs each non-null element pointer
-    /// after copying. This is necessary when elements are reference-counted
-    /// pointers (an optional — the address of its `Some` box, or a managed
-    /// payload's own pointer — or a List, Array, Map, Set, Tuple or Custom
-    /// value) because the caller's array will
-    /// release its element references via the element-drop loop when freed. Without
-    /// this IncRef the list would hold dangling pointers.
+    /// Same as `miri_rt_list_new_from_raw`, and gives the list a hold of its
+    /// own on every element: the caller's array releases the holds it has when
+    /// it is freed, and the list's elements would dangle without theirs.
+    ///
+    /// An element that is a reference — an optional's `Some` box or its managed
+    /// payload, a collection, a class instance — is counted again, and the list
+    /// is set to release each element as a list until the compiler registers
+    /// the element's own drop function. An element laid out in a wider slot is
+    /// shared and released the way the array was told to.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_list_new_from_managed_array(
@@ -535,44 +527,41 @@ pub mod ffi {
         if list.is_null() || array.is_null() {
             return list;
         }
-        // IncRef each element in the newly-created list so the list owns a
-        // reference independent of the source array.
-        let list_ref = &*list;
-        let data = list_ref.data;
-        let len = list_ref.len;
-        let elem_size = list_ref.elem_size;
-        if data.is_null() || len == 0 || elem_size == 0 {
+        let list_ref = &mut *list;
+        if list_ref.data.is_null() || list_ref.len == 0 || list_ref.elem_size == 0 {
             return list;
         }
-        for i in 0..len {
-            // Security invariant: use checked_mul to guard against integer wrapping on element byte offsets.
-            let Some(offset) = i.checked_mul(elem_size) else {
-                break;
-            };
-            let slot = data.add(offset) as *const usize;
-            let ptr_val = *slot;
-            if ptr_val != 0 {
-                // RC is stored at ptr - RC_HEADER_SIZE (one word before the payload)
-                let rc_ptr = (ptr_val as *mut u8).sub(crate::rc::RC_HEADER_SIZE) as *mut usize;
-                let rc = *rc_ptr;
-                // Skip immortal objects (RC high bit set — e.g. string literals)
-                if !crate::abi_layout::is_immortal(rc) {
-                    *rc_ptr = rc + 1;
-                }
+        if list_ref.elem_size != std::mem::size_of::<usize>() {
+            list_ref.elem_callbacks = (*array).element_callbacks();
+            for i in 0..list_ref.len {
+                let slot = list_ref.data.add(i * list_ref.elem_size);
+                list_ref.elem_callbacks.share_slot(slot, list_ref.elem_size);
             }
+            return list;
         }
-        // Mark this list as holding managed (heap-allocated) elements. When elements
-        // are later removed by mutation operations (clear, remove_at), elem_drop_fn
-        // is called so that each removed element's RC is decremented.
-        //
-        // NOTE: This sets a single drop function for all managed element types. For
-        // List-of-List cases the function handles one level of recursion. Deeper
-        // nesting (List<List<List<T>>>) is handled correctly for the normal drop path
-        // (variables going out of scope) by the codegen's element-drop loops, but
-        // mutation operations on lists holding non-List managed elements require
-        // a different drop function to avoid incorrect cleanup.
-        (*list).elem_drop_fn = miri_rt_list_decref_element as *const () as usize;
+        for i in 0..list_ref.len {
+            retain_moving_element(reference_in_slot(list_ref.data.add(i * list_ref.elem_size)));
+        }
+        list_ref
+            .elem_callbacks
+            .set_drop_fn(miri_rt_list_decref_element as *const () as usize);
         list
+    }
+
+    /// Counts again an element on its way from a literal's array into a list.
+    ///
+    /// The array is freed right after and releases its hold, so the element has
+    /// a second holder only in between. An element whose release runs a drop
+    /// hook may be passed on like this, which is why the increment is not the
+    /// checked one of [`crate::rc::incref`].
+    unsafe fn retain_moving_element(element: *mut u8) {
+        if element.is_null() {
+            return;
+        }
+        let count = element.sub(crate::rc::RC_HEADER_SIZE).cast::<usize>();
+        if !crate::abi_layout::is_immortal(*count) {
+            *count += 1;
+        }
     }
 
     /// Creates a new empty list with the given element size.
@@ -594,8 +583,7 @@ pub mod ffi {
             len: 0,
             capacity: 0,
             elem_size,
-            elem_drop_fn: 0,
-            elem_clone_fn: 0,
+            elem_callbacks: ElementCallbacks::PLAIN,
             elem_order: ElementOrder::SIGNED,
         });
         list
@@ -712,8 +700,8 @@ pub mod ffi {
         let list = &mut *ptr;
         require_fits_slot(payload, list.elem_size);
         list.push_element(elem, payload);
-        if list.len > 0 && !list.data.is_null() {
-            list.copy_referenced_element(list.data.add((list.len - 1) * list.elem_size));
+        if let Some(slot) = list.last_slot() {
+            list.elem_callbacks.copy_slot(slot, list.elem_size);
         }
     }
 
@@ -760,9 +748,8 @@ pub mod ffi {
     /// Sets the element at the given index.
     /// Returns true (1) if successful, false (0) if the index was out of bounds.
     ///
-    /// The element travels as it does for `miri_rt_list_push`. If
-    /// `elem_drop_fn` is set, calls it on the old element pointer before
-    /// overwriting so that managed elements have their RC decremented.
+    /// The element travels as it does for `miri_rt_list_push`. The element the
+    /// slot held is released before the new one is written over it.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_list_set(
@@ -781,13 +768,7 @@ pub mod ffi {
             return 0;
         }
         let slot = list.data.add(index * list.elem_size);
-        if list.elem_drop_fn != 0 {
-            let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(list.elem_drop_fn);
-            let old_ptr = *(slot as *const usize);
-            if old_ptr != 0 {
-                drop_fn(old_ptr as *mut u8);
-            }
-        }
+        list.elem_callbacks.drop_slot(slot);
         write_slot(slot, elem, payload, list.elem_size);
         1
     }
@@ -816,9 +797,8 @@ pub mod ffi {
     /// Removes the element at the given index and releases it.
     /// Returns true (1) if successful, false (0) if the index was out of bounds.
     ///
-    /// If `elem_drop_fn` is set, calls it on the removed element pointer so that
-    /// managed elements have their RC decremented on removal. Use
-    /// `miri_rt_list_take_out` where the element is handed to a caller instead.
+    /// Use `miri_rt_list_take_out` where the element is handed to a caller
+    /// instead.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_list_remove(ptr: *mut MiriList, index: usize) -> u8 {
@@ -871,13 +851,9 @@ pub mod ffi {
             return 0;
         }
 
-        if release_element && list.elem_drop_fn != 0 {
-            let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(list.elem_drop_fn);
-            let slot = list.data.add(index * list.elem_size) as *const usize;
-            let elem_ptr = *slot;
-            if elem_ptr != 0 {
-                drop_fn(elem_ptr as *mut u8);
-            }
+        if release_element {
+            let slot = list.data.add(index * list.elem_size);
+            list.elem_callbacks.drop_slot(slot);
         }
 
         // Shift elements down
@@ -894,33 +870,30 @@ pub mod ffi {
 
     /// Sets the element drop function for a list.
     ///
-    /// When set, mutation operations (`clear`, `remove_at`, `remove`) call `fn_ptr`
-    /// on each removed element pointer so that managed elements (Lists, Maps, class
-    /// instances) have their RC decremented on removal.
+    /// `fn_ptr` is an [`crate::element_callbacks::ElementDropFn`]: the list
+    /// calls it with the address of every slot whose element it lets go of, when
+    /// it is overwritten, removed, cleared or released.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_list_set_elem_drop_fn(ptr: *mut MiriList, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
-            (*ptr).elem_drop_fn = fn_ptr;
+            (*ptr).elem_callbacks.set_drop_fn(fn_ptr);
         }
     }
 
     /// Sets the `elem_clone_fn` callback for this list.
     ///
-    /// When non-zero, `miri_rt_list_clone` calls this function on each element
-    /// to obtain a deep copy instead of IncRef-ing the pointer.
+    /// `fn_ptr` is an [`crate::element_callbacks::ElementCloneFn`]:
+    /// `miri_rt_list_clone` and `miri_rt_list_push_copy` call it with the address
+    /// of the slot they copied an element's bits to, instead of counting the
+    /// reference there again.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_list_set_elem_clone_fn(ptr: *mut MiriList, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
-            crate::element_callbacks::require_drop_before_clone(
-                (*ptr).elem_drop_fn,
-                fn_ptr,
-                "elements",
-            );
-            (*ptr).elem_clone_fn = fn_ptr;
+            (*ptr).elem_callbacks.set_clone_fn(fn_ptr, "elements");
         }
     }
 
@@ -950,45 +923,35 @@ pub mod ffi {
         }
     }
 
-    /// Decrements the RC of a managed List element and frees it if RC reaches zero.
-    ///
-    /// Used as `elem_drop_fn` by outer collections (Array, List, Set, Map) when
-    /// they remove or overwrite a List-typed element at runtime (e.g. clear,
-    /// remove, or element overwrite).  Unlike the RC insertion scope-exit path — which
-    /// emits an inline codegen loop to DecRef managed elements before calling
-    /// `miri_rt_list_free` — this runtime callback has no such loop.  We therefore
-    /// call `elem_drop_fn` on every live element here, before delegating to
-    /// `miri_rt_list_free`, so that managed elements (e.g. List, Set, Map) nested
-    /// inside the element list are correctly DecRef'd and never leaked.
+    /// The drop function of an element that is a list: gives up the reference
+    /// the slot at `slot` holds. A null slot or reference releases nothing.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
-    pub unsafe extern "C" fn miri_rt_list_decref_element(ptr: *mut u8) {
-        if ptr.is_null() {
+    pub unsafe extern "C" fn miri_rt_list_decref_element(slot: *mut u8) {
+        release_list(reference_in_slot(slot));
+    }
+
+    /// The clone function of an element that is a list: replaces the reference
+    /// the slot at `slot` holds by one to a clone of the list.
+    #[no_mangle]
+    #[allow(clippy::missing_safety_doc)]
+    pub unsafe extern "C" fn miri_rt_list_clone_element(slot: *mut u8) {
+        clone_reference_in_slot(slot, |list| miri_rt_list_clone(list.cast()).cast());
+    }
+
+    /// Gives up one reference to the list at `list`, releasing its elements and
+    /// freeing it when that was the last.
+    ///
+    /// Compiled code releases a list's elements with a loop of its own before
+    /// it calls `miri_rt_list_free`, which releases none; a list released from
+    /// here has no such loop, so its elements are released first.
+    unsafe fn release_list(list: *mut u8) {
+        if !crate::rc::decref(list) {
             return;
         }
-        let rc_ptr = (ptr as usize - crate::rc::RC_HEADER_SIZE) as *mut usize;
-        let rc = *rc_ptr;
-        if crate::abi_layout::is_immortal(rc) {
-            return;
-        }
-        *rc_ptr -= 1;
-        if *rc_ptr == 0 {
-            // DecRef managed elements before freeing.  The RC insertion inline codegen
-            // loop handles this for scope-exit drops; here we must do it ourselves.
-            let list = ptr as *mut MiriList;
-            if (*list).elem_drop_fn != 0 && (*list).elem_size > 0 && !(*list).data.is_null() {
-                let drop_fn: unsafe extern "C" fn(*mut u8) =
-                    std::mem::transmute((*list).elem_drop_fn);
-                for i in 0..(*list).len {
-                    let slot = (*list).data.add(i * (*list).elem_size) as *const usize;
-                    let elem_ptr = *slot;
-                    if elem_ptr != 0 {
-                        drop_fn(elem_ptr as *mut u8);
-                    }
-                }
-            }
-            miri_rt_list_free(ptr as *mut MiriList);
-        }
+        let list = list as *mut MiriList;
+        (*list).clear();
+        miri_rt_list_free(list);
     }
 
     /// Makes room for `capacity` elements in all without growing again; a
@@ -1017,10 +980,8 @@ pub mod ffi {
 
     /// Clones a list.
     ///
-    /// If `elem_clone_fn` is set, calls it on each non-null element pointer to
-    /// produce an independent deep copy (the clone owns fresh allocations).
-    /// Otherwise, if `elem_drop_fn` is set, IncRefs every non-null element so
-    /// both collections hold valid RC references — the existing shallow-clone path.
+    /// The clone owns its elements: each counted one is copied by its clone
+    /// function when one is registered, and counted again otherwise.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_list_clone(ptr: *const MiriList) -> *mut MiriList {
@@ -1040,16 +1001,13 @@ pub mod ffi {
             (*list).len = src.len;
         }
 
-        (*list).elem_drop_fn = src.elem_drop_fn;
-        (*list).elem_clone_fn = src.elem_clone_fn;
+        (*list).elem_callbacks = src.elem_callbacks;
         (*list).elem_order = src.elem_order;
 
         let copied = &*list;
-        if !copied.data.is_null() {
-            for i in 0..copied.len {
-                copied.copy_referenced_element(copied.data.add(i * copied.elem_size));
-            }
-        }
+        copied
+            .elem_callbacks
+            .copy_slots(copied.data, copied.len, copied.elem_size);
 
         list
     }
@@ -1232,7 +1190,7 @@ pub mod ffi {
         if !(*ptr).reattach_storage(storage) || !is_still_held {
             crate::trap::trap(crate::trap::code::LIST_CHANGED_WHILE_SORTED, message);
         }
-        miri_rt_list_decref_element(ptr as *mut u8);
+        release_list(ptr as *mut u8);
     }
 
     /// Reverses the list in place.

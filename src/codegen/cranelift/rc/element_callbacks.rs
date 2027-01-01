@@ -284,8 +284,8 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Calls `callback` with the element words `args`, as its container
-    /// would.
+    /// Calls `callback` with `args`, the words its container would hand it
+    /// for its role.
     pub(crate) fn call_callback(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,

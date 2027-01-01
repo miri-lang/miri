@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+mod element_slot;
+
 use by_address::{miri_rt_list_insert, miri_rt_list_push, miri_rt_list_set};
+use element_slot::run_on_slot;
 use miri_runtime_core::list::ffi::*;
 use miri_runtime_core::list::*;
 
@@ -548,12 +551,12 @@ fn test_list_clone_managed_elements_increfs_rc() {
 
         // Drop clone via decref_element (mirrors the RC insertion outer-collection path).
         // clone RC: 1→0 → calls elem_drop_fn on each element → elem0/1 RC: 2→1.
-        miri_rt_list_decref_element(cloned as *mut u8);
+        run_on_slot(miri_rt_list_decref_element, cloned);
         assert_eq!(*rc_ptr0, 1, "elem0 RC should be 1 after dropping clone");
         assert_eq!(*rc_ptr1, 1, "elem1 RC should be 1 after dropping clone");
 
         // Drop original: list RC: 1→0 → elem0/1 RC: 1→0 → inner lists freed.
-        miri_rt_list_decref_element(list as *mut u8);
+        run_on_slot(miri_rt_list_decref_element, list);
     }
 }
 
@@ -710,7 +713,7 @@ fn test_list_elem_drop_fn_called_on_decref_element() {
 
         // miri_rt_list_decref_element decrements RC (1 -> 0) and must call
         // elem_drop_fn once per live element.
-        miri_rt_list_decref_element(list as *mut u8);
+        run_on_slot(miri_rt_list_decref_element, list);
         assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 3);
     }
 }
@@ -739,12 +742,12 @@ fn test_list_elem_drop_fn_not_called_on_shared_decref() {
         *rc_ptr = 2;
 
         // First decref: RC 2 -> 1.  Must NOT call elem_drop_fn.
-        miri_rt_list_decref_element(list as *mut u8);
+        run_on_slot(miri_rt_list_decref_element, list);
         assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 0);
         assert_eq!(*rc_ptr, 1);
 
         // Second decref: RC 1 -> 0.  Must call elem_drop_fn for each element.
-        miri_rt_list_decref_element(list as *mut u8);
+        run_on_slot(miri_rt_list_decref_element, list);
         assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 2);
     }
 }
@@ -766,7 +769,7 @@ fn test_list_elem_drop_fn_not_called_without_setting() {
         miri_rt_list_push(list, 0xAAAA_0000);
         miri_rt_list_push(list, 0xBBBB_0000);
 
-        miri_rt_list_decref_element(list as *mut u8); // RC 1 -> 0, frees list
+        run_on_slot(miri_rt_list_decref_element, list); // RC 1 -> 0, frees list
 
         assert_eq!(DROP_CALLS.load(Ordering::SeqCst), 0);
         let _ = counting_drop as unsafe extern "C" fn(*mut u8);

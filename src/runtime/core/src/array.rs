@@ -13,6 +13,7 @@
 
 use std::alloc::{alloc_zeroed, dealloc, Layout};
 
+use crate::element_callbacks::ElementCallbacks;
 use crate::element_order::ElementOrder;
 use crate::rc::{alloc_with_rc, free_with_rc};
 
@@ -25,12 +26,9 @@ use crate::rc::{alloc_with_rc, free_with_rc};
 /// - `data`: Pointer to element storage
 /// - `elem_count`: Number of elements (fixed at creation)
 /// - `elem_size`: Size of each element in bytes
-/// - `elem_drop_fn`: If non-zero, called on each element pointer when the
-///   array is freed so that managed elements have their RC decremented.
-/// - `elem_clone_fn`: If non-zero, called on each element pointer during
-///   `miri_rt_array_clone` to produce a deep copy instead of an IncRef.
-///   Signature: `fn(*mut u8) -> *mut u8`. Must only be set for user-defined
-///   class elements that implement `Cloneable`.
+/// - `elem_callbacks`: The functions an element is released and copied through,
+///   each handed the address of a slot; none for plain elements. See
+///   [`crate::element_callbacks`].
 /// - `elem_order`: How `miri_rt_array_sort` orders two elements: by reading their
 ///   bytes as a signed, unsigned or float value, or through a comparator
 ///   registered for element types whose bytes are a reference rather than a
@@ -40,8 +38,7 @@ pub struct MiriArray {
     data: *mut u8,
     elem_count: usize,
     elem_size: usize,
-    elem_drop_fn: usize,
-    elem_clone_fn: usize,
+    elem_callbacks: ElementCallbacks,
     elem_order: ElementOrder,
 }
 
@@ -52,15 +49,17 @@ const _: () = {
         ARRAY_CLONE, ARRAY_DATA, ARRAY_DROP, ARRAY_HEADER_WORDS, ARRAY_LEN, ARRAY_ORDER_COMPARE,
         ARRAY_ORDER_KIND, ARRAY_SLOT_SIZE,
     };
+    use crate::element_callbacks::{CLONE_FN_OFFSET, DROP_FN_OFFSET};
     use crate::element_order::{COMPARE_FN_OFFSET, KIND_OFFSET};
     use std::mem::offset_of;
     const WORD: usize = std::mem::size_of::<usize>();
+    const CALLBACKS: usize = offset_of!(MiriArray, elem_callbacks);
     const ORDER: usize = offset_of!(MiriArray, elem_order);
     assert!(offset_of!(MiriArray, data) == ARRAY_DATA * WORD);
     assert!(offset_of!(MiriArray, elem_count) == ARRAY_LEN * WORD);
     assert!(offset_of!(MiriArray, elem_size) == ARRAY_SLOT_SIZE * WORD);
-    assert!(offset_of!(MiriArray, elem_drop_fn) == ARRAY_DROP * WORD);
-    assert!(offset_of!(MiriArray, elem_clone_fn) == ARRAY_CLONE * WORD);
+    assert!(CALLBACKS + DROP_FN_OFFSET == ARRAY_DROP * WORD);
+    assert!(CALLBACKS + CLONE_FN_OFFSET == ARRAY_CLONE * WORD);
     assert!(ORDER + KIND_OFFSET == ARRAY_ORDER_KIND * WORD);
     assert!(ORDER + COMPARE_FN_OFFSET == ARRAY_ORDER_COMPARE * WORD);
     assert!(std::mem::size_of::<MiriArray>() == ARRAY_HEADER_WORDS * WORD);
@@ -98,6 +97,20 @@ impl MiriArray {
     /// How this array orders its elements, for a copy that must sort alike.
     pub(crate) fn element_order(&self) -> ElementOrder {
         self.elem_order
+    }
+
+    /// How this array releases and copies its elements, for a container handed
+    /// the same elements.
+    pub(crate) fn element_callbacks(&self) -> ElementCallbacks {
+        self.elem_callbacks
+    }
+
+    /// The address of the slot at `index`.
+    ///
+    /// # Safety
+    /// `index` is less than `elem_count`.
+    unsafe fn slot(&self, index: usize) -> *mut u8 {
+        self.data.add(index * self.elem_size)
     }
 }
 
@@ -168,8 +181,7 @@ pub mod ffi {
             data,
             elem_count: if data.is_null() { 0 } else { elem_count },
             elem_size,
-            elem_drop_fn: 0,
-            elem_clone_fn: 0,
+            elem_callbacks: ElementCallbacks::PLAIN,
             elem_order: ElementOrder::SIGNED,
         });
         arr
@@ -180,9 +192,7 @@ pub mod ffi {
     /// The pointer must have been returned by `miri_rt_array_new` (i.e., it
     /// points past the RC header).
     ///
-    /// If `elem_drop_fn` is set, calls it on each element pointer (reading the
-    /// slot as a pointer-sized word) before freeing the data buffer, so that
-    /// managed elements have their RC decremented.
+    /// Every counted element is released before the buffer is freed.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_array_free(ptr: *mut MiriArray) {
@@ -192,16 +202,8 @@ pub mod ffi {
         // Free internal data buffer
         let arr = &*ptr;
         if !arr.data.is_null() && arr.elem_count > 0 && arr.elem_size > 0 {
-            if arr.elem_drop_fn != 0 {
-                let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(arr.elem_drop_fn);
-                for i in 0..arr.elem_count {
-                    let slot = arr.data.add(i * arr.elem_size) as *const usize;
-                    let elem_ptr = *slot;
-                    if elem_ptr != 0 {
-                        drop_fn(elem_ptr as *mut u8);
-                    }
-                }
-            }
+            arr.elem_callbacks
+                .drop_slots(arr.data, arr.elem_count, arr.elem_size);
             let layout = Layout::from_size_align(arr.byte_len(), 8)
                 .unwrap_or_else(|_| std::process::abort());
             crate::guard::guard_free_raw(arr.data);
@@ -211,61 +213,43 @@ pub mod ffi {
         free_with_rc(ptr as *mut u8, STRUCT_SIZE);
     }
 
-    /// Decrements the RC of a managed Array element and frees it if RC reaches zero.
-    ///
-    /// Used as a direct decref callback when an Array slot is overwritten
-    /// (e.g., `arr[i] = new_array` where the element type is itself an Array).
-    ///
-    /// Calls `miri_rt_array_free`, which invokes `elem_drop_fn` on every
-    /// non-null element before freeing the backing buffer.  Managed elements
-    /// nested inside the array (e.g. `Array<String>` or `Array<List<int>>`)
-    /// are therefore correctly DecRef'd at any nesting depth.
+    /// The drop function of an element that is an array: gives up the reference
+    /// the slot at `slot` holds, and frees the array with its elements when it
+    /// was the last. A null slot or reference releases nothing.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
-    pub unsafe extern "C" fn miri_rt_array_decref_element(ptr: *mut u8) {
-        if ptr.is_null() {
-            return;
-        }
-        let rc_ptr = (ptr as usize - crate::rc::RC_HEADER_SIZE) as *mut usize;
-        let rc = *rc_ptr;
-        if crate::abi_layout::is_immortal(rc) {
-            return;
-        }
-        *rc_ptr -= 1;
-        if *rc_ptr == 0 {
-            miri_rt_array_free(ptr as *mut MiriArray);
+    pub unsafe extern "C" fn miri_rt_array_decref_element(slot: *mut u8) {
+        let array = crate::element_callbacks::reference_in_slot(slot);
+        if crate::rc::decref(array) {
+            miri_rt_array_free(array as *mut MiriArray);
         }
     }
 
     /// Sets the element drop function for an array.
     ///
-    /// When set, `miri_rt_array_free` calls `fn_ptr` on each non-null element
-    /// pointer so that managed elements (Lists, Maps, class instances) have
-    /// their RC decremented when the array is dropped.
+    /// `fn_ptr` is an [`crate::element_callbacks::ElementDropFn`]: the array
+    /// calls it with the address of every slot whose element it lets go of, when
+    /// it is overwritten or the array is freed.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_array_set_elem_drop_fn(ptr: *mut MiriArray, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
-            (*ptr).elem_drop_fn = fn_ptr;
+            (*ptr).elem_callbacks.set_drop_fn(fn_ptr);
         }
     }
 
     /// Sets the `elem_clone_fn` callback for this array.
     ///
-    /// When non-zero, `miri_rt_array_clone` calls this function on each element
-    /// to obtain a deep copy instead of IncRef-ing the pointer.
+    /// `fn_ptr` is an [`crate::element_callbacks::ElementCloneFn`]:
+    /// `miri_rt_array_clone` calls it with the address of the slot it copied an
+    /// element's bits to, instead of counting the reference there again.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_array_set_elem_clone_fn(ptr: *mut MiriArray, fn_ptr: usize) {
         guard::guard_check(ptr as *mut u8);
         if !ptr.is_null() {
-            crate::element_callbacks::require_drop_before_clone(
-                (*ptr).elem_drop_fn,
-                fn_ptr,
-                "elements",
-            );
-            (*ptr).elem_clone_fn = fn_ptr;
+            (*ptr).elem_callbacks.set_clone_fn(fn_ptr, "elements");
         }
     }
 
@@ -342,8 +326,8 @@ pub mod ffi {
 
     /// Sets the element at the given index.
     ///
-    /// If `elem_drop_fn` is set, calls it on the old element pointer before
-    /// overwriting so that managed elements have their RC decremented.
+    /// The element the slot held is released before the new one is written over
+    /// it.
     ///
     /// Returns true (1) if successful, false (0) if the index is out of bounds.
     #[no_mangle]
@@ -361,15 +345,8 @@ pub mod ffi {
         if index >= arr.elem_count || arr.data.is_null() {
             return 0;
         }
-        if arr.elem_drop_fn != 0 {
-            let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(arr.elem_drop_fn);
-            let slot = arr.data.add(index * arr.elem_size) as *const usize;
-            let old_ptr = *slot;
-            if old_ptr != 0 {
-                drop_fn(old_ptr as *mut u8);
-            }
-        }
-        let dest = arr.data.add(index * arr.elem_size);
+        let dest = arr.slot(index);
+        arr.elem_callbacks.drop_slot(dest);
         ptr::copy_nonoverlapping(elem, dest, arr.elem_size);
         1
     }
@@ -403,8 +380,7 @@ pub mod ffi {
 
     /// Fills all elements with the given value.
     ///
-    /// If `elem_drop_fn` is set, calls it on each old non-null element pointer
-    /// before overwriting so that managed elements have their RC decremented.
+    /// Every element the array held is released before any slot is overwritten.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_array_fill(ptr: *mut MiriArray, elem: *const u8) {
@@ -416,16 +392,8 @@ pub mod ffi {
         if arr.data.is_null() {
             return;
         }
-        if arr.elem_drop_fn != 0 {
-            let drop_fn: unsafe extern "C" fn(*mut u8) = std::mem::transmute(arr.elem_drop_fn);
-            for i in 0..arr.elem_count {
-                let slot = arr.data.add(i * arr.elem_size) as *const usize;
-                let old_ptr = *slot;
-                if old_ptr != 0 {
-                    drop_fn(old_ptr as *mut u8);
-                }
-            }
-        }
+        arr.elem_callbacks
+            .drop_slots(arr.data, arr.elem_count, arr.elem_size);
         for i in 0..arr.elem_count {
             let dest = arr.data.add(i * arr.elem_size);
             ptr::copy_nonoverlapping(elem, dest, arr.elem_size);
@@ -434,10 +402,8 @@ pub mod ffi {
 
     /// Returns a clone of the array.
     ///
-    /// If `elem_clone_fn` is set, calls it on each non-null element pointer to
-    /// produce an independent deep copy (the clone owns fresh allocations).
-    /// Otherwise, if `elem_drop_fn` is set, IncRefs every non-null element so
-    /// both collections hold valid RC references — the existing shallow-clone path.
+    /// The clone owns its elements: each counted one is copied by its clone
+    /// function when one is registered, and counted again otherwise.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_array_clone(ptr: *const MiriArray) -> *mut MiriArray {
@@ -453,34 +419,12 @@ pub mod ffi {
         if !src.data.is_null() && !(*new_arr).data.is_null() {
             ptr::copy_nonoverlapping(src.data, (*new_arr).data, src.byte_len());
         }
-        (*new_arr).elem_drop_fn = src.elem_drop_fn;
-        (*new_arr).elem_clone_fn = src.elem_clone_fn;
+        (*new_arr).elem_callbacks = src.elem_callbacks;
         (*new_arr).elem_order = src.elem_order;
-        if src.elem_clone_fn != 0 && !src.data.is_null() && src.elem_count > 0 && src.elem_size > 0
-        {
-            let clone_fn: unsafe extern "C" fn(*mut u8) -> *mut u8 =
-                std::mem::transmute(src.elem_clone_fn);
-            for i in 0..src.elem_count {
-                let slot = (*new_arr).data.add(i * src.elem_size) as *mut usize;
-                let ptr_val = *slot;
-                if ptr_val != 0 {
-                    let new_elem = clone_fn(ptr_val as *mut u8);
-                    *slot = new_elem as usize;
-                }
-            }
-        } else if src.elem_drop_fn != 0
-            && !src.data.is_null()
-            && src.elem_count > 0
-            && src.elem_size > 0
-        {
-            for i in 0..src.elem_count {
-                let slot = src.data.add(i * src.elem_size) as *const usize;
-                let ptr_val = *slot;
-                if ptr_val != 0 {
-                    crate::rc::incref(ptr_val as *mut u8);
-                }
-            }
-        }
+        let copied = &*new_arr;
+        copied
+            .elem_callbacks
+            .copy_slots(copied.data, copied.elem_count, copied.elem_size);
         new_arr
     }
 
@@ -587,10 +531,9 @@ pub mod ffi {
     /// `end` are clamped to the array length so an out-of-range runtime range is
     /// safe (the type checker already rejects out-of-range constant ranges).
     ///
-    /// Managed elements (`elem_drop_fn` set) are IncRef'd and the list inherits
-    /// the element drop/clone hooks and the element order, so the returned list
-    /// independently owns its elements and sorts them as the array does. GPU storage buffers hold only scalars, so this hook path is
-    /// inert for the gpu-slice caller.
+    /// The list shares each counted element and takes over the array's element
+    /// functions and order, so it owns its elements and sorts them as the array
+    /// does. GPU storage buffers hold only scalars, so a gpu slice shares none.
     ///
     /// The caller owns the returned list and must free it with `miri_rt_list_free`.
     #[no_mangle]
@@ -613,12 +556,7 @@ pub mod ffi {
         // The list holds the array's elements, so it releases, clones and
         // orders them as the array does, even when the range is empty and the
         // program fills the list itself.
-        if arr.elem_drop_fn != 0 {
-            crate::miri_rt_list_set_elem_drop_fn(list, arr.elem_drop_fn);
-        }
-        if arr.elem_clone_fn != 0 {
-            crate::miri_rt_list_set_elem_clone_fn(list, arr.elem_clone_fn);
-        }
+        (*list).set_element_callbacks(arr.elem_callbacks);
         (*list).set_element_order(arr.elem_order);
         if arr.data.is_null() || arr.elem_size == 0 {
             return list;
@@ -635,12 +573,7 @@ pub mod ffi {
             };
             let src = arr.data.add(offset);
             (*list).push(src);
-            if arr.elem_drop_fn != 0 {
-                let ptr_val = *(src as *const usize);
-                if ptr_val != 0 {
-                    crate::rc::incref(ptr_val as *mut u8);
-                }
-            }
+            (*list).share_last();
         }
         list
     }

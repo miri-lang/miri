@@ -1618,14 +1618,15 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Returns the address of the drop or decref thunk `thunk` as a
-    /// ptr-sized integer: the word a closure's header holds for its
-    /// environment, and the function a bounded release defers to. The runtime
-    /// calls it as it calls a container's release callback, so it is declared
-    /// with that callback's signature. The thunk is defined with Export
-    /// linkage elsewhere in the module, so declaring it here as Import lets
-    /// the linker resolve it.
-    pub(crate) fn get_custom_decref_thunk_addr(
+    /// Returns the address of the drop thunk `thunk` as a ptr-sized integer:
+    /// the word a closure's header holds for its environment, and the function
+    /// a bounded release defers to. Both are called with the dying value itself,
+    /// not with a slot referring to it as a container's release callback is, but
+    /// take one word and answer nothing alike, so the thunk is declared with
+    /// that callback's signature. The thunk is defined with Export linkage
+    /// elsewhere in the module, so declaring it here as Import lets the linker
+    /// resolve it.
+    pub(crate) fn drop_thunk_addr(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
         thunk: &Symbol,
