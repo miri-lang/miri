@@ -158,6 +158,7 @@ mod owner_paths;
 mod parameter_writes;
 mod program;
 mod reached_agreement;
+mod receiver_overwrites;
 mod resolved_self;
 mod resource_transfers;
 mod same_class;
@@ -200,6 +201,7 @@ pub use program::{verify_backend_bodies, verify_program, ProgramReport};
 pub use reached_agreement::{
     verify_reached_agreement, AgreementGap, ReachedInstance, ReachedOrigin,
 };
+pub use receiver_overwrites::CreditedCalls;
 pub use resolved_self::verify_resolved_self;
 pub use resource_transfers::verify_resource_transfers;
 pub use same_class::verify_same_class;
@@ -365,20 +367,20 @@ fn join_states(into: &mut PathState, from: &PathState) {
 /// every RC operation. Reading such a body through the host's rules reports a
 /// leak for each value the kernel holds.
 ///
-/// With no facts on which calls are harmless, every call to a function of the
-/// program is taken as harmful; see [`verify_body_with_harmless_calls`].
+/// With nothing found of its calls, every call to a function of the
+/// program is taken as harmful; see [`verify_body_with_credited_calls`].
 pub fn verify_body(body: &Body, ownership: &OwnershipFacts) -> Vec<VerificationViolation> {
-    verify_body_with_harmless_calls(body, ownership, None)
+    verify_body_with_credited_calls(body, ownership, None)
 }
 
 /// [`verify_body`], judging the borrowed locals the body records against
-/// `harmless_calls`: its calls to the program found harmless by the
-/// verifiers' own rule ([`HarmlessCallees`]), never by the pass's analysis;
-/// `None` takes every such call as harmful.
-pub fn verify_body_with_harmless_calls(
+/// `credited`: which of its calls to the program are harmless, and what the
+/// others overwrite, by the verifiers' own rules ([`HarmlessCallees`]), never
+/// by the pass's analysis; `None` takes every such call as harmful.
+pub fn verify_body_with_credited_calls(
     body: &Body,
     ownership: &OwnershipFacts,
-    harmless_calls: Option<&HashSet<BasicBlock>>,
+    credited: Option<&CreditedCalls>,
 ) -> Vec<VerificationViolation> {
     let mut violations = verify_callees(body);
     if matches!(
@@ -389,7 +391,7 @@ pub fn verify_body_with_harmless_calls(
     }
 
     let env_captures: HashSet<Local> = body.captures.env_capture_locals.iter().copied().collect();
-    let (borrows, borrow_violations) = local_borrows::held_borrows(body, ownership, harmless_calls);
+    let (borrows, borrow_violations) = local_borrows::held_borrows(body, ownership, credited);
     violations.extend(borrow_violations);
     let tracked = collect_tracked_locals(body, ownership, &env_captures, &borrows);
     let managed_params = collect_managed_param_locals(body);

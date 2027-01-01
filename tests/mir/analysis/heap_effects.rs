@@ -680,3 +680,122 @@ fn a_method_storing_a_word_through_its_receiver_is_loud() {
     let program = vec![(function("mark"), body)];
     assert!(!is_quiet(&program, "mark"));
 }
+
+/// What the analysis stamps on the call of `callee`, the last of `bodies`,
+/// that a caller makes on its own holder: the fields of it the callee may
+/// overwrite, or `None` where nothing is known.
+fn stamped_overwrites(mut bodies: Vec<(&str, Body)>, callee: &str) -> Option<Vec<usize>> {
+    let caller = calling(
+        &[TypeKind::Void, holder()],
+        0,
+        call(callee, vec![copy(local(1))]),
+    );
+    bodies.push(("caller", caller));
+    let mut program: Vec<(Symbol, Body)> = (bodies.into_iter())
+        .map(|(name, body)| (function(name), body))
+        .collect();
+    let definitions = definitions();
+    let resources = ResourceTypes::of(&definitions, &Instantiations::new());
+    let facts = ProgramFacts::of(&program);
+    stamp_quiet_calls(
+        &mut program,
+        &facts,
+        &DropHookReach::new(&definitions, &resources),
+    );
+    let (_, caller) = program.last().expect("the caller");
+    let terminator = caller.basic_blocks[0].terminator.as_ref().expect("a call");
+    (call_flags(terminator).overwrites).map(|fields| fields.iter().collect())
+}
+
+/// A method on a `Holder`, `statements` followed by the call `then`, when
+/// there is one; locals 2 and 3 are a `Node` and a `Holder` of its own.
+fn holder_method(statements: Vec<Statement>, then: Option<TerminatorKind>) -> Body {
+    let kinds = [TypeKind::Void, holder(), node(), holder()];
+    let blocks = match then {
+        Some(call) => vec![block(statements, call), returning(Vec::new())],
+        None => vec![returning(statements)],
+    };
+    let mut body = body_of(&kinds, 1, blocks);
+    body.signature.receiver = Some(Local(1));
+    body
+}
+
+#[test]
+fn a_method_replacing_a_field_overwrites_that_field() {
+    let bodies = vec![("reset", field_writing_method())];
+    assert_eq!(stamped_overwrites(bodies, "reset"), Some(vec![0]));
+}
+
+#[test]
+fn a_method_calling_one_that_replaces_a_field_overwrites_it_too() {
+    let outer = holder_method(Vec::new(), Some(call("reset", vec![copy(local(1))])));
+    let bodies = vec![("reset", field_writing_method()), ("outer", outer)];
+    assert_eq!(stamped_overwrites(bodies, "outer"), Some(vec![0]));
+}
+
+/// A method that calls itself overwrites what it overwrites on its own.
+#[test]
+fn a_recursive_method_overwrites_only_its_own_field() {
+    let again = holder_method(
+        vec![store(field(1, 0), local(2))],
+        Some(call("again", vec![copy(local(1))])),
+    );
+    assert_eq!(
+        stamped_overwrites(vec![("again", again)], "again"),
+        Some(vec![0])
+    );
+}
+
+/// A second name for the receiver hides which field a write through it
+/// lands in, so nothing is known of a method making one and writing it.
+#[test]
+fn a_method_writing_through_a_second_name_overwrites_anything() {
+    let aliasing = holder_method(
+        vec![store(local(3), local(1)), store(field(3, 0), local(2))],
+        None,
+    );
+    assert_eq!(stamped_overwrites(vec![("alias", aliasing)], "alias"), None);
+    let lending_the_name = holder_method(
+        vec![store(local(3), local(1))],
+        Some(call("reset", vec![copy(local(3))])),
+    );
+    let bodies = vec![
+        ("reset", field_writing_method()),
+        ("lend", lending_the_name),
+    ];
+    assert_eq!(stamped_overwrites(bodies, "lend"), None);
+}
+
+#[test]
+fn a_method_calling_a_function_value_overwrites_anything() {
+    let calling_back = holder_method(
+        Vec::new(),
+        Some(call_of(copy(local(2)), vec![copy(local(1))])),
+    );
+    assert_eq!(stamped_overwrites(vec![("run", calling_back)], "run"), None);
+}
+
+/// Moving a value out of a field leaves the field without it; what the
+/// method overwrites of an instance it built adds nothing.
+#[test]
+fn a_method_moving_a_field_out_overwrites_it() {
+    let moved = statement(StatementKind::Assign(
+        local(2),
+        Rvalue::Use(Operand::Move(field(1, 0))),
+    ));
+    let emptying = holder_method(vec![moved], Some(call("reset", vec![copy(local(3))])));
+    let bodies = vec![("reset", field_writing_method()), ("empty", emptying)];
+    assert_eq!(stamped_overwrites(bodies, "empty"), Some(vec![0]));
+}
+
+/// What a method overwrites through an `out` parameter is its caller's, in no
+/// field of the receiver: nothing is known of it.
+#[test]
+fn a_method_overwriting_through_an_out_parameter_overwrites_what_is_not_known() {
+    let kinds = [TypeKind::Void, holder(), holder(), node()];
+    let blocks = vec![returning(vec![store(field(2, 0), local(3))])];
+    let mut body = body_of(&kinds, 2, blocks);
+    body.signature.receiver = Some(Local(1));
+    body.signature.out_params = vec![false, true];
+    assert_eq!(stamped_overwrites(vec![("drain", body)], "drain"), None);
+}

@@ -16,6 +16,16 @@
 //! An entry a runtime getter hands back as a borrow of a collection reached
 //! that way (`m[k]` on a map a field holds) is held the same way.
 //!
+//! An argument the callee leaves standing is lent as it is. A method stamped
+//! with the fields of its receiver it may overwrite ([`CallFlags::overwrites`])
+//! releases what those fields held and nothing else a caller can read, so an
+//! argument held in a slot beside them (`p.replaced(p.other)`, where the
+//! method replaces `held`), or under a value no operation ties to the
+//! receiver (`p.replaced(q.held)`), keeps its one holder across the call
+//! ([`StandingSlots`]).
+//!
+//! [`CallFlags::overwrites`]: crate::mir::CallFlags::overwrites
+//!
 //! A receiver the callee writes in place as a value its caller copies on
 //! write is left as it is: the caller made it unique for the call, and a
 //! retain would make the callee find it shared. A receiver the callee only
@@ -25,6 +35,11 @@
 use crate::mir::analysis::heap_effects::{call_flags, HeapLends};
 use crate::mir::block::{BasicBlock, BasicBlockData};
 use crate::mir::facts::OwnershipFacts;
+use crate::mir::optimization::linked_locals::LinkedLocals;
+use crate::mir::optimization::local_borrows::{
+    parts_at_own_field, reach_of, reads_through_resources,
+};
+use crate::mir::place_type::PlaceTypes;
 use crate::mir::statement::{Statement, StatementKind};
 use crate::mir::terminator::{arg_mode, Terminator, TerminatorKind};
 use crate::mir::{Body, LocalDecl, Operand, Place, Rvalue};
@@ -81,6 +96,10 @@ pub(super) fn hold_lent_field_arguments(body: &mut Body, ownership: &OwnershipFa
 /// while it reads it, in block order.
 fn held_arguments(body: &Body, ownership: &OwnershipFacts) -> Vec<HeldArgument> {
     let lends = HeapLends::of(body, ownership);
+    let standing = StandingSlots {
+        body,
+        types: PlaceTypes::of(body),
+    };
     let mut held = Vec::new();
     for (index, data) in body.basic_blocks.iter().enumerate() {
         let Some(terminator) = &data.terminator else {
@@ -105,6 +124,9 @@ fn held_arguments(body: &Body, ownership: &OwnershipFacts) -> Vec<HeldArgument> 
             let Some(place) = lends.lent_place(mode, arg) else {
                 continue;
             };
+            if standing.outlives_call(BasicBlock(index), terminator, (position, place)) {
+                continue;
+            }
             let Some(ty) = lends.declared(place) else {
                 continue;
             };
@@ -117,6 +139,63 @@ fn held_arguments(body: &Body, ownership: &OwnershipFacts) -> Vec<HeldArgument> 
         }
     }
     held
+}
+
+/// Which places of one body a call leaves holding what they hold, by what its
+/// callee overwrites of its receiver.
+struct StandingSlots<'b> {
+    body: &'b Body,
+    types: PlaceTypes<'b>,
+}
+
+impl StandingSlots<'_> {
+    /// Whether the slot `place`, the argument at `position` of the call
+    /// `terminator` ending `block`, holds the same value until the call
+    /// returns: every class instance on the way is a resource
+    /// ([`reads_through_resources`]), which one chain reaches and no value the
+    /// callee releases holds; and each field of the receiver the callee may
+    /// overwrite is a slot beside it, or under a value nothing ties to its
+    /// root ([`LinkedLocals`]). A receiver's own slot is overwritten by no
+    /// callee that overwrites only its fields.
+    // TODO: two elements picked by an index (`ps[i].replaced(ps[j].held)`) may
+    // be one, and nothing refuses the call when they are, so such an argument
+    // keeps its count, and a resource lent this way has a second holder for
+    // the length of the call. So has a field lent beside an `out` argument
+    // whose callee overwrites another field of it: only what a callee
+    // overwrites of its receiver is known.
+    fn outlives_call(
+        &self,
+        block: BasicBlock,
+        terminator: &Terminator,
+        (position, place): (usize, &Place),
+    ) -> bool {
+        let Some(fields) = call_flags(terminator).overwrites else {
+            return false;
+        };
+        let declared = |place: &Place| self.types.declared(place);
+        let is_followed = !place.projection.is_empty()
+            && reach_of(place, declared, self.types.definitions).is_some();
+        let resources = &self.body.resource_types;
+        if !is_followed || !reads_through_resources(place, &self.types, resources) {
+            return false;
+        }
+        if fields.is_empty() || position == 0 {
+            return true;
+        }
+        let receiver = (lent_call_arguments(terminator))
+            .and_then(|(args, _)| args.first())
+            .and_then(Operand::place);
+        let Some(receiver) = receiver else {
+            return false;
+        };
+        if receiver.local != place.local {
+            let links = LinkedLocals::of(self.body, &self.types, block);
+            return !links.leads_to_any(receiver, &[place.local], &self.types);
+        }
+        fields
+            .iter()
+            .all(|field| parts_at_own_field(&receiver.field(field), place, &self.types))
+    }
 }
 
 /// The arguments and their modes of a call that lends them to code of the

@@ -103,6 +103,13 @@ impl LentHolders {
     /// Records the calls among the mentions of `writes`, a body of the
     /// top-level statement `statement`, that lend a value holding the
     /// receiver they write, each loop binding's place read off `bound`.
+    // NOTE: a write a closure argument makes is no write of the call here, so
+    // `cb(fn(): p.reset(1), p.held)`, where `reset` replaces `held`, is
+    // accepted though running the closure may release the resource the call
+    // lends. Nothing is known of what a closure call overwrites
+    // (`mir/analysis/heap_effects/receiver_overwrites.rs`), so the argument
+    // keeps a count of its own and outlives the call, and the resource has a
+    // second holder for that long.
     pub(super) fn record(
         &mut self,
         (writes, bound): (&BodyWrites, &BoundMentions),

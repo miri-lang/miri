@@ -630,8 +630,8 @@ fn a_string_below_a_resource_holds_its_own_reference_past_a_call_given_a_second_
 /// `Bin`, whose method `body` reads the first element of its receiver into
 /// `e` and builds a fresh connection from it for its function parameter `f`,
 /// which may reach the receiver another way. Building the connection calls
-/// its constructor, which writes a field and so may release what it is
-/// handed.
+/// its constructor, which replaces the bin a field holds and so may release
+/// the one `e` is read through.
 fn building_from_the_receiver(body: &str) -> String {
     format!(
         "
@@ -639,8 +639,10 @@ use system.collections.list
 
 class Conn
     public var id int
+    var origin Bin?
     fn init(id int)
         self.id = id
+        self.origin = None
     fn drop(self)
         println(f\"closed {{self.id}}\")
 

@@ -136,6 +136,36 @@ pub(super) fn steps_only_through_resources(body: &Body, place: &Place) -> bool {
     })
 }
 
+/// The class and the field of every step `place` takes through a class
+/// instance, outermost first; `None` when it takes a step this check does not
+/// follow.
+pub(super) fn instance_fields(body: &Body, place: &Place) -> Option<Vec<(String, usize)>> {
+    reach_of(body, place)?;
+    let types = PlaceTypes::of(body);
+    let definitions = body.rc_classifier.definitions();
+    let mut fields = Vec::new();
+    for (depth, step) in place.projection.iter().enumerate() {
+        let holder = Place {
+            local: place.local,
+            projection: place.projection[..depth].to_vec(),
+        };
+        let kind = types.declared(&holder)?.kind;
+        if let (PlaceElem::Field(field), Container::Instance, TypeKind::Custom(class, _)) =
+            (step, container_of(&kind, definitions), &kind)
+        {
+            fields.push((class.clone(), *field));
+        }
+    }
+    Some(fields)
+}
+
+/// Whether an instance of one of the classes `first` and `second` may be an
+/// instance of the other: one is in the other's ancestry.
+pub(super) fn may_share_an_instance(body: &Body, first: &str, second: &str) -> bool {
+    let definitions = body.rc_classifier.definitions();
+    ancestry(first, definitions).contains(&second) || ancestry(second, definitions).contains(&first)
+}
+
 /// Whether `place` is a slot of its own holding a value with no count: every
 /// step from its root is a field of a value keeping each field apart (a
 /// tuple, a struct or a class instance), and what it holds is a number or a

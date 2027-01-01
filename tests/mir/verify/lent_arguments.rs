@@ -19,7 +19,10 @@ use miri::ast::types::TypeKind;
 use miri::mir::symbol::Symbol;
 use miri::mir::type_facts::DropHookReach;
 use miri::mir::verify::{verify_lent_arguments, VerificationViolation};
-use miri::mir::{BasicBlock, Body, Operand, Statement, StatementKind, TerminatorKind};
+use miri::mir::{
+    BasicBlock, Body, CallFlags, FieldSet, Operand, PlaceElem, Statement, StatementKind,
+    TerminatorKind,
+};
 use miri::mir::{Constant, Local};
 use miri::runtime_fns::rt;
 use miri::type_checker::utils::{Instantiations, ResourceTypes};
@@ -374,4 +377,108 @@ fn a_field_set_lent_to_a_search_whose_receiver_is_spelled_bare_running_program_c
         set_searching_caller(bag(), keyed()),
     );
     assert_eq!(found.len(), 1, "{found:?}");
+}
+
+/// A method replacing one resource field while it reads a resource it is
+/// lent, called with the field beside it.
+const SWAPPING: &str = r#"
+class Node
+    public var val int
+    fn drop()
+        println(f"drop {self.val}")
+
+class Probe
+    public var held Node
+    public var other Node
+
+    fn swapped(n Node)
+        self.held = Node(n.val)
+        println(f"{n.val}")
+
+fn probe() Probe
+    return Probe(held: Node(1), other: Node(2))
+
+fn main()
+"#;
+
+/// A method lent the field beside the one it overwrites.
+const LENDING_A_FIELD: &str = "    var p = probe()\n    p.swapped(p.other)\n";
+
+/// What the check finds in [`SWAPPING`] with `main` after reference counting,
+/// `amend` applied to the call of `swapped` first.
+fn found_in_swapping(main: &str, amend: impl Fn(&mut Vec<Operand>, &mut CallFlags)) -> Vec<String> {
+    let (mut bodies, _) = miri::pipeline::Pipeline::new()
+        .get_mir_program_with_rc(&format!("{SWAPPING}{main}"))
+        .expect("the program compiles");
+    let mut amended = 0;
+    for (name, body) in &mut bodies {
+        let calls = (body.basic_blocks.iter_mut()).filter_map(|data| data.terminator.as_mut());
+        for terminator in calls.filter(|_| name == "main") {
+            let TerminatorKind::Call {
+                func, args, flags, ..
+            } = &mut terminator.kind
+            else {
+                continue;
+            };
+            let calls_swapped = (func.called_symbol())
+                .is_some_and(|symbol| symbol.to_string().ends_with("swapped"));
+            if calls_swapped {
+                amend(args, flags);
+                amended += 1;
+            }
+        }
+    }
+    assert_eq!(amended, 1, "main calls swapped once");
+    let (_, main) = (bodies.iter().find(|(name, _)| name == "main")).expect("main");
+    let hooks = DropHookReach::new(main.rc_classifier.definitions(), &main.resource_types);
+    verify_lent_arguments(&bodies, String::clone, &hooks)
+        .into_iter()
+        .map(|(name, violation)| format!("{name}: {}", violation.message))
+        .collect()
+}
+
+/// The field the method leaves alone is lent with no reference of its own,
+/// and the check works out from the method's body that it stands.
+#[test]
+fn a_field_beside_the_one_the_method_overwrites_is_not_reported() {
+    let found = found_in_swapping(LENDING_A_FIELD, |args, _| {
+        let lent = args[1].place().expect("a place");
+        assert_eq!(lent.projection, [PlaceElem::Field(1)], "lent in place");
+    });
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// Two elements picked by an index may be one: the field is read into a temp
+/// holding a count of its own, for the method may release what the slot held.
+#[test]
+fn a_field_of_an_element_that_may_be_the_receiver_keeps_its_count() {
+    let main = "    var ps = [probe(), probe()]\n    let i = 1\n    ps[1].swapped(ps[i].held)\n";
+    let found = found_in_swapping(main, |args, _| {
+        let lent = args[1].place().expect("a place");
+        assert!(lent.projection.is_empty(), "read before the call: {lent:?}");
+    });
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// The same call lending the field the method overwrites is reported, and
+/// stays reported when the pass's stamp claims the method overwrites nothing:
+/// the check reads the bodies.
+#[test]
+fn a_field_the_method_overwrites_is_reported_whatever_the_stamp_says() {
+    for stamp in [false, true] {
+        let found = found_in_swapping(LENDING_A_FIELD, |args, flags| {
+            let Operand::Copy(lent) = &mut args[1] else {
+                panic!("lent by copy");
+            };
+            lent.projection = vec![PlaceElem::Field(0)];
+            if stamp {
+                flags.overwrites = Some(FieldSet::default());
+            }
+        });
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("is lent through a class field"),
+            "{found:?}"
+        );
+    }
 }

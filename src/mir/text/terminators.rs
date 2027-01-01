@@ -12,10 +12,12 @@
 //!                 captures '[' capture, … ']' scalars '(' operands ')'
 //!                 [bound_x operand] … [start_z operand] [literal_grid '[' n, n, n ']'] target
 //! call_facts := [modes '[' mode, … ']'] [handles '[' handle, … ']'] [flags '[' flag, … ']']
+//!               [overwrites '[' field, … ']']
 //! capture    := operand [read_only] [narrow] [handle n]
 //! mode       := borrowed | out | owned | donated
 //! handle     := '-' | n
 //! flag       := quiet | unique_receiver | lends_result | unshares
+//! field      := '-' | n                 a lone `-`: the callee overwrites none
 //! target     := ['->' block]       none: the call does not return
 //! ```
 //!
@@ -26,7 +28,7 @@
 use crate::error::syntax::Span;
 use crate::mir::block::BasicBlock;
 use crate::mir::body::DeviceHandleId;
-use crate::mir::terminator::{CallFlags, Discriminant, GpuLaunchArgs};
+use crate::mir::terminator::{CallFlags, Discriminant, FieldSet, GpuLaunchArgs};
 use crate::mir::{ArgMode, Operand, Place, Terminator, TerminatorKind};
 
 use super::lexer::{Cursor, RuntimeLookup, Token};
@@ -183,6 +185,15 @@ fn write_flags(out: &mut String, flags: &CallFlags) {
         .collect();
     if !set.is_empty() {
         out.push_str(&format!(" flags [{}]", set.join(", ")));
+    }
+    if let Some(fields) = flags.overwrites {
+        let listed: Vec<String> = fields.iter().map(|field| field.to_string()).collect();
+        let listed = if listed.is_empty() {
+            "-".to_string()
+        } else {
+            listed.join(", ")
+        };
+        out.push_str(&format!(" overwrites [{listed}]"));
     }
 }
 
@@ -453,7 +464,23 @@ fn read_flags(cursor: &mut Cursor) -> Result<CallFlags, ParseError> {
             }
         }
     }
+    flags.overwrites = read_overwrites(cursor)?;
     Ok(flags)
+}
+
+/// The fields a call says its callee may overwrite; `None` when it says
+/// nothing of them.
+fn read_overwrites(cursor: &mut Cursor) -> Result<Option<FieldSet>, ParseError> {
+    let listed = read_section(cursor, "overwrites", |cursor| {
+        if cursor.eat("-") {
+            return Ok(FieldSet::default());
+        }
+        let field = read_count(cursor, "a field or `-`")?;
+        FieldSet::of(field).ok_or_else(|| cursor.error_back("no set holds this field"))
+    })?;
+    let union =
+        (listed.iter().copied().map(Some)).fold(Some(FieldSet::default()), FieldSet::union_known);
+    Ok(union.filter(|_| !listed.is_empty()))
 }
 
 fn read_param_types(

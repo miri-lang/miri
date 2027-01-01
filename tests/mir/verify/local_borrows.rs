@@ -21,7 +21,7 @@ use miri::mir::facts::OwnershipFacts;
 use miri::mir::place::PlaceElem;
 use miri::mir::rc::RcClassifier;
 use miri::mir::symbol::Symbol;
-use miri::mir::verify::{verify_body, verify_local_borrows};
+use miri::mir::verify::{verify_body, verify_local_borrows, CreditedCalls};
 use miri::mir::{
     ArgMode, Body, Local, Operand, Place, Rvalue, Statement, StatementKind, Terminator,
     TerminatorKind,
@@ -50,6 +50,15 @@ impl Deref for Recorded {
 impl DerefMut for Recorded {
     fn deref_mut(&mut self) -> &mut Body {
         &mut self.body
+    }
+}
+
+/// What the verifiers credit a body with whose calls ending `blocks` are
+/// harmless.
+fn harmless_at(blocks: &HashSet<BasicBlock>) -> CreditedCalls {
+    CreditedCalls {
+        harmless: blocks.clone(),
+        ..CreditedCalls::default()
     }
 }
 
@@ -388,10 +397,10 @@ fn a_borrow_across_a_call_the_pass_falsely_stamped_quiet_is_refused() {
 fn a_borrow_of_a_parameter_element_holds_only_across_a_call_found_harmless() {
     let body = parameter_borrowing_body(unrelated_call(), Vec::new());
     let quiet = HashSet::from([BasicBlock(0)]);
-    let violations = verify_local_borrows(&body, &body.ownership, Some(&quiet));
+    let violations = verify_local_borrows(&body, &body.ownership, Some(&harmless_at(&quiet)));
     assert!(violations.is_empty(), "got: {}", messages(&violations));
     let elsewhere = HashSet::from([BasicBlock(1)]);
-    let violations = verify_local_borrows(&body, &body.ownership, Some(&elsewhere));
+    let violations = verify_local_borrows(&body, &body.ownership, Some(&harmless_at(&elsewhere)));
     assert!(
         violations
             .iter()
@@ -552,9 +561,9 @@ fn a_borrowed_row_handed_to_a_method_as_its_receiver_is_refused() {
 fn a_borrowed_row_lent_as_the_receiver_of_a_harmless_method_holds() {
     let body = row_borrowing_body(call(method_named("is_empty"), vec![lent(3)]));
     let harmless = HashSet::from([BasicBlock(0)]);
-    let violations = verify_local_borrows(&body, &body.ownership, Some(&harmless));
+    let violations = verify_local_borrows(&body, &body.ownership, Some(&harmless_at(&harmless)));
     assert!(violations.is_empty(), "got: {}", messages(&violations));
-    let violations = verify_local_borrows(&body, &body.ownership, Some(&HashSet::new()));
+    let violations = verify_local_borrows(&body, &body.ownership, Some(&CreditedCalls::default()));
     assert!(
         violations
             .iter()
@@ -600,7 +609,7 @@ fn owner_lent_as_receiver() -> Recorded {
 fn a_borrow_whose_owner_is_lent_to_a_harmless_method_holds() {
     let body = owner_lent_as_receiver();
     let harmless = HashSet::from([BasicBlock(0)]);
-    let violations = verify_local_borrows(&body, &body.ownership, Some(&harmless));
+    let violations = verify_local_borrows(&body, &body.ownership, Some(&harmless_at(&harmless)));
     assert!(violations.is_empty(), "got: {}", messages(&violations));
 }
 
@@ -612,7 +621,7 @@ fn a_borrow_whose_owner_is_lent_to_a_method_not_found_harmless_is_refused() {
         &body,
         "the owner as the receiver of a method that may write it",
     );
-    let violations = verify_local_borrows(&body, &body.ownership, Some(&HashSet::new()));
+    let violations = verify_local_borrows(&body, &body.ownership, Some(&CreditedCalls::default()));
     assert!(
         violations
             .iter()
@@ -641,7 +650,7 @@ fn owner_lent_to_function() -> Recorded {
 fn a_borrow_whose_owner_is_lent_to_a_harmless_function_holds() {
     let body = owner_lent_to_function();
     let harmless = HashSet::from([BasicBlock(0)]);
-    let violations = verify_local_borrows(&body, &body.ownership, Some(&harmless));
+    let violations = verify_local_borrows(&body, &body.ownership, Some(&harmless_at(&harmless)));
     assert!(violations.is_empty(), "got: {}", messages(&violations));
 }
 
@@ -649,7 +658,7 @@ fn a_borrow_whose_owner_is_lent_to_a_harmless_function_holds() {
 #[test]
 fn a_borrow_whose_owner_is_lent_to_a_function_not_found_harmless_is_refused() {
     let body = owner_lent_to_function();
-    let violations = verify_local_borrows(&body, &body.ownership, Some(&HashSet::new()));
+    let violations = verify_local_borrows(&body, &body.ownership, Some(&CreditedCalls::default()));
     assert!(
         violations
             .iter()
@@ -821,7 +830,7 @@ fn a_borrow_out_of_a_map_entry_holds_across_a_call_only_when_it_cannot_reach_the
     let body = entry_borrowing_body(Vec::new(), handing_the_entry, vec![Local(4), Local(1)]);
     assert_refused(&body, "a call handed the entry, with no heap facts");
     let quiet = HashSet::from([BasicBlock(1)]);
-    let violations = verify_local_borrows(&body, &body.ownership, Some(&quiet));
+    let violations = verify_local_borrows(&body, &body.ownership, Some(&harmless_at(&quiet)));
     assert!(violations.is_empty(), "got: {}", messages(&violations));
 }
 
@@ -2290,4 +2299,76 @@ fn a_borrow_of_a_parameter_element_across_a_word_stored_into_a_held_element_is_r
     let held = super::collection_ty("List", &[TypeKind::Int]);
     body.rc_classifier = RcClassifier::new(Rc::new(shelf_definitions(held)));
     assert_refused(&body, "a word stored into an element a class field holds");
+}
+
+/// Two methods reading a resource out of one they are lent past a write to
+/// their own: `reads_beside` out of another class, `reads_same` out of its
+/// own, which the caller may hand it twice.
+const READING_PAST_A_WRITE: &str = r#"
+class Node
+    public var val int
+    fn drop()
+        println(f"drop {self.val}")
+
+class Shelf
+    public var node Node
+
+class Probe
+    public var held Node
+
+    fn reads_beside(s Shelf)
+        let x = s.node
+        self.held = Node(x.val)
+        println(f"{x.val}")
+
+    fn reads_same(s Probe)
+        let x = s.held
+        self.held = Node(x.val)
+        println(f"{x.val}")
+
+fn main()
+    var p = Probe(held: Node(1))
+    p.reads_beside(Shelf(node: Node(2)))
+    let q = Probe(held: Node(3))
+    p.reads_same(q)
+"#;
+
+/// Whether `method` of [`READING_PAST_A_WRITE`] records its binding `x` as a
+/// borrow of `s`, and whether the check bears a record saying so out.
+fn records_and_bears_out(method: &str) -> (bool, bool) {
+    let (bodies, facts) = miri::pipeline::Pipeline::new()
+        .get_mir_program_with_rc(READING_PAST_A_WRITE)
+        .expect("the program compiles");
+    let (body, facts) = (bodies.iter().zip(facts.iter()))
+        .find(|((name, _), _)| name.ends_with(method))
+        .map(|((_, body), facts)| (body, facts))
+        .expect("the method");
+    let x = Local(crate::mir::utils::find_local_idx(body, "x").expect("x"));
+    let recorded = facts.ownership().borrowed_locals.contains_key(&x);
+    let claimed = OwnershipFacts {
+        borrowed_locals: HashMap::from([(x, vec![Local(2)])]),
+        ..facts.ownership().clone()
+    };
+    let credited = CreditedCalls {
+        harmless: (0..body.basic_blocks.len()).map(BasicBlock).collect(),
+        ..CreditedCalls::default()
+    };
+    let violations = verify_local_borrows(body, &claimed, Some(&credited));
+    (recorded, violations.is_empty())
+}
+
+/// No slot of a `Probe` is one a read out of a `Shelf` goes through, so the
+/// store leaves the borrow standing by the inference's rule and by the
+/// check's own.
+#[test]
+fn a_read_out_of_another_class_is_a_borrow_past_a_store_to_the_receiver() {
+    assert_eq!(records_and_bears_out("reads_beside"), (true, true));
+}
+
+/// The receiver and the argument may be one instance, whose slot the store
+/// replaces: the inference keeps the count, and the check refuses a record
+/// that drops it.
+#[test]
+fn a_read_out_of_the_receivers_own_class_is_no_borrow_past_its_store() {
+    assert_eq!(records_and_bears_out("reads_same"), (false, false));
 }

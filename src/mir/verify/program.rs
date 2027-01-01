@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::receiver_overwrites::ReceiverOverwrites;
 use super::VerificationViolation;
 use crate::ast::BuiltinCollectionKind;
 use crate::mir::dispatch::VtableLayout;
@@ -100,17 +101,17 @@ fn verify_program_after_rc(
     violations
 }
 
-/// The calls of each of `bodies` to a function of the program the
-/// verifiers' own rule finds harmless, over the program with every retain
-/// and release in place.
-fn harmless_calls_after_rc(
+/// What the verifiers' own rules find of the calls each of `bodies` makes,
+/// over the program with every retain and release in place.
+fn credited_calls_after_rc(
     hooks: &DropHookReach<'_>,
     bodies: &[(String, crate::mir::Body)],
-) -> Vec<HashSet<crate::mir::BasicBlock>> {
+) -> Vec<super::CreditedCalls> {
     let harmless = super::HarmlessCallees::of(bodies, String::clone, hooks);
+    let overwrites = ReceiverOverwrites::of(bodies, String::clone, &harmless, hooks);
     bodies
         .iter()
-        .map(|(_, body)| harmless.calls_in(body))
+        .map(|(_, body)| overwrites.credited_calls(body, &harmless))
         .collect()
 }
 
@@ -160,13 +161,13 @@ pub fn verify_program(
             .into_iter()
             .map(|(name, v)| format!("  fn {}: {}", name, v)),
     );
-    let harmless_calls = harmless_calls_after_rc(&hooks, bodies);
+    let credited_calls = credited_calls_after_rc(&hooks, bodies);
     let layout = VtableLayout::of(definitions);
     let equality_parameters = super::EqualityParameters::of(definitions);
-    for (((name, body), harmless), facts) in bodies.iter().zip(&harmless_calls).zip(facts.iter()) {
+    for (((name, body), credited), facts) in bodies.iter().zip(&credited_calls).zip(facts.iter()) {
         let ownership = facts.current_ownership(body)?;
         let mut violations =
-            super::verify_body_with_harmless_calls(body, ownership, Some(harmless));
+            super::verify_body_with_credited_calls(body, ownership, Some(credited));
         violations.extend(super::verify_collection_element_ownership(
             body,
             &shared_collection_methods,
@@ -257,14 +258,14 @@ pub fn verify_backend_bodies(
     lowered: Option<&[(String, crate::mir::Body)]>,
 ) -> Result<ProgramReport, StaleFact> {
     let resources = ResourceTypes::of(definitions, instantiations);
-    let harmless_calls =
-        harmless_calls_after_rc(&DropHookReach::new(definitions, &resources), bodies);
+    let credited_calls =
+        credited_calls_after_rc(&DropHookReach::new(definitions, &resources), bodies);
     let mut found = super::verify_closure_captures(bodies);
     found.extend(super::verify_lent_captures(bodies));
     found.extend(super::verify_lent_results(bodies));
-    for (index, (((name, body), harmless), facts)) in bodies
+    for (index, (((name, body), credited), facts)) in bodies
         .iter()
-        .zip(&harmless_calls)
+        .zip(&credited_calls)
         .zip(facts.iter())
         .enumerate()
     {
@@ -280,7 +281,7 @@ pub fn verify_backend_bodies(
         violations.extend(super::verify_stable_collections(
             body,
             ownership,
-            Some(harmless),
+            Some(&credited.harmless),
         ));
         if let Some((_, before)) = lowered.and_then(|lowered| lowered.get(index)) {
             violations.extend(super::verify_abi_translation(before, body));

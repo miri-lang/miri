@@ -14,6 +14,11 @@
 //! more broadly than the pass does: any step this check does not follow
 //! counts as one through a field.
 //!
+//! An argument held in a slot the callee leaves standing needs no reference
+//! of its own: one reached only through resources, beside every field of its
+//! receiver the callee overwrites ([`super::receiver_overwrites`], which reads
+//! the bodies and never what the pass stamped on the call).
+//!
 //! An entry a runtime getter lends out of a collection counts as held through
 //! a field unless the collection is a whole local the body owns.
 //!
@@ -24,6 +29,7 @@
 
 use super::borrow_reach::{reach_of, Reach};
 use super::callee_effects::HarmlessCallees;
+use super::receiver_overwrites::ReceiverOverwrites;
 use super::{local_display_name, VerificationViolation};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
@@ -40,13 +46,15 @@ pub fn verify_lent_arguments<N: Clone>(
     link_name: impl Fn(&N) -> String,
     hooks: &DropHookReach,
 ) -> Vec<(N, VerificationViolation)> {
-    let harmless = HarmlessCallees::of(program, link_name, hooks);
+    let harmless = HarmlessCallees::of(program, &link_name, hooks);
+    let overwrites = ReceiverOverwrites::of(program, &link_name, &harmless, hooks);
     program
         .iter()
         .filter(|(_, body)| !body.is_gpu())
         .flat_map(|(name, body)| {
             let receiver_writers = harmless.receiver_writing_calls_in(body);
-            body_violations(body, &harmless.calls_in(body), &receiver_writers)
+            let calls = (&harmless.calls_in(body), &receiver_writers);
+            body_violations(body, calls, &overwrites)
                 .into_iter()
                 .map(move |violation| (name.clone(), violation))
         })
@@ -54,11 +62,12 @@ pub fn verify_lent_arguments<N: Clone>(
 }
 
 /// The violations one body raises, its calls to harmless callees skipped,
-/// and the receiver of a call to a method writing it in place exempt.
+/// and the receiver of a call to a method writing it in place exempt, as is
+/// every slot the callee leaves standing by `overwrites`.
 fn body_violations(
     body: &Body,
-    harmless_calls: &HashSet<BasicBlock>,
-    receiver_writers: &HashSet<BasicBlock>,
+    (harmless_calls, receiver_writers): (&HashSet<BasicBlock>, &HashSet<BasicBlock>),
+    overwrites: &ReceiverOverwrites,
 ) -> Vec<VerificationViolation> {
     let types = PlaceTypes::of(body);
     let entries = reachable_entries(body);
@@ -90,6 +99,10 @@ fn body_violations(
                 continue;
             }
             if !is_counted || !(is_held_by_field(body, place) || entries.contains(&place.local)) {
+                continue;
+            }
+            let at = BasicBlock(index);
+            if overwrites.leaves(body, (at, terminator), (position, place)) {
                 continue;
             }
             found.push(VerificationViolation {

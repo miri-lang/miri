@@ -565,16 +565,23 @@ fn a_resource_overwritten_through_a_field_of_a_field_is_not_lent() {
 /// one beside the receiver.
 #[test]
 fn a_resource_the_method_leaves_alone_is_lent_to_it() {
-    for call in [
-        "p.counted(p.held)",
-        "p.replaced(p.other)",
-        "p.replaced(q.held)",
+    for (call, expected) in [
+        ("p.counted(p.held)", "5 0\ndrop 5\ndrop 6\ndrop 5\ndrop 6"),
+        (
+            "p.replaced(p.other)",
+            "drop 5\nstill 6\n0 0\ndrop 5\ndrop 6\ndrop 16\ndrop 6",
+        ),
+        (
+            "p.replaced(q.held)",
+            "drop 5\nstill 5\n0 0\ndrop 5\ndrop 6\ndrop 15\ndrop 6",
+        ),
     ] {
-        let source = format!(
-            "{NODE}\nfn main()\n    var p = probe()\n    var q = probe()\n    {call}\n    println(f\"{{p.count}} {{q.count}}\")\n"
+        assert_heap_guard_output(
+            &format!(
+                "{NODE}\nfn main()\n    var p = probe()\n    var q = probe()\n    {call}\n    println(f\"{{p.count}} {{q.count}}\")\n"
+            ),
+            expected,
         );
-        let result = miri_check(&source);
-        assert!(result.success, "{call} is accepted:\n{}", result.output());
     }
 }
 
