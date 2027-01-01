@@ -50,7 +50,6 @@ use crate::ast::*;
 use crate::diagnostics::repair::ConcatPart;
 use crate::diagnostics::DiagnosticCode;
 use crate::diagnostics::RepairRequest;
-use crate::error::diagnostic::RelatedNote;
 use crate::error::syntax::Span;
 use crate::type_checker::binding_refinement::PlaceUse;
 use crate::type_checker::body_writes::constant_copy_help;
@@ -1033,23 +1032,7 @@ impl TypeChecker {
             // The body is checked again with the target at the type the store
             // names, and the store judged there.
         } else if !self.accepts_value_at(&lhs_type, &stored_type, stored_expr, context) {
-            let (help, related) = self.refused_store_help(stored_expr, &lhs_type, &stored_type);
-            // A compound assignment stores what its operator yields, not the
-            // right-hand value, so only a plain one is converted by a cast.
-            let repair =
-                stored_expr.and_then(|value| self.cast_repair(&lhs_type, &stored_type, value));
-            self.push_type_mismatch(
-                DiagnosticCode::TypTypeMismatch,
-                format!(
-                    "Type mismatch in assignment: cannot assign {} to {}",
-                    spelled(&stored_type),
-                    spelled(&lhs_type)
-                ),
-                rhs.span,
-                TypeSides::of(&lhs_type, &stored_type),
-                help,
-                MismatchExtras { repair, related },
-            );
+            self.refuse_store(stored_expr, (&lhs_type, &stored_type), rhs.span);
         } else {
             self.refuse_binding_an_inference_slot(
                 &lhs_type,
@@ -1067,19 +1050,37 @@ impl TypeChecker {
         lhs_type
     }
 
-    /// The fix for a value of type `stored` a place of type `expected` cannot
-    /// hold, with the use that named that type where the binding it is stored
-    /// into was written without one. `value` is the expression stored, if one
-    /// is.
-    fn refused_store_help(
-        &self,
+    /// Refuse storing a value of type `stored` into a place of type `expected`,
+    /// written at `span`. `value` is the expression stored; a compound
+    /// assignment has none, as it stores what its operator yields. Where the
+    /// place's binding was written without a type, the use that named it is
+    /// shown beside the fix.
+    fn refuse_store(
+        &mut self,
         value: Option<&Expression>,
-        expected: &Type,
-        stored: &Type,
-    ) -> (String, Vec<RelatedNote>) {
-        (value.and_then(|value| self.disagreeing_use_help(value, expected)))
-            .map(|(help, note)| (help, vec![note]))
-            .unwrap_or_else(|| (self.conversion_help(expected, stored), Vec::new()))
+        (expected, stored): (&Type, &Type),
+        span: Span,
+    ) {
+        let (help, related) =
+            match value.and_then(|value| self.disagreeing_use_help(value, expected)) {
+                Some((help, note)) => (help, vec![note]),
+                None => (self.conversion_help(expected, stored), Vec::new()),
+            };
+        // A compound assignment stores what its operator yields, not the
+        // right-hand value, so only a plain one is converted by a cast.
+        let repair = value.and_then(|value| self.cast_repair(expected, stored, value));
+        self.push_type_mismatch(
+            DiagnosticCode::TypTypeMismatch,
+            format!(
+                "Type mismatch in assignment: cannot assign {} to {}",
+                spelled(stored),
+                spelled(expected)
+            ),
+            span,
+            TypeSides::of(expected, stored),
+            help,
+            MismatchExtras { repair, related },
+        );
     }
 
     /// The checks a plain assignment of `rhs` to `lhs` answers beyond its
