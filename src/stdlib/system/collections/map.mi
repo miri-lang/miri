@@ -8,7 +8,7 @@ use system.memory
 ///
 /// Map<K, V> holds distinct keys with associated values, accessed by key using
 /// `get()`, `set()`, and `remove()`. The iteration order is unspecified and must
-/// not be relied upon; keys are accessed via `element_at()` and values via `value_at()`.
+/// not be relied upon, so no entry has a position: walk the map with `for k, v in m`.
 /// A repeated key keeps its most recent value. Maps are passed by reference, so
 /// `set()` and `remove()` affect the original; use `clone()` for an independent copy.
 ///
@@ -84,9 +84,9 @@ public class Map<K, V> implements Equatable, Hashable, Iterable<K>, Cloneable
         if len != other.length(): return false
         var i = 0
         while i < len
-            let slot = miri_rt_map_slot_of(other, self.element_at(i))
+            let slot = miri_rt_map_slot_of(other, self.nth_key(i))
             if slot < 0: return false
-            if miri_rt_map_value_in_slot(other, slot) != self.value_at(i): return false
+            if miri_rt_map_value_in_slot(other, slot) != self.nth_value(i): return false
             i += 1
         return true
 
@@ -98,17 +98,18 @@ public class Map<K, V> implements Equatable, Hashable, Iterable<K>, Cloneable
         var entries = 0
         var i = 0
         while i < len
-            entries = entries ^ hash_combine(self.element_at(i).hash(), self.value_at(i).hash())
+            entries = entries ^ hash_combine(self.nth_key(i).hash(), self.nth_value(i).hash())
             i += 1
         return hash_combine(len, entries)
 
-    /// Returns the key at the given sequential index.
-    /// This enables for-loop iteration: `for k in map` or `for k, v in map`.
-    public fn element_at(index int) K: miri_rt_map_key_at(self, index)
+    /// The key `index` places into the map's own order, for the methods here
+    /// that visit every entry once. It is not public: that order means nothing
+    /// outside one visit, and the runtime answers an `index` at or past
+    /// `length()` with a zeroed key, so every caller stays below it.
+    fn nth_key(index int) K: miri_rt_map_key_at(self, index)
 
-    /// Returns the value at the given sequential index.
-    /// Used internally for `for k, v in map` iteration.
-    public fn value_at(index int) V: miri_rt_map_value_at(self, index)
+    /// The value of the key `nth_key(index)` reads, on the same terms.
+    fn nth_value(index int) V: miri_rt_map_value_at(self, index)
 
     /// Returns an iterator over the map's keys, in the map's unspecified
     /// order. The iterator walks the map as it is now: a later write to this
@@ -161,8 +162,8 @@ public class Map<K, V> implements Equatable, Hashable, Iterable<K>, Cloneable
         var i = 0
         let n = self.length()
         while i < n
-            let k = self.element_at(i)
-            let v = self.value_at(i)
+            let k = self.nth_key(i)
+            let v = self.nth_value(i)
             if f(k, v)
                 result.set_copy(k, v)
             i += 1
@@ -174,8 +175,8 @@ public class Map<K, V> implements Equatable, Hashable, Iterable<K>, Cloneable
         var i = 0
         let n = self.length()
         while i < n
-            let k = self.element_at(i)
-            let v = self.value_at(i)
+            let k = self.nth_key(i)
+            let v = self.nth_value(i)
             result.set(k, f(k, v))
             i += 1
         return result
@@ -186,8 +187,8 @@ public class Map<K, V> implements Equatable, Hashable, Iterable<K>, Cloneable
         var i = 0
         let n = self.length()
         while i < n
-            let k = self.element_at(i)
-            let v = self.value_at(i)
+            let k = self.nth_key(i)
+            let v = self.nth_value(i)
             acc = f(acc, k, v)
             i += 1
         return acc

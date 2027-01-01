@@ -195,11 +195,12 @@ fn main()
     var total = 0
     for x in s
         total = total + x
-    println(f"{total} {s.element_at(0) + s.element_at(1) + s.element_at(2)}")
+    println(f"{total} {s.reduce(0, fn(sum int, x int) int: sum + x)}")
 "#;
 
-/// A set is walked element by element through its shared body, which hands
-/// each element back as its type parameter's word.
+/// A set is walked element by element through its shared bodies, its
+/// iterator's and `reduce`'s, which hand each element back as its type
+/// parameter's word.
 #[test]
 fn a_set_is_walked_element_by_element_as_compiled() {
     assert_eq!(interpreted_as_compiled(WALKED), "12 12\n");

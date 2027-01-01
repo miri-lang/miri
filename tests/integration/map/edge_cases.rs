@@ -238,7 +238,9 @@ class Point implements Equatable, Hashable
 
 let p = Point(7)
 let m = {p: "one"}
-let first = m.element_at(0)
+var first = Point(0)
+for key in m
+    first = key
 println(f"{first.x}")
 let copy = m.clone()
 println(f"{copy.length()}")

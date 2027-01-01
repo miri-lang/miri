@@ -8,8 +8,8 @@ use system.memory
 ///
 /// Set<T> holds distinct elements and provides methods to add, remove, and check
 /// membership. Attempting to add an element already in the set leaves it unchanged.
-/// The iteration order is unspecified and must not be relied upon; elements are
-/// accessed sequentially via `element_at()`. Sets are passed by reference, so
+/// The iteration order is unspecified and must not be relied upon, so no element
+/// has a position: walk the set with `for x in s`. Sets are passed by reference, so
 /// `add()` and `remove()` affect the original; use `clone()` for an independent copy.
 ///
 /// Example:
@@ -66,7 +66,7 @@ public class Set<T> implements Equatable, Hashable, Iterable<T>, Cloneable
         if len != other.length(): return false
         var i = 0
         while i < len
-            if not miri_rt_set_contains(other, self.element_at(i)): return false
+            if not miri_rt_set_contains(other, self.nth_element(i)): return false
             i += 1
         return true
 
@@ -78,13 +78,15 @@ public class Set<T> implements Equatable, Hashable, Iterable<T>, Cloneable
         var elements = 0
         var i = 0
         while i < len
-            elements = elements ^ hash_combine(0, self.element_at(i).hash())
+            elements = elements ^ hash_combine(0, self.nth_element(i).hash())
             i += 1
         return hash_combine(len, elements)
 
-    /// Returns the element at the given sequential index.
-    /// This enables for-loop iteration: `for x in set`.
-    public fn element_at(index int) T: miri_rt_set_element_at(self, index)
+    /// The element `index` places into the set's own order, for the methods
+    /// here that visit every element once. It is not public: that order means
+    /// nothing outside one visit, and the runtime answers an `index` at or
+    /// past `length()` with a zeroed element, so every caller stays below it.
+    fn nth_element(index int) T: miri_rt_set_element_at(self, index)
 
     /// Returns an iterator over the set's elements, in the set's unspecified
     /// order. The iterator walks the set as it is now: a later write to this
@@ -124,7 +126,7 @@ public class Set<T> implements Equatable, Hashable, Iterable<T>, Cloneable
         var i = 0
         let n = self.length()
         while i < n
-            let item = self.element_at(i)
+            let item = self.nth_element(i)
             if f(item)
                 result.add_copy(item)
             i += 1
@@ -136,7 +138,7 @@ public class Set<T> implements Equatable, Hashable, Iterable<T>, Cloneable
         var i = 0
         let n = self.length()
         while i < n
-            result.add(f(self.element_at(i)))
+            result.add(f(self.nth_element(i)))
             i += 1
         return result
 
@@ -146,7 +148,7 @@ public class Set<T> implements Equatable, Hashable, Iterable<T>, Cloneable
         var i = 0
         let n = self.length()
         while i < n
-            acc = f(acc, self.element_at(i))
+            acc = f(acc, self.nth_element(i))
             i += 1
         return acc
 

@@ -393,18 +393,18 @@ use system.collections.map
 class Table
     var lists {int: [int]}
     fn widen() int
-        var row = self.lists.value_at(0)
+        var row = self.lists.get(1) ?? List<int>()
         row.push(9)
         self.lists[1] = row
         row.length()
 
 fn main()
     let t = Table(lists: {1: List([1, 2, 3])})
-    let a = t.lists.value_at(0)
+    let a = t.lists.get(1) ?? List<int>()
     var total = 0
     for v in a
         total = total + v + t.widen()
-    println(f"{total} {a.length()} {t.lists.value_at(0).length()}")
+    println(f"{total} {a.length()} {t.lists[1].length()}")
 "#;
 
 /// A loop reading `a` writes `b` on some iterations, so each write asks

@@ -44,7 +44,7 @@ const LOAD_FACTOR_DEN: usize = 4;
 ///   cursor.
 ///
 /// The first two fields (`data`, `len`) match MiriList/MiriArray layout so
-/// that `Rvalue::Len` and `element_at` use the same offsets.
+/// that `Rvalue::Len` reads the length at the same offset.
 #[repr(C)]
 pub struct MiriSet {
     data: *mut u8,
@@ -658,8 +658,8 @@ pub mod ffi {
     /// Hands the element at the given sequential index (skipping empty and
     /// tombstone slots) to the caller's `payload`-byte storage at `out`.
     ///
-    /// This enables iteration via `element_at` in for-loops. An index past the
-    /// last element writes a zero element.
+    /// The library's own walks over a set read through it, below the set's
+    /// length. An index past the last element writes a zero element.
     ///
     /// A managed element is lent, not handed over: the set keeps owning it,
     /// the caller borrows it until the set is next written and never releases

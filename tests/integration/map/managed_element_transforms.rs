@@ -5,8 +5,8 @@
 //! reference-counts.
 //!
 //! These are methods `Map` declares itself, and each builds its result out of
-//! what its function argument hands back and what `element_at` and `value_at`
-//! read. A body that treats the key and value types as unmanaged gets both
+//! what its function argument hands back and the entries it reads out of the
+//! map. A body that treats the key and value types as unmanaged gets both
 //! wrong: the strings `map` and `reduce` receive from the function are never
 //! released, and the map `filter` fills holds pointers it does not own, so
 //! releasing the source frees what the result still points at.
@@ -37,10 +37,8 @@ fn make() {{String: String}}
 
 fn total_length(m {{String: String}}) int
     var total = 0
-    var i = 0
-    while i < m.length()
-        total += m.element_at(i).length() + m.value_at(i).length()
-        i += 1
+    for k, v in m
+        total += k.length() + v.length()
     return total
 
 fn main()

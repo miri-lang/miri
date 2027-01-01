@@ -203,8 +203,7 @@ use system.collections.map
 fn main()
     let m = {"a": 1, "b": 2, "c": 3}
     var count = 0
-    for i in 0..m.length()
-        let v = m.value_at(i)
+    for k, v in m
         count = count + v
     println(f"{count}")
 "#,

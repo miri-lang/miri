@@ -7,7 +7,7 @@
 //! ([`crate::runtime_effects::RuntimeEffect::hands_back_a_borrow`]) hands
 //! back a reference the collection keeps owning. A method whose body only
 //! returns what such an entry point lends out of `self`
-//! (`fn value_at(index int) V: miri_rt_map_value_at(self, index)`) hands
+//! (`fn nth_value(index int) V: miri_rt_map_value_at(self, index)`) hands
 //! that borrow on to its caller as it is: the body funds no reference of
 //! its own for its result, and every call of it reads the result as a
 //! borrow of its receiver, the way a read of the entry itself would be.

@@ -48,6 +48,7 @@ println(f"{count}")
 fn set_of_runtime_strings_survives_repeated_reads() {
     assert_heap_guard_output(
         r#"
+use system.collections.list
 use system.collections.set
 
 fn main()
@@ -59,9 +60,10 @@ fn main()
         total += x.length()
     for x in s
         total += x.length()
-    let first = s.element_at(0)
-    let second = s.element_at(1)
-    println(f"{total} {first.length() + second.length()}")
+    var kept = List<String>()
+    for x in s
+        kept.push(x)
+    println(f"{total} {kept[0].length() + kept[1].length()}")
 "#,
         "10 5",
     );

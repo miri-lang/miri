@@ -1166,8 +1166,8 @@ pub mod ffi {
     /// Hands the key at the nth occupied slot (0-based sequential index) to
     /// the caller's `payload`-byte storage at `out`.
     ///
-    /// This enables iteration over map keys via `element_at`. An index past
-    /// the last entry writes a zero key.
+    /// The library's own walks over a map read through it, below the map's
+    /// length. An index past the last entry writes a zero key.
     ///
     /// A managed key is lent, not handed over: the map keeps owning it, the
     /// caller borrows it until the map is next written and never releases it,
@@ -1192,9 +1192,9 @@ pub mod ffi {
     /// Hands the value at the nth occupied slot (0-based sequential index) to
     /// the caller's `payload`-byte storage at `out`.
     ///
-    /// This enables `for k, v in map` iteration. A managed value is lent, on
-    /// the same contract as [`MiriMap::miri_rt_map_key_at`]. An index past the
-    /// last entry writes a zero value.
+    /// It is the value beside the key [`MiriMap::miri_rt_map_key_at`] hands at
+    /// the same index, and a managed value is lent on the same contract. An
+    /// index past the last entry writes a zero value.
     #[no_mangle]
     #[allow(clippy::missing_safety_doc)]
     pub unsafe extern "C" fn miri_rt_map_value_at(

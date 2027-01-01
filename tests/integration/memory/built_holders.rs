@@ -129,19 +129,6 @@ fn a_binding_of_an_entry_of_a_named_map_borrows_it() {
 }
 
 #[test]
-fn a_binding_of_an_entry_read_by_position_borrows_it() {
-    assert_holders(
-        r#"fn main()
-    let handles = table(1)
-    let handle = handles.value_at(0)
-    println(f"{handle.id}")
-    println("done")
-"#,
-        "1\ndone\nclosed 1",
-    );
-}
-
-#[test]
 fn a_variable_assigned_out_of_built_holders_closes_what_it_held() {
     assert_holders(
         r#"fn main()

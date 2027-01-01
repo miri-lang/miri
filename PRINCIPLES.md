@@ -413,7 +413,7 @@ When in doubt, optimize for the next reader. The next reader is often you.
 
 ## 12. Standard library design (BINDING)
 
-These rules govern every `.mi` file under `src/stdlib/`. The stdlib is the one API surface users cannot route around; a mistake here becomes a compatibility promise. Rules R1–R10. The existing trait algebra (`Iterable` → `Queryable`/`Foldable`/`Transformable`/`Sequenced`, everything derived from `length()` + `element_at()`) is the house style — new code extends it, never parallels it.
+These rules govern every `.mi` file under `src/stdlib/`. The stdlib is the one API surface users cannot route around; a mistake here becomes a compatibility promise. Rules R1–R10. The existing trait algebra (`Iterable` → `Queryable`/`Foldable`/`Transformable`/`Sequenced`, everything derived from `iterator()`, and for a collection read by position from `Indexed`'s `length()` + `element_at()`) is the house style — new code extends it, never parallels it.
 
 ### 12.1 R1 — Receiver rule (MUST)
 
@@ -451,7 +451,8 @@ Miri mandates exhaustive `match`. A public error enum under that mandate freezes
 
 ### 12.5 R5 — Trait algebra first (MUST)
 
-- A new collection implements the `Iterable<T>` primitives (`length`, `element_at`) and inherits the derived surface (`is_empty`, `first`, `last`, `contains`, `index_of`, folds). No re-implementing derived methods per type.
+- A new collection implements `Iterable<T>` (`iterator`), or `Indexed<T>` (`length`, `element_at`) when its order is real, and inherits the derived surface (`is_empty`, `first`, `last`, `contains`, `index_of`, folds). No re-implementing derived methods per type.
+- An unordered collection **NEVER** exposes a position: no `element_at`, no index, no value read by a counter. It is walked with `for` and read by its key.
 - Adapter collections (queues, stacks) use **composition** over an existing backing collection held in a private field. The backing collection is never exposed.
 - Trait abstract surfaces are frozen small. A new capability is a new trait, not a widened abstract surface on an existing one.
 

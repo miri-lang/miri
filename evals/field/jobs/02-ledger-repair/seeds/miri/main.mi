@@ -61,9 +61,7 @@ fn main()
         balances.set(account, current + signed)
 
     var entries = List<Entry>()
-    for index in 0..balances.length()
-        let account = balances.element_at(index)
-        let balance = balances.value_at(index)
+    for account, balance in balances
         entries.push(Entry(account, balance))
 
     var total = 0

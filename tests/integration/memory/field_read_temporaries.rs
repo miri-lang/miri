@@ -130,7 +130,7 @@ fn an_object_an_assigned_variable_borrows_a_resource_from_lives_as_long_as_the_v
 #[test]
 fn an_object_a_lent_entry_is_read_out_of_lives_as_long_as_the_binding_reading_it() {
     assert_releases(
-        "fn main()\n    let r = Bag(4).m.value_at(0)\n    println(\"mid\")\n    println(f\"{r.id}\")\n",
+        "fn main()\n    let r = Bag(4).m[\"a\"]\n    println(\"mid\")\n    println(f\"{r.id}\")\n",
         "mid\n4\nclosed 4",
     );
 }
