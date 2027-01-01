@@ -1,0 +1,26 @@
+{
+ "run_id": "20270101T132059Z",
+ "suspect": [
+  {
+   "cell": "binary-trees/miri/s/cold",
+   "measure": "time_vs_c",
+   "change": 1.0914414310601626,
+   "baseline": 1.0762235473794772,
+   "tonight": 1.1746349686925013
+  },
+  {
+   "cell": "matmul/miri/s/hot",
+   "measure": "time_vs_c",
+   "change": 1.1904840704452748,
+   "baseline": 2.086408034915462,
+   "tonight": 2.4838355300158863
+  }
+ ],
+ "regressed": [],
+ "recovered": [
+  {
+   "cell": "wordfreq/miri/s/hot",
+   "measure": "time_vs_c"
+  }
+ ]
+}
