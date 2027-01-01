@@ -129,6 +129,6 @@ fn main()
     println(f"{equal}")
 "#,
         ),
-        "expected Result<int, String>, got Result<T, int>",
+        "expected Result<int, String>, got Result<int, int>",
     );
 }

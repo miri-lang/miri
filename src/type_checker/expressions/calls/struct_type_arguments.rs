@@ -27,9 +27,8 @@ use crate::ast::{Expression, ExpressionKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, GenericDefinition, StructDefinition, TypeDefinition};
-use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::without_optional_layers;
-use crate::type_checker::type_mismatch::TypeSides;
+use crate::type_checker::type_mismatch::{worded_sides, TypeSides};
 use crate::type_checker::vector_reads::{widening, Widening};
 use crate::type_checker::TypeChecker;
 
@@ -148,13 +147,12 @@ impl TypeChecker {
             .unwrap_or_else(|| arg_type.clone());
         if !self.accepts_value_at(&field_type, &arg_type, Some(arg_expr), context) {
             let help = self.conversion_help(&field_type, &arg_type);
+            let worded = worded_sides(&field_type, &arg_type);
             self.report_type_mismatch(
                 DiagnosticCode::TypTypeMismatch,
                 format!(
                     "Type mismatch for field '{}': expected {}, got {}",
-                    field.name,
-                    spelled(&field_type),
-                    spelled(&arg_type)
+                    field.name, worded.expected, worded.found
                 ),
                 arg_expr.span,
                 TypeSides::of(&field_type, &arg_type),

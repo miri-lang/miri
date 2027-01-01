@@ -336,3 +336,60 @@ fn a_set_is_imported_by_name() {
         "3.0",
     );
 }
+
+/// A set written in a signature declares a parameter, which is a type of its
+/// own there: no other parameter the body names holds a value of it, in a
+/// returned value, a declaration, a store or an argument.
+#[test]
+fn a_value_of_a_sets_parameter_is_no_value_of_another_parameter() {
+    for (body, marker) in [
+        ("    x", "    x"),
+        ("    let held T = x\n    held", "let held T = x"),
+        ("    var held = item\n    held = x\n    held", "held = x"),
+        ("    second<T>(item, x)", "second<T>(item, x)"),
+    ] {
+        let diagnostic = assert_refused_at(
+            &format!(
+                r#"
+type Real is f32 or float
+
+fn second<U>(a U, b U) U
+    println("second")
+    b
+
+fn mixed<T>(item T, x Real) T
+{body}
+
+fn main()
+    println(mixed("a" + "b", 2.5))
+"#
+            ),
+            "MER_TYP_002",
+            marker,
+        );
+        assert_eq!(diagnostic.expected.as_deref(), Some("T"), "{diagnostic:?}");
+        assert_eq!(diagnostic.actual.as_deref(), Some("Real"), "{diagnostic:?}");
+    }
+}
+
+#[test]
+fn a_value_of_one_sets_parameter_is_no_value_of_another_sets() {
+    let diagnostic = assert_refused_at(
+        r#"
+type Real is f32 or float
+type Whole is i8 or int
+
+fn mixed(x Real, y Whole) Real
+    y
+
+fn main()
+    println(f"{mixed(2.5, 3)}")
+"#,
+        "MER_TYP_002",
+        "    y",
+    );
+    assert!(
+        diagnostic.message.contains("expected Real, got Whole"),
+        "{diagnostic:?}"
+    );
+}

@@ -342,7 +342,7 @@ fn main()
     let n int = 5
     let r Result<i8?, String> = Result.Ok(Some(n))
 "#,
-        "expected Result<i8?, String>, got Result<int?, E>",
+        "expected Result<i8?, String>, got Result<int?, String>",
     );
 }
 

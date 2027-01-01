@@ -218,10 +218,23 @@ pub fn is_open_argument(name: &str) -> bool {
     name.starts_with('\'')
 }
 
-/// The parameter `name` stands for, as a program writes it: `T` for the open
-/// argument `'T` (see [`open_argument_name`]), and any other name unchanged.
+/// The parameter `name` stands for: `T` for the open argument `'T` (see
+/// [`open_argument_name`]), and any other name unchanged.
 pub fn parameter_written_as(name: &str) -> &str {
     name.strip_prefix('\'').unwrap_or(name)
+}
+
+/// Marks a type set's name as the name of the parameter a signature naming the
+/// set declares: `~Real` for the `x` of `fn sin(x Real)`. No identifier holds
+/// it. It is not the quote of an open argument, as the parameter is one the
+/// function declares: an `x` is a `T` no more than an `int` is.
+pub const SET_PARAMETER_MARK: char = '~';
+
+/// The type parameter `name` as a diagnostic shows it: as the program writes
+/// it, without the mark of an open argument or of a type set's parameter.
+pub fn parameter_shown_as(name: &str) -> &str {
+    name.strip_prefix(SET_PARAMETER_MARK)
+        .unwrap_or_else(|| parameter_written_as(name))
 }
 
 /// Whether the type expression `expr` is written `Self`.
@@ -913,7 +926,7 @@ impl fmt::Display for TypeKind {
             TypeKind::Meta(inner) => write!(f, "meta({})", inner),
             TypeKind::Option(inner) => write!(f, "{}?", inner),
             TypeKind::Linear(inner) => write!(f, "linear({})", inner),
-            TypeKind::Generic(name, _) => f.write_str(parameter_written_as(name)),
+            TypeKind::Generic(name, _) => f.write_str(parameter_shown_as(name)),
             TypeKind::Tuple(elements) => fmt_tuple(f, elements),
             TypeKind::OneOf(members) => fmt_one_of(f, members),
             TypeKind::Function(func) => fmt_function(f, func),

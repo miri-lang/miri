@@ -55,7 +55,7 @@ use crate::type_checker::function_analysis::NestedCapture;
 use crate::type_checker::statements::entry_point::EntryPointCandidate;
 use crate::type_checker::statements::returns::collect_tail_expression_spans;
 use crate::type_checker::statements::ReturnStatus;
-use crate::type_checker::type_mismatch::TypeSides;
+use crate::type_checker::type_mismatch::{worded_sides, TypeSides};
 use crate::type_checker::utils::is_gpu_signature_type;
 use crate::type_checker::{DeclaredFunction, TypeChecker};
 
@@ -427,12 +427,12 @@ impl TypeChecker {
                     context,
                 ) {
                     let help = self.conversion_help(&param_type, &default_val_type);
+                    let worded = worded_sides(&param_type, &default_val_type);
                     self.report_type_mismatch(
                         DiagnosticCode::TypTypeMismatch,
                         format!(
                             "Type mismatch for default value: expected {}, got {}",
-                            spelled(&param_type),
-                            spelled(&default_val_type)
+                            worded.expected, worded.found
                         ),
                         default_val.span,
                         TypeSides::of(&param_type, &default_val_type),

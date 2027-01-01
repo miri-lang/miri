@@ -306,6 +306,90 @@ fn main()
     );
 }
 
+/// A type parameter names the slot as a concrete type does: the first store
+/// wins, and the later one is refused.
+#[test]
+fn a_type_parameter_stored_first_is_not_replaced_by_a_later_type() {
+    for later in ["5", "\"x\""] {
+        let store = format!("s = Slot.Full({later})");
+        let diagnostic = assert_refused_at(
+            &with_slot(&format!(
+                r#"
+fn keep<T>(item T)
+    var s = Slot.Empty
+    s = Slot.Full(item)
+    {store}
+
+fn main()
+    keep(Looker(1))
+"#
+            )),
+            "MER_TYP_002",
+            &store,
+        );
+        assert_eq!(diagnostic.expected.as_deref(), Some("Slot<T>"));
+        assert_eq!(diagnostic.related.len(), 1, "{diagnostic:?}");
+    }
+}
+
+#[test]
+fn an_out_argument_names_the_type_the_callee_writes() {
+    assert_slot_output(
+        r#"
+fn fill(s out Slot<Looker>, k int)
+    s = Slot.Full(Looker(k))
+
+fn refill<T>(s out Slot<T>, item T)
+    s = Slot.Full(item)
+
+fn keep<T>(item T) int
+    var s = Slot.Empty
+    refill(out s, item)
+    match s
+        Slot.Empty: 0
+        Slot.Full(_): 1
+
+fn count(n out int?)
+    n = 3
+
+fn main()
+    if true
+        var s = Slot.Empty
+        fill(out s, 5)
+        take(s)
+    println(f"{keep(Looker(6))}")
+    var n = None
+    count(out n)
+    println(f"{n ?? 0}")
+"#,
+        "took 5\ndrop looker 5\ndrop looker 6\n1\n3",
+    );
+}
+
+#[test]
+fn an_out_argument_named_at_another_type_is_refused_pointing_at_the_first_use() {
+    let diagnostic = assert_refused_at(
+        &with_slot(
+            r#"
+fn fill(s out Slot<int>)
+    s = Slot.Full(3)
+
+fn main()
+    var s = Slot.Empty
+    s = Slot.Full("a" + "b")
+    fill(out s)
+"#,
+        ),
+        "MER_TYP_002",
+        "fill(out s)",
+    );
+    assert!(
+        (diagnostic.message).contains("expected Slot<int>, got Slot<String>"),
+        "{diagnostic:?}"
+    );
+    assert_eq!(diagnostic.related.len(), 1, "{diagnostic:?}");
+}
+
 const SLOT_OF_BOX: &str = r#"
 use system.collections.list
 use system.collections.set

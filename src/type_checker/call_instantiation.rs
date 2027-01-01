@@ -289,14 +289,26 @@ impl TypeChecker {
             .map(|(name, ty)| (name.clone(), ty.clone()))
             .collect();
         self.record_call_mapping(call_id, parameters, &settled);
-        let mut substitution = bound.clone();
+        self.built_variant_type(parameters, declared_return, bound.clone())
+    }
+
+    /// The type of the value a variant constructor declared to return
+    /// `declared_return` builds with its `parameters` bound to `bound`: each
+    /// one left unbound is spelled as an open argument, never as the enum's
+    /// own parameter, which no later use could name.
+    pub(crate) fn built_variant_type(
+        &self,
+        parameters: &[String],
+        declared_return: &Type,
+        mut bound: HashMap<String, Type>,
+    ) -> Type {
         for name in parameters {
-            if !substitution.contains_key(name) {
+            if !bound.contains_key(name) {
                 let open = TypeKind::Generic(open_argument_name(name), Bounds::none());
-                substitution.insert(name.clone(), make_type(open));
+                bound.insert(name.clone(), make_type(open));
             }
         }
-        self.substitute_type(declared_return, &substitution)
+        self.substitute_type(declared_return, &bound)
     }
 
     /// Record the instantiation a fully bound `call` reaches: the mapping MIR
@@ -365,7 +377,7 @@ impl TypeChecker {
         span: Span,
     ) {
         let written = parameter
-            .strip_prefix(crate::type_checker::type_set_shorthand::PARAMETER_MARK)
+            .strip_prefix(crate::ast::types::SET_PARAMETER_MARK)
             .unwrap_or(parameter);
         self.report_error_with_help(
             DiagnosticCode::TypGenericTypeStructure,

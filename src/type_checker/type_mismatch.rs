@@ -21,7 +21,7 @@ use crate::error::syntax::Span;
 use crate::error::type_error::TypeError;
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::{
-    holds_bare_none, is_bare_none, optional_where_none,
+    fill_open_arguments, holds_bare_none, is_bare_none, is_unnamed, optional_where_none,
 };
 use crate::type_checker::instantiation_requirements::spells_a_type;
 use crate::type_checker::value_class::is_absent_placeholder;
@@ -34,10 +34,15 @@ pub(crate) struct TypeSides {
 
 impl TypeSides {
     /// A value of type `found` where one of type `expected` belongs.
+    ///
+    /// An argument the value left open reads as the one the place declares
+    /// there: `Result.Err("x")` where a `Result<Item, int>` belongs is a
+    /// `Result<Item, String>`, never a `Result<T, String>` naming a parameter
+    /// of the enum's own.
     pub(crate) fn of(expected: &Type, found: &Type) -> Self {
         Self {
             expected: spelled(expected),
-            found: spelled(found),
+            found: spelled(&fill_open_arguments(found, expected)),
         }
     }
 
@@ -49,6 +54,67 @@ impl TypeSides {
             found: spelled(found),
         }
     }
+}
+
+/// The two types a mismatch compares, as its message words them (`expected
+/// X, got Y`): as [`TypeSides::of`] spells them, and where that spells both
+/// the same, the value's with what sets it apart.
+pub(crate) fn worded_sides(expected: &Type, found: &Type) -> TypeSides {
+    let mut sides = TypeSides::of(expected, found);
+    if let Some(difference) = told_apart(expected, found) {
+        sides.found = format!("a {} {}", sides.found, difference.how());
+    }
+    sides
+}
+
+/// How two different types a diagnostic spells the same differ.
+enum SpelledAlike {
+    /// A value left one of them open, and nothing named it.
+    LeftOpen,
+    /// One name in the two belongs to two declarations.
+    DeclaredTwice,
+}
+
+impl SpelledAlike {
+    /// What the message says of the value's type.
+    fn how(&self) -> &'static str {
+        match self {
+            Self::LeftOpen => "with an argument nothing has named",
+            Self::DeclaredTwice => "declared elsewhere under the same name",
+        }
+    }
+
+    /// The fix for the value, whose type is spelled `text`.
+    fn help(&self, text: &str) -> String {
+        match self {
+            Self::LeftOpen => format!(
+                "the value names only part of its type: declare the type where it is first \
+                 written, as `{text}`"
+            ),
+            Self::DeclaredTwice => format!(
+                "two declarations share a name `{text}` spells: rename one of them, so each \
+                 type has a name of its own"
+            ),
+        }
+    }
+}
+
+/// How `found` differs from `expected` when a diagnostic spells the two the
+/// same; `None` for one type, and where their spellings tell two apart.
+fn told_apart(expected: &Type, found: &Type) -> Option<SpelledAlike> {
+    let sides = TypeSides::of(expected, found);
+    if expected.kind == found.kind || sides.expected != sides.found {
+        return None;
+    }
+    let is_open = |kind: &TypeKind| matches!(kind, TypeKind::Generic(name, _) if is_unnamed(name));
+    let is_left_open = [expected, found]
+        .iter()
+        .any(|ty| spells_a_type(&ty.kind, &is_open));
+    Some(if is_left_open {
+        SpelledAlike::LeftOpen
+    } else {
+        SpelledAlike::DeclaredTwice
+    })
 }
 
 /// What a reported type mismatch carries beyond its code, message and sides.
@@ -129,7 +195,11 @@ impl TypeChecker {
     /// The fix for a value of type `found` where `expected` belongs, when the
     /// site knows nothing more specific to say.
     pub(crate) fn conversion_help(&self, expected: &Type, found: &Type) -> String {
-        let (expected_text, found_text) = (spelled(expected), spelled(found));
+        let sides = TypeSides::of(expected, found);
+        let (expected_text, found_text) = (sides.expected, sides.found);
+        if let Some(difference) = told_apart(expected, found) {
+            return difference.help(&expected_text);
+        }
         if self.is_numeric_type(&expected.kind) && self.is_numeric_type(&found.kind) {
             return format!(
                 "convert the value with `as {expected_text}`, which truncates or rounds a value \
@@ -370,13 +440,15 @@ impl TypeChecker {
     pub(crate) fn refuse_return_type(&mut self, expected: &Type, found: &Type, span: Span) {
         let help = if self.is_numeric_type(&expected.kind) && self.is_numeric_type(&found.kind) {
             format!("convert the value with `as {}`", spelled(expected))
+        } else if let Some(difference) = told_apart(expected, found) {
+            difference.help(&spelled(expected))
         } else {
             // A bare `None` names no type to declare: the function that may
             // return one returns an optional.
             let declared = if is_bare_none(found) {
                 optional_where_none(found, expected)
             } else {
-                found.clone()
+                fill_open_arguments(found, expected)
             };
             format!(
                 "return a `{}`, or declare the function's return type as `{}`",
@@ -384,12 +456,12 @@ impl TypeChecker {
                 spelled(&declared)
             )
         };
+        let worded = worded_sides(expected, found);
         self.report_type_mismatch(
             DiagnosticCode::TypTypeMismatch,
             format!(
                 "Invalid return type: expected {}, got {}",
-                spelled(expected),
-                spelled(found)
+                worded.expected, worded.found
             ),
             span,
             TypeSides::of(expected, found),
@@ -511,5 +583,67 @@ fn nested_none_help(first: &Type, found: &Type, nones_settle: bool) -> String {
             "declare the type where the value holding `None` is first written, as `{}`",
             spelled(&optional)
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::bounds::Bounds;
+    use crate::ast::factory::make_type;
+    use crate::ast::type_arguments::type_argument;
+    use crate::ast::types::open_argument_name;
+
+    /// An enum named `name` at one argument, the type parameter `parameter`.
+    fn enum_at(name: &str, parameter: &str) -> Type {
+        let parameter = TypeKind::Generic(parameter.to_string(), Bounds::none());
+        make_type(TypeKind::Custom(
+            name.to_string(),
+            Some(vec![type_argument(make_type(parameter))]),
+        ))
+    }
+
+    fn worded(expected: &Type, found: &Type) -> String {
+        let sides = worded_sides(expected, found);
+        format!("expected {}, got {}", sides.expected, sides.found)
+    }
+
+    #[test]
+    fn a_value_differing_only_by_an_open_argument_is_told_apart_from_the_declared_type() {
+        let (declared, open) = (
+            enum_at("Slot", "T"),
+            enum_at("Slot", &open_argument_name("T")),
+        );
+        assert_eq!(
+            worded(&declared, &open),
+            "expected Slot<T>, got a Slot<T> with an argument nothing has named"
+        );
+        assert_eq!(
+            TypeChecker::new().conversion_help(&declared, &open),
+            "the value names only part of its type: declare the type where it is first written, \
+             as `Slot<T>`"
+        );
+    }
+
+    #[test]
+    fn two_declarations_of_one_name_are_told_apart() {
+        let (written, private) = (enum_at("Slot", "T"), enum_at("local.shapes.Slot", "T"));
+        assert_eq!(
+            worded(&written, &private),
+            "expected Slot<T>, got a Slot<T> declared elsewhere under the same name"
+        );
+        assert_eq!(
+            TypeChecker::new().conversion_help(&written, &private),
+            "two declarations share a name `Slot<T>` spells: rename one of them, so each type \
+             has a name of its own"
+        );
+    }
+
+    #[test]
+    fn two_types_spelled_apart_are_named_as_they_are() {
+        assert_eq!(
+            worded(&enum_at("Slot", "A"), &enum_at("Slot", "B")),
+            "expected Slot<A>, got Slot<B>"
+        );
     }
 }

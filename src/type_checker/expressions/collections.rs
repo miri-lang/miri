@@ -51,6 +51,7 @@ use crate::type_checker::binding_refinement::PlaceUse;
 use crate::type_checker::call_instantiation::is_inference_slot;
 use crate::type_checker::context::Context;
 use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::expressions::calls::generic_parameter_names;
 use crate::type_checker::expressions::position_joins::JoinedPart;
 use crate::type_checker::float_literals::is_float_width;
 use crate::type_checker::int_literals::is_integer_width;
@@ -350,7 +351,8 @@ impl TypeChecker {
             let written = self.extract_type_from_expression(&param.typ).ok()?;
             self.infer_generic_types(&written, &held, &mut bindings);
         }
-        Some(self.substitute_type(&returned, &bindings))
+        let parameters = generic_parameter_names(signature).unwrap_or_default();
+        Some(self.built_variant_type(&parameters, &returned, bindings))
     }
 
     /// The type `argument` holds stored at `payload`: a number written in the
@@ -717,7 +719,7 @@ impl TypeChecker {
                 self.settle_call_at_expected(expr, expected, context, built_elsewhere)
             }
             ExpressionKind::Member(..) if self.is_payload_less_variant(expr, expected, context) => {
-                self.type_table.types.insert(expr.id, expected.clone());
+                self.record_settled_type(expr, expected.clone(), context);
             }
             // A `None` is built at the optional it is stored as, when that
             // type is one this scope can spell: a parameter type read from a
@@ -1059,16 +1061,20 @@ impl TypeChecker {
         let Some(recorded) = self.get_type(expr.id) else {
             return;
         };
-        let is_slot = |name: &str| {
-            !matches!(
-                context.resolve_type_definition(name),
-                Some(crate::type_checker::context::TypeDefinition::Generic(_))
-            )
-        };
-        let refined = fill_open_arguments_where(recorded, joined, &is_slot);
+        let refined = fill_open_arguments(recorded, joined);
         if refined != *recorded {
-            self.type_table.types.insert(expr.id, refined);
+            self.record_settled_type(expr, refined, context);
         }
+    }
+
+    /// Record `settled` as the type of `expr`, whose own type left an
+    /// argument open that the location it is stored at names. A class
+    /// instance only the settled type spells (the `Array<Slot<T>, 1>` of
+    /// `List([Slot.Empty])` in a body declaring `T`) is one the body holds
+    /// from here on.
+    fn record_settled_type(&mut self, expr: &Expression, settled: Type, context: &Context) {
+        self.record_classes_held_in_body(&settled, expr.span, context);
+        self.type_table.types.insert(expr.id, settled);
     }
 
     /// Infers the type of an array literal expression (`[1, 2, 3]`).
@@ -1806,39 +1812,26 @@ pub(crate) fn value_spelling(ty: &Type) -> String {
 /// `Result<String, E>`. A literal holding both holds `Result<String, String>`,
 /// and every layer that releases or compares its elements must see that type,
 /// not whichever argument the first element happened to leave open.
-pub(crate) fn fill_open_arguments(known: &Type, other: &Type) -> Type {
-    fill_open_arguments_where(known, other, &|_| true)
-}
-
-/// [`fill_open_arguments`] filling only the open parameters `is_open` names.
 ///
-/// A parameter the enclosing body declares stands for the body's own type
-/// argument, which the general compatibility rule matches with anything; it
-/// must never be filled from a sibling, or an identifier typed `T` in a
-/// shared body would be recorded as whatever its first caller passes.
-pub(crate) fn fill_open_arguments_where(
-    known: &Type,
-    other: &Type,
-    is_open: &dyn Fn(&str) -> bool,
-) -> Type {
+/// Only an argument spelled as one nothing named yet is filled, and never by
+/// another such one. A parameter the enclosing body declares stands for the
+/// body's own type argument: filled from a sibling, an identifier typed `T`
+/// in a shared body would be recorded as whatever its first caller passes.
+pub(crate) fn fill_open_arguments(known: &Type, other: &Type) -> Type {
     fill_slots(known, other, &|known, other| {
         let TypeKind::Generic(name, _) = &known.kind else {
             return None;
         };
-        // One open argument is not filled by another, nor is a parameter a
-        // body declares; the parameter itself fills an open argument.
-        let other_names_a_type = match &other.kind {
-            TypeKind::Generic(other, _) => is_unnamed(name) && !is_unnamed(other),
-            _ => true,
-        };
-        let takes_other = other_names_a_type && is_open(name);
+        let other_is_unnamed =
+            matches!(&other.kind, TypeKind::Generic(other, _) if is_unnamed(other));
+        let takes_other = is_unnamed(name) && !other_is_unnamed;
         Some(if takes_other { other } else { known }.clone())
     })
 }
 
 /// Whether the type parameter `name` is spelled as one nothing named yet: an
 /// argument a value left open, or a slot of a generic call.
-fn is_unnamed(name: &str) -> bool {
+pub(crate) fn is_unnamed(name: &str) -> bool {
     is_open_argument(name) || is_inference_slot(name)
 }
 

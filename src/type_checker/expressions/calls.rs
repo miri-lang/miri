@@ -68,7 +68,7 @@ use crate::type_checker::instantiation_requirements::{free_function_owner, Gener
 use crate::type_checker::launch_rules::called_kernel;
 use crate::type_checker::open_slots::OpenSlots;
 use crate::type_checker::statements::declarations::field_initialization::must_be_set;
-use crate::type_checker::type_mismatch::TypeSides;
+use crate::type_checker::type_mismatch::{worded_sides, MismatchExtras, TypeSides};
 use crate::type_checker::utils::is_zero_fillable_element;
 use crate::type_checker::value_class::LayoutScope;
 use crate::type_checker::vector_reads::{self, widening_past_its_fields};
@@ -2613,10 +2613,10 @@ impl TypeChecker {
             Some(expr) => self.settled_value_type(expr, arg_type),
             None => arg_type,
         };
+        let worded = worded_sides(expected, &arg_type);
         let message = format!(
             "Type mismatch for argument '{param_name}': expected {}, got {}",
-            spelled(expected),
-            spelled(&arg_type)
+            worded.expected, worded.found
         );
         match arg_expr {
             Some(value) => self.report_mismatch_at(message, value, (expected, &arg_type)),
@@ -2769,14 +2769,17 @@ impl TypeChecker {
                 self.require_out_mark(param_name, argument, site);
             }
         }
-        let agrees = self.out_types_agree(param_type, arg_type, context);
-        self.validate_out_parameter_type(
-            param_name,
-            (param_type, arg_type),
-            agrees,
-            argument.map(|argument| argument.value),
-            site.span,
-        );
+        let value = argument.map(|argument| argument.value);
+        let agrees = self.out_types_agree(param_type, arg_type, context)
+            // A binding whose type a value left open takes the parameter's,
+            // and the body is checked again with it there.
+            || value.is_some_and(|value| {
+                let read = PlaceUse::Read;
+                self.refine_binding_to_hold(value, arg_type, param_type, read, context)
+            });
+        if !agrees {
+            self.refuse_out_argument_type(param_name, (param_type, arg_type), value, site.span);
+        }
     }
 
     /// Whether an argument of `arg` can be bound to an `out` parameter of
@@ -2813,37 +2816,47 @@ impl TypeChecker {
         }
     }
 
-    /// Validates the type of an out parameter, refusing an argument whose type
-    /// does not agree with it (see [`Self::out_types_agree`]).
-    fn validate_out_parameter_type(
+    /// Refuses the argument `arg_expr`, whose type does not agree with the
+    /// `out` parameter `param_name` (see [`Self::out_types_agree`]), pointing
+    /// at the use its binding took that type from when it was written without
+    /// one.
+    fn refuse_out_argument_type(
         &mut self,
         param_name: &str,
         (param_type, arg_type): (&Type, &Type),
-        agrees: bool,
         arg_expr: Option<&Expression>,
         span: Span,
     ) {
-        let exact_match = matches!(param_type.kind, TypeKind::Error)
-            || matches!(arg_type.kind, TypeKind::Error)
-            || agrees;
-        if !exact_match {
-            self.report_type_mismatch(
-                DiagnosticCode::TypTypeMismatch,
-                format!(
-                    "Type mismatch for argument '{}': expected {}, got {}",
-                    param_name,
-                    spelled(param_type),
-                    spelled(arg_type)
-                ),
-                arg_expr.map(|e| e.span).unwrap_or(span),
-                TypeSides::of(param_type, arg_type),
-                format!(
+        if matches!(param_type.kind, TypeKind::Error) || matches!(arg_type.kind, TypeKind::Error) {
+            return;
+        }
+        let named = arg_expr.and_then(|arg| self.disagreeing_use_help(arg, param_type));
+        let (help, related) = match named {
+            Some((help, note)) => (help, vec![note]),
+            None => {
+                let help = format!(
                     "an `out` parameter is written through, so pass a variable declared exactly \
                      `{}`",
                     spelled(param_type)
-                ),
-            );
-        }
+                );
+                (help, Vec::new())
+            }
+        };
+        let worded = worded_sides(param_type, arg_type);
+        self.push_type_mismatch(
+            DiagnosticCode::TypTypeMismatch,
+            format!(
+                "Type mismatch for argument '{param_name}': expected {}, got {}",
+                worded.expected, worded.found
+            ),
+            arg_expr.map_or(span, |arg| arg.span),
+            TypeSides::of(param_type, arg_type),
+            help,
+            MismatchExtras {
+                repair: None,
+                related,
+            },
+        );
     }
 
     fn infer_constructor_call(
@@ -3664,13 +3677,12 @@ impl TypeChecker {
                     .unwrap_or(arg_type);
                 if !self.accepts_value_at(concrete_field_type, &arg_type, arg_expr, context) {
                     let help = self.conversion_help(concrete_field_type, &arg_type);
+                    let worded = worded_sides(concrete_field_type, &arg_type);
                     self.report_type_mismatch(
                         DiagnosticCode::TypTypeMismatch,
                         format!(
                             "Type mismatch for field '{}': expected {}, got {}",
-                            field_name,
-                            spelled(concrete_field_type),
-                            spelled(&arg_type)
+                            field_name, worded.expected, worded.found
                         ),
                         arg_expr.map(|e| e.span).unwrap_or(span),
                         TypeSides::of(concrete_field_type, &arg_type),
@@ -3800,13 +3812,12 @@ impl TypeChecker {
             return;
         }
         let help = self.conversion_help(declared, &arg_type);
+        let worded = worded_sides(declared, &arg_type);
         self.report_type_mismatch(
             DiagnosticCode::TypTypeMismatch,
             format!(
                 "Type mismatch for argument '{}': expected {}, got {}",
-                param_name,
-                spelled(declared),
-                spelled(&arg_type)
+                param_name, worded.expected, worded.found
             ),
             value.span,
             TypeSides::of(declared, &arg_type),
@@ -4044,12 +4055,12 @@ impl TypeChecker {
             if !self.accepts_value_at(elem_type, &arg_type, Some(arg), context) {
                 let arg_type = self.settled_value_type(arg, arg_type);
                 let help = self.conversion_help(elem_type, &arg_type);
+                let worded = worded_sides(elem_type, &arg_type);
                 self.report_type_mismatch(
                     DiagnosticCode::TypTypeMismatch,
                     format!(
                         "Type mismatch for array element: expected {}, got {}",
-                        spelled(elem_type),
-                        spelled(&arg_type)
+                        worded.expected, worded.found
                     ),
                     arg.span,
                     TypeSides::of(elem_type, &arg_type),
@@ -4283,7 +4294,9 @@ fn declared_bounds(
 
 /// The type parameters a function declares, in order, or `None` for a
 /// function that declares none.
-fn generic_parameter_names(func_data: &crate::ast::types::FunctionTypeData) -> Option<Vec<String>> {
+pub(crate) fn generic_parameter_names(
+    func_data: &crate::ast::types::FunctionTypeData,
+) -> Option<Vec<String>> {
     let generics = func_data.generics.as_ref()?;
     Some(
         generics
