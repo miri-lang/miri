@@ -4,8 +4,8 @@
 //! MIR lowering for `forall` loops that target CPU (sequential execution).
 //!
 //! Lowers a CPU-bound `forall` statement to nested sequential `for` loops.
-//! Since iterations are independent by definition of `forall`, sequential
-//! execution is a correct (if non-parallel) implementation.
+//! The language promises no order among the passes, so sequential execution
+//! is a correct (if non-parallel) implementation of it, not its meaning.
 //!
 //! Each range runs upward and holds no negative index; bounds computed at run
 //! time are checked before the first pass, and a range breaking either rule
@@ -161,10 +161,10 @@ fn lower_pass(
     innermost: &LoopBlocks,
     body: &Statement,
 ) -> Result<(), LoweringError> {
-    ctx.enter_pass_loop(innermost.exit_bb, innermost.increment_bb);
+    ctx.enter_pass(innermost.increment_bb);
     ctx.set_current_block(innermost.body_bb);
     lower_pass_body(ctx, body, innermost.increment_bb, span)?;
-    ctx.exit_pass_loop();
+    ctx.exit_pass();
     Ok(())
 }
 
@@ -203,7 +203,6 @@ fn lower_forall_cpu_3d(
 
     let loop1 = build_sequential_loop_dimension(ctx, span, &decls[1], &bounds1, &range_type_1)?;
 
-    ctx.enter_loop(loop1.exit_bb, loop1.increment_bb);
     ctx.set_current_block(loop1.body_bb);
     ctx.push_scope();
 
@@ -218,8 +217,6 @@ fn lower_forall_cpu_3d(
         },
         *span,
     ));
-
-    ctx.exit_loop();
 
     ctx.set_current_block(loop1.exit_bb);
     ctx.pop_scope(*span);
@@ -350,8 +347,7 @@ fn emit_loop_header(
 /// Builds one sequential loop dimension over bounds already evaluated.
 ///
 /// Creates the necessary basic blocks and emits the loop setup, header condition check,
-/// and increment logic. The caller is responsible for lowering the body and managing
-/// `enter_loop` / `exit_loop` context.
+/// and increment logic. The caller is responsible for lowering the body.
 fn build_sequential_loop_dimension(
     ctx: &mut LoweringContext,
     span: &Span,

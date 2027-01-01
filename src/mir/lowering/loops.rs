@@ -20,7 +20,7 @@ use crate::mir::{
     Terminator, TerminatorKind,
 };
 
-use super::context::LoopContext;
+use super::context::PassContext;
 use super::expression::range_expr::{range_fields, written_inclusivity};
 use super::integer_ranges::{
     copy_loop_downward, emit_advance, emit_pass_test, emit_rises, EndInclusion, RangeAdvance,
@@ -58,19 +58,16 @@ pub fn lower_continue(ctx: &mut LoweringContext, span: &Span) -> Result<(), Lowe
 }
 
 /// Lowers a `return` in a host `forall` body. It ends the pass for this
-/// index, as the end of the body does, so it goes on to the next index the
-/// way a `continue` of the pass's innermost loop does, from however deep in
-/// the body it is written.
+/// index, as the end of the body does, from however deep in the body it is
+/// written, releasing what the scopes it leaves hold.
 pub fn lower_pass_return(
     ctx: &mut LoweringContext,
-    pass: &LoopContext,
+    pass: PassContext,
     span: &Span,
 ) -> Result<(), LoweringError> {
     ctx.emit_break_cleanup(pass.scope_depth, *span);
     ctx.set_terminator(Terminator::new(
-        TerminatorKind::Goto {
-            target: pass.continue_target,
-        },
+        TerminatorKind::Goto { target: pass.end },
         *span,
     ));
     Ok(())

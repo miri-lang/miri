@@ -215,7 +215,7 @@ fn lower_return(
     ret_expr: Option<&Expression>,
     span: Span,
 ) -> Result<(), LoweringError> {
-    if let Some(pass) = ctx.pass_loop().cloned() {
+    if let Some(pass) = ctx.enclosing_pass() {
         // The type checker refuses a value returned from a pass body.
         if ret_expr.is_some() {
             return Err(LoweringError::unsupported_statement(
@@ -223,7 +223,7 @@ fn lower_return(
                 span,
             ));
         }
-        return lower_pass_return(ctx, &pass, &span);
+        return lower_pass_return(ctx, pass, &span);
     }
     if let Some(expr) = ret_expr.filter(|expr| store_hands_over_payload(ctx, expr)) {
         store_handed_payload(ctx, crate::mir::Local(0), expr, span)?;

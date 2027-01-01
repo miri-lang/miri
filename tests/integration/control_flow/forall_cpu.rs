@@ -86,32 +86,6 @@ forall i in 0..0
 }
 
 #[test]
-fn test_forall_cpu_break() {
-    assert_runs_with_output(
-        r#"
-forall i in 0..5
-    if i == 3
-        break
-    print(f"{i}")
-    "#,
-        "012",
-    );
-}
-
-#[test]
-fn test_forall_cpu_continue() {
-    assert_runs_with_output(
-        r#"
-forall i in 0..4
-    if i == 1
-        continue
-    print(f"{i}")
-    "#,
-        "023",
-    );
-}
-
-#[test]
 fn test_forall_cpu_local_variable_per_iteration() {
     assert_runs_with_output(
         r#"

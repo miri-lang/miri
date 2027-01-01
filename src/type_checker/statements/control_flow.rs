@@ -432,7 +432,9 @@ impl TypeChecker {
     /// Checks `body`, run once for each index of a `forall` or a `gpu frame`.
     /// A `return` in it ends the pass for its index, as the end of the body
     /// does, so it is judged against the pass rather than the enclosing
-    /// function (`check_return`).
+    /// function (`check_return`). The passes are independent, in no promised
+    /// order, so a `break` or `continue` there is refused
+    /// (`check_loop_control`).
     fn check_pass_body(&mut self, pass: PassBody, body: &Statement, context: &mut Context) {
         context.enter_pass_body(pass);
         self.check_statement(body, context);
@@ -453,6 +455,15 @@ impl TypeChecker {
         );
     }
 
+    /// Checks a `forall` the host runs.
+    ///
+    /// NOTE: a host body may still compute what depends on the order of its
+    /// passes: one element every pass writes, an element one pass reads and
+    /// another writes, or a captured string, collection or instance each pass
+    /// extends. Nothing races, since the host runs the passes one after
+    /// another, but the result is that order's, which the language does not
+    /// promise. A kernel refuses these as races (`check_concurrent_writes`);
+    /// asking the same of a host body is a rule of its own, not this one.
     fn check_forall_cpu(
         &mut self,
         decls: &[VariableDeclaration],
@@ -500,7 +511,6 @@ impl TypeChecker {
 
         let entry = context.snapshot_linear_state();
         context.enter_scope();
-        context.enter_loop();
 
         let plan = self.iteration_plan(&iterable_type);
         let walked = (&iterable_type, plan.as_ref());
@@ -508,7 +518,6 @@ impl TypeChecker {
 
         self.check_pass_body(PassBody::Forall, body, context);
 
-        context.exit_loop();
         self.exit_block_scope(context);
         self.join_loop_passes(entry, iterable.span, context);
     }
@@ -544,11 +553,9 @@ impl TypeChecker {
 
         let entry = context.snapshot_linear_state();
         context.enter_scope();
-        context.enter_loop();
         self.bind_cpu_forall_int_variables(decls, context);
         self.check_pass_body(PassBody::Forall, body, context);
 
-        context.exit_loop();
         self.exit_block_scope(context);
         self.join_loop_passes(entry, iterable.span, context);
     }
@@ -584,11 +591,9 @@ impl TypeChecker {
 
         let entry = context.snapshot_linear_state();
         context.enter_scope();
-        context.enter_loop();
         self.bind_cpu_forall_int_variables(decls, context);
         self.check_pass_body(PassBody::Forall, body, context);
 
-        context.exit_loop();
         self.exit_block_scope(context);
         self.join_loop_passes(entry, iterable.span, context);
     }
@@ -720,10 +725,6 @@ impl TypeChecker {
     /// - The loop body is checked with `context.in_gpu_function = true`, so
     ///   discarded values and variable types are validated against
     ///   [`is_gpu_compatible`](crate::type_checker::utils::is_gpu_compatible).
-    /// - `break` / `continue` in the body's immediate scope are rejected:
-    ///   the GPU dispatch is not an iterative loop, so loop-control statements
-    ///   have no meaning at the kernel level. Nested CPU `for`/`while` inside
-    ///   the body still permit them via their own `enter_loop`.
     pub(crate) fn check_gpu_for(
         &mut self,
         decls: &[VariableDeclaration],
@@ -1389,18 +1390,22 @@ impl TypeChecker {
     }
 
     /// Refuses `keyword` (`break` or `continue`) where no loop encloses it.
-    /// Inside a `gpu forall` body that is a GPU restriction, since the
-    /// dispatch is not a loop; anywhere else it is a misplaced statement,
-    /// reported as `outside`.
+    /// A pass body is no loop on any target, and it hides the loops around
+    /// it; anywhere else the statement is misplaced, reported as `outside`.
     fn check_loop_control(&mut self, keyword: &str, outside: &str, context: &Context, span: Span) {
         if context.loop_depth != 0 {
             return;
         }
-        if context.gpu_for_depth > 0 {
-            self.report_error(
+        if let Some(pass) = context.enclosing_pass_body() {
+            let construct = pass.keyword();
+            self.report_error_with_help(
                 DiagnosticCode::TarGpuParallelConstruct,
-                format!("'{keyword}' is not supported inside a 'gpu forall' body: the GPU dispatch is not an iterative loop, so loop-control statements have no meaning at the kernel level"),
+                format!(
+                    "'{keyword}' in a '{construct}' body has no loop to control: \
+                     a '{construct}' body is one index's pass, not a loop"
+                ),
                 span,
+                "`return` ends this pass; to stop early, use `for`".to_string(),
             );
             return;
         }
@@ -1429,7 +1434,7 @@ impl TypeChecker {
         context: &mut Context,
         span: Span,
     ) {
-        match context.returning_pass_body() {
+        match context.enclosing_pass_body() {
             Some(pass) => self.check_pass_return(pass, expr_opt.as_deref(), context),
             None => self.check_function_return(expr_opt, context, span),
         }

@@ -2050,3 +2050,69 @@ fn main()
         "4\nend\ndrop 2",
     );
 }
+
+/// A `return` in a `forall` body ends one index's pass and the next begins,
+/// so a resource it consumed first is consumed again there, as one a
+/// `continue` in a `for` follows is. A `return` in a `for` leaves the
+/// function and starts no next pass.
+#[test]
+fn test_resource_consumed_before_a_return_in_a_forall_pass_is_refused() {
+    let program = |walk: &str| {
+        format!(
+            r#"
+class Conn
+    var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        print(f"drop {{self.id}} ")
+
+fn sink(c Conn) Conn
+    c
+
+fn main()
+    let c = Conn(1)
+{walk}
+"#
+        )
+    };
+    let always = "    forall i in 0..3\n        let held = sink(c)\n        return";
+    let on_one_path = "    forall i in 0..3\n        if i > 0\n            let held = sink(c)\n            return\n        print(f\"{i}\")";
+    let from_a_nested_loop = "    forall i, j in 0..3, 0..2\n        for k in 0..2\n            let held = sink(c)\n            return";
+    for walk in [always, on_one_path, from_a_nested_loop] {
+        assert_refused_at(&program(walk), "MER_OWN_003", "= sink(c)");
+    }
+    assert_runs_with_output(
+        &program("    for i in 0..3\n        let held = sink(c)\n        return"),
+        "drop 1",
+    );
+}
+
+/// A resource each pass builds is its own, consumed once however the pass
+/// ends.
+#[test]
+fn test_resource_built_in_a_forall_pass_is_consumed_before_its_return() {
+    assert_heap_guard_output(
+        r#"
+class Conn
+    var id int
+    fn init(id int)
+        self.id = id
+    fn drop(self)
+        print(f"drop {self.id} ")
+
+fn sink(c Conn) Conn
+    c
+
+fn main()
+    forall i in 0..3
+        let c = Conn(i)
+        if i == 1
+            let held = sink(c)
+            return
+        print(f"kept {i} ")
+    println("end")
+"#,
+        "kept 0 drop 0 drop 1 kept 2 drop 2 end",
+    );
+}

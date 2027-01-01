@@ -219,8 +219,9 @@ pub enum LoopVariable {
     Pass,
 }
 
-/// A body run once for each index of its pass, where a `return` ends the
-/// pass for that index.
+/// A body run once for each index of its pass. It is no loop: a `return`
+/// ends the pass for that index, and a `break` or `continue` has nothing to
+/// act on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PassBody {
     /// The body of a `forall`, on the host or the device.
@@ -237,6 +238,17 @@ impl PassBody {
             PassBody::GpuFrame => "gpu frame",
         }
     }
+}
+
+/// A pass body being checked, and what stood around it where it opened.
+struct OpenPassBody {
+    pass: PassBody,
+    /// The depth of `Context::return_types`. A function or closure written
+    /// inside the body pushes its own return type, so a statement belongs to
+    /// the pass only while the depth is still this one.
+    return_depth: usize,
+    /// The loops around the pass, which a statement in its body is not in.
+    outer_loop_depth: usize,
 }
 
 impl SymbolInfo {
@@ -1108,16 +1120,13 @@ pub struct Context {
     /// A value returned there reaches the caller at the receiver's own class,
     /// not as a trait value, so returning `self` hands nothing on.
     pub returns_written_self: bool,
-    /// Current depth of nested loops (used to validate break/continue).
+    /// How many loops a `break` or `continue` written here could control:
+    /// those opened since the innermost function, closure or pass body.
     pub loop_depth: usize,
-    /// Each enclosing pass body, innermost last, with the depth of
-    /// `return_types` at which it opened. A function or closure written
-    /// inside one pushes its own return type, so a `return` belongs to the
-    /// pass body only while the depth is still the one recorded here.
-    pass_bodies: Vec<(PassBody, usize)>,
-    /// Current depth of nested `forall` bodies. Used to give a clearer error
-    /// for `break`/`continue` directly inside a `forall` than the generic
-    /// "outside of loop" message.
+    /// Each enclosing pass body, innermost last.
+    pass_bodies: Vec<OpenPassBody>,
+    /// How many bodies the device runs enclose the code being checked: each
+    /// `forall` routed there, and each `gpu frame`.
     pub gpu_for_depth: usize,
     /// Whether we are currently inside a GPU function.
     pub in_gpu_function: bool,
@@ -1327,25 +1336,31 @@ impl Context {
         }
     }
 
-    /// Opens a pass body: a `return` checked until [`Self::exit_pass_body`]
-    /// ends the pass for its index rather than the enclosing function.
+    /// Opens a pass body: until [`Self::exit_pass_body`], a `return` ends the
+    /// pass for its index rather than the enclosing function, and the loops
+    /// around the pass are out of reach of a `break` or `continue`.
     pub fn enter_pass_body(&mut self, pass: PassBody) {
-        self.pass_bodies.push((pass, self.return_types.len()));
+        self.pass_bodies.push(OpenPassBody {
+            pass,
+            return_depth: self.return_types.len(),
+            outer_loop_depth: std::mem::take(&mut self.loop_depth),
+        });
     }
 
     /// Closes the pass body [`Self::enter_pass_body`] opened.
     pub fn exit_pass_body(&mut self) {
-        self.pass_bodies.pop();
+        if let Some(body) = self.pass_bodies.pop() {
+            self.loop_depth = body.outer_loop_depth;
+        }
     }
 
-    /// The pass body a `return` written here ends the index of: the
-    /// innermost one, unless a function or closure opened inside it owns the
-    /// `return` instead.
-    pub fn returning_pass_body(&self) -> Option<PassBody> {
+    /// The pass body a jump written here belongs to: the innermost one,
+    /// unless a function or closure opened inside it owns the jump instead.
+    pub fn enclosing_pass_body(&self) -> Option<PassBody> {
         self.pass_bodies
             .last()
-            .filter(|(_, depth)| *depth == self.return_types.len())
-            .map(|(pass, _)| *pass)
+            .filter(|body| body.return_depth == self.return_types.len())
+            .map(|body| body.pass)
     }
 
     /// Defines a symbol (variable, function, etc.) in the current (innermost) scope.

@@ -1272,35 +1272,38 @@ impl<'source> Parser<'source> {
             ;
     */
     pub(crate) fn return_statement(&mut self) -> Result<Statement, SyntaxError> {
+        let start = self.current_token_span().start;
         self.eat_token(&Token::Return)?;
         if self.lookahead_is_postfix_guard() {
-            return self.guarded_or_conditional_return();
+            let bare = self.jump(start, ast::return_statement(None));
+            return self.guarded_or_conditional_return(bare);
         }
         let expression = if self.lookahead_is_expression_end() {
             None
         } else {
             opt_expr(self.expression()?)
         };
-        let statement = self.apply_postfix_jump_guard(ast::return_statement(expression))?;
+        let jump = self.jump(start, ast::return_statement(expression));
+        let statement = self.apply_postfix_jump_guard(jump)?;
         self.eat_statement_end()?;
         Ok(statement)
     }
 
-    /// The statement `return if condition` begins.
+    /// The statement `return if condition` begins, `bare` being its `return`.
     ///
     /// With an indented block on the lines below, the `if` is the returned
     /// value, laid out as after `let v =`. Without one, it guards a bare
     /// `return`: `return if done` is `if done: return`.
-    fn guarded_or_conditional_return(&mut self) -> Result<Statement, SyntaxError> {
+    fn guarded_or_conditional_return(&mut self, bare: Statement) -> Result<Statement, SyntaxError> {
         let form = self.conditional_keyword()?;
         let condition = self.expression()?;
         if !self.lookahead_is_expression_end() {
             self.eat_statement_end()?;
-            return Ok(guarded_jump(form, condition, ast::return_statement(None)));
+            return Ok(guarded_jump(form, condition, bare));
         }
         self.eat_expression_end()?;
         if !self.lookahead_is_indent() {
-            return Ok(guarded_jump(form, condition, ast::return_statement(None)));
+            return Ok(guarded_jump(form, condition, bare));
         }
         let value = self.block_if_expression(form, condition)?;
         let statement = ast::return_statement(opt_expr(value));
@@ -1314,8 +1317,10 @@ impl<'source> Parser<'source> {
             ;
     */
     pub(crate) fn break_statement(&mut self) -> Result<Statement, SyntaxError> {
+        let start = self.current_token_span().start;
         self.eat_token(&Token::Break)?;
-        let statement = self.apply_postfix_jump_guard(ast::break_statement())?;
+        let jump = self.jump(start, ast::break_statement());
+        let statement = self.apply_postfix_jump_guard(jump)?;
         self.eat_statement_end()?;
         Ok(statement)
     }
@@ -1326,10 +1331,21 @@ impl<'source> Parser<'source> {
             ;
     */
     pub(crate) fn continue_statement(&mut self) -> Result<Statement, SyntaxError> {
+        let start = self.current_token_span().start;
         self.eat_token(&Token::Continue)?;
-        let statement = self.apply_postfix_jump_guard(ast::continue_statement())?;
+        let jump = self.jump(start, ast::continue_statement());
+        let statement = self.apply_postfix_jump_guard(jump)?;
         self.eat_statement_end()?;
         Ok(statement)
+    }
+
+    /// `jump`, written from `start` to the last token read, at its own
+    /// place. A guard after it makes an `if` the statement, so the jump inside
+    /// would otherwise keep the empty span, which a diagnostic about it shows
+    /// as the file's first token.
+    fn jump(&self, start: usize, mut jump: Statement) -> Statement {
+        self.close_span(&mut jump, start);
+        jump
     }
 
     fn lookahead_is_postfix_guard(&self) -> bool {

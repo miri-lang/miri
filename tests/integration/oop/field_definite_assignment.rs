@@ -693,3 +693,28 @@ fn main()
         "a0b0b0a0\na1b1b1a1\na2b2b2a2\na3b3b3a3",
     );
 }
+
+/// A `return` in a `forall` body ends one index's pass, not the `init`, so a
+/// field set after the loop is set on every path out of the `init`.
+#[test]
+fn an_init_setting_a_field_after_a_forall_whose_pass_returns_runs() {
+    assert_heap_guard_output(
+        r#"
+class Table
+    var counts [int; 3]
+    var name String
+    fn init(name String)
+        self.counts = [0, 0, 0]
+        forall i in 0..3
+            if i == 1
+                return
+            self.counts[i] = i + 1
+        self.name = name + "!"
+
+fn main()
+    let t = Table("t")
+    println(f"{t.name} {t.counts[0]} {t.counts[1]} {t.counts[2]}")
+"#,
+        "t! 1 0 3",
+    );
+}

@@ -128,6 +128,7 @@ impl TypeChecker {
             unset: Some(unset),
             loops: Vec::new(),
             closures: 0,
+            passes: 0,
             uses_self: false,
             faults: Vec::new(),
         };
@@ -348,6 +349,9 @@ struct InitWalk<'a> {
     /// it is called, if ever: it sets no field, its `return` is not the
     /// constructor's, and it holds the whole instance once it names `self`.
     closures: usize,
+    /// How many `forall` and `gpu frame` bodies the walk is inside of. A
+    /// `return` in one ends its index's pass, not the constructor.
+    passes: usize,
     /// Whether `self` is used for anything but its fields.
     uses_self: bool,
     faults: Vec<Fault>,
@@ -448,13 +452,12 @@ impl InitWalk<'_> {
                 self.expression(iterable);
                 self.body_that_may_not_run(body);
             }
-            StatementKind::Forall { iterable, body, .. } => {
+            StatementKind::Forall { iterable, body, .. }
+            | StatementKind::GpuFrame(_, iterable, body) => {
                 self.expression(iterable);
+                self.passes += 1;
                 self.body_that_may_not_run(body);
-            }
-            StatementKind::GpuFrame(_, frames, body) => {
-                self.expression(frames);
-                self.body_that_may_not_run(body);
+                self.passes -= 1;
             }
             StatementKind::GpuFrameBlock(passes) => self.body_that_may_not_run(passes),
             StatementKind::FunctionDeclaration(decl) => {
@@ -466,7 +469,7 @@ impl InitWalk<'_> {
                 if let Some(value) = value {
                     self.expression(value);
                 }
-                if self.closures == 0 {
+                if self.closures == 0 && self.passes == 0 {
                     self.leave(stmt.span, Use::Return);
                 }
                 self.unset = None;
