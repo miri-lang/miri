@@ -2815,7 +2815,7 @@ impl Pipeline {
                 is_release,
                 true,
                 &subs,
-                &call.arg_handles,
+                &call.arguments,
                 compilation_ids.clone(),
             )
             .map_err(|e| monomorphized_lowering_failure(&call.symbol, e))?;

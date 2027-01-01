@@ -69,6 +69,17 @@ impl TypeChecker {
         self.out_arguments.record_field_binding(member.id);
     }
 
+    /// Infers `receiver`, a method call's receiver, when it is a field of a
+    /// gpu-resident struct or class, so the field is known for the binding of
+    /// its own it is before the call on it is judged.
+    pub(crate) fn note_receiver_field(&mut self, receiver: &Expression, context: &mut Context) {
+        let is_field =
+            member_names(receiver).is_some_and(|(root, _)| self.names_field_group(root, context));
+        if is_field {
+            self.infer_expression(receiver, context);
+        }
+    }
+
     /// Defines the binding of every field of `root` beside it when `root` is
     /// a gpu-resident struct or class binding read whole: a kernel hands it
     /// whole to a function as all of its fields.

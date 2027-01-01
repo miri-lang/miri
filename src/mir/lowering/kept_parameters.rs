@@ -61,6 +61,11 @@ pub(crate) struct KeptParameterBindings {
 }
 
 impl KeptParameterBindings {
+    /// The bindings of a body that keeps none of its parameters.
+    pub(crate) fn none() -> Self {
+        Self { is_scoped: false }
+    }
+
     /// Ends the scope of the owned locals once the body is lowered, releasing
     /// each one the body still holds when it falls off its end; a `return`
     /// released them already.

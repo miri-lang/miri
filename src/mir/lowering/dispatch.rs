@@ -51,15 +51,15 @@ pub(crate) use super::kernel_launch::try_lower_kernel_launch;
 // Import private helpers from specialized modules.
 use super::atomic_writes::AtomicArguments;
 use super::expression::function_reference::{adapt_runtime_slot_closures, SlotCall};
+use super::field_groups::gpu_binding_local;
 use super::generic_method_calls::{bound_by_position, generic_method_symbol, GenericMethodSite};
 use super::kept_parameters::{
     end_stored_payloads, hand_over_kept_arguments, release_after_kept_call, value_call_convention,
     CallConvention, HandedOver, KeptCall,
 };
-use super::method_dispatch::{
-    residency_specialize_call, static_method_call_args, with_mutated_receiver,
-};
+use super::method_dispatch::{static_method_call_args, with_mutated_receiver};
 use super::out_places::{Restores, TakenArguments};
+use super::residency_calls::{residency_specialize_call, GroupArguments};
 use super::runtime_writes::{self, RuntimeCallee};
 use super::sequencing::lower_operand;
 use super::stored_values::{lower_kept_value, StoredValue};
@@ -336,9 +336,7 @@ fn lower_static_method_impl(
     let (mut arg_ops, restores) = static_method_call_args(ctx, args, callee, *span)?;
     push_allocator_arg(ctx, &mut arg_ops);
 
-    let return_ty = ctx
-        .recorded_type(call_expr_id)
-        .unwrap_or_else(|| Type::new(TypeKind::Void, *span));
+    let return_ty = recorded_return_type(ctx, call_expr_id, *span);
     let (destination, result_op) = call_destination(ctx, return_ty, dest.cloned(), *span);
 
     let symbol = if !method_info.declares_type_parameters() {
@@ -505,6 +503,11 @@ fn convert_to_combined(
 /// Lower a direct call to the function `callee` names through a module alias.
 /// `signature_id` is the expression the type checker typed as the function
 /// the alias names (`M.foo`); its parameters are what the arguments bind.
+///
+/// NOTE: a struct built through an alias (`M.Point(x: 1)`, with a plain
+/// `use local.m as M`) also reaches this function: no constructor path claims
+/// it, no function is declared under the name, and lowering stops with the
+/// internal error MER_MIR_003. Building it by its own name works.
 fn lower_aliased_function_call(
     ctx: &mut LoweringContext,
     span: &Span,
@@ -521,16 +524,18 @@ fn lower_aliased_function_call(
         Some(symbol) => symbol,
         None => super::expression::identifier_expr::global_function_symbol(ctx, callee, func_name)?,
     };
-    let func_op = Operand::function(symbol, *span);
+    let mut func_op = Operand::function(symbol, *span);
 
     // The arguments are handled as a direct call's are: each brought to its
     // parameter's type, a named one placed at the parameter it names, an
     // omitted one given its default, and every temp one built released once
     // the call has taken its own reference.
     let arg_watermark = ctx.body.local_decls.len();
+    let groups = handed_groups(ctx, (callee, signature_id), &func_op, args);
     let call = CallSite {
         callee_id: signature_id,
         span: *span,
+        groups: &groups,
     };
     let outs = OutParameters::of(ctx, signature_id);
     let CallArguments {
@@ -542,10 +547,10 @@ fn lower_aliased_function_call(
     }
     let slot_call = SlotCall::at(call_expr_id, arg_watermark);
     adapt_runtime_slot_closures(ctx, slot_call, &func_op, &mut arg_ops)?;
+    let handed = (arg_ops.as_slice(), &groups);
+    let arg_handles = residency_specialize_call(ctx, call_expr_id, callee, &mut func_op, handed)?;
 
-    let return_ty = ctx
-        .recorded_type(call_expr_id)
-        .unwrap_or_else(|| Type::new(TypeKind::Void, *span));
+    let return_ty = recorded_return_type(ctx, call_expr_id, *span);
     let (destination, result_op) = call_destination(ctx, return_ty, dest, *span);
     let at = (arg_watermark, destination.local);
     let named = (callee, signature_id);
@@ -557,13 +562,14 @@ fn lower_aliased_function_call(
 
     let mut arg_locals = operand_locals(&arg_ops);
     arg_locals.extend_from_slice(restores.pre_call_reads());
+    groups.expand(&mut arg_ops, &mut arg_modes);
 
     emit_call_terminator(
         ctx,
         func_op,
         arg_ops,
         arg_modes,
-        Vec::new(),
+        arg_handles,
         destination,
         *span,
     );
@@ -581,7 +587,7 @@ fn lower_aliased_function_call(
 /// the callee runs an atomic on ([`AtomicArguments`]).
 fn lower_call_arguments(
     ctx: &mut LoweringContext,
-    call: CallSite,
+    call: CallSite<'_>,
     (call_expr_id, outs): (usize, &OutParameters),
     (callee_expr, args): (&Expression, &[Expression]),
     func: &Operand,
@@ -612,6 +618,7 @@ fn lower_call_arguments(
         types: &targets,
         names: &param_names,
         outs,
+        groups: call.groups,
     };
     let LoweredArguments {
         slots: mut arg_slots,
@@ -1564,31 +1571,29 @@ pub(super) fn try_lower_collection_intrinsic(
     // WITHOUT lowering `obj` here, so the single lowering happens inside
     // `try_lower_gpu_reduce` (lowering it here too would double-emit a non-trivial
     // receiver expression).
-    if args.len() == 2 && method_name == "reduce" && builtin == Some(BuiltinCollectionKind::Array) {
-        if let ExpressionKind::Identifier(name, _) = &obj.node {
-            if is_gpu_resident_binding(ctx, name) {
-                return super::reduce_gpu::try_lower_gpu_reduce(
-                    ctx,
-                    obj,
-                    obj_ty,
-                    &args[0],
-                    &args[1],
-                    call_expr_id,
-                    dest,
-                    span,
-                );
-            }
-        }
+    if args.len() == 2
+        && method_name == "reduce"
+        && builtin == Some(BuiltinCollectionKind::Array)
+        && gpu_binding_local(ctx, obj).is_some()
+    {
+        return super::reduce_gpu::try_lower_gpu_reduce(
+            ctx,
+            obj,
+            obj_ty,
+            &args[0],
+            &args[1],
+            call_expr_id,
+            dest,
+            span,
+        );
     }
 
     // `g.slice(range)` on a gpu-resident array is a partial readback: copy the
     // selected range of the eagerly-read-back host buffer into a fresh `List`.
     // A host receiver has no `slice` method and never reaches here.
     if args.len() == 1 && method_name == "slice" && builtin == Some(BuiltinCollectionKind::Array) {
-        if let ExpressionKind::Identifier(name, _) = &obj.node {
-            if is_gpu_resident_binding(ctx, name) {
-                return lower_gpu_slice(ctx, span, call_expr_id, obj, &args[0], dest).map(Some);
-            }
+        if let Some(binding) = gpu_binding_local(ctx, obj) {
+            return lower_gpu_slice(ctx, span, call_expr_id, binding, &args[0], dest).map(Some);
         }
     }
 
@@ -1603,7 +1608,7 @@ fn lower_gpu_slice(
     ctx: &mut LoweringContext,
     span: &Span,
     call_expr_id: usize,
-    obj: &Expression,
+    binding: Local,
     range: &Expression,
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
@@ -1620,9 +1625,9 @@ fn lower_gpu_slice(
     // host array first, so the sub-range read observes the kernel's results.
     // The readback pass sees the binding here only as a runtime call's
     // argument, which it leaves alone, so the slice reads it back itself.
-    super::variable::emit_cross_residency_readback(ctx, Some(obj), *span);
+    super::variable::emit_cross_residency_readback(ctx, binding, *span);
 
-    let obj_op = lower_operand(ctx, obj)?;
+    let obj_op = Operand::Copy(Place::new(binding));
     let start_op = lower_operand(ctx, start)?;
     let end_op = lower_operand(ctx, end)?;
 
@@ -1762,25 +1767,19 @@ fn lower_direct_call(
 
     let arg_watermark = ctx.body.local_decls.len();
     let outs = OutParameters::of(ctx, callee.id);
+    let groups = handed_groups(ctx, (callee, func.id), &func_op, args);
+    let site = CallSite {
+        callee_id: func.id,
+        span: *span,
+        groups: &groups,
+    };
     let (mut arg_ops, restores) =
-        lower_direct_call_arguments(ctx, (func, *span, call_expr_id), (args, &outs), &func_op)?;
+        lower_direct_call_arguments(ctx, (func, call_expr_id), site, (args, &outs), &func_op)?;
 
-    // Per-residency device-handle Call-ABI: when a gpu-resident buffer is passed
-    // to a `GpuLaunchSafe` callee, retarget the call to a residency-specialized
-    // body (lowered by the pipeline monomorph driver) and record each argument's
-    // device handle so that body's kernel launches on the same persistent buffer.
-    let arg_handles =
-        residency_specialize_call(ctx, call_expr_id, func, args, &mut func_op, &arg_ops)?;
+    let handed = (arg_ops.as_slice(), &groups);
+    let arg_handles = residency_specialize_call(ctx, call_expr_id, callee, &mut func_op, handed)?;
 
-    // Read through the active instantiation substitution: a call inside an
-    // instantiated generic body is recorded once against that body's own
-    // parameters, and a destination typed at the bare parameter would be sized
-    // and reference counted as no instantiation's value is. The static method
-    // and aliased calls read it the same way, so every declaration of one
-    // monomorphized symbol agrees on its return type.
-    let return_ty = ctx
-        .recorded_type(call_expr_id)
-        .unwrap_or(Type::new(TypeKind::Void, *span));
+    let return_ty = recorded_return_type(ctx, call_expr_id, *span);
     let (destination, op) = call_destination(ctx, return_ty, dest, *span);
 
     let func_op_for_drop = func_op.clone();
@@ -1800,6 +1799,7 @@ fn lower_direct_call(
 
     let mut arg_locals = operand_locals(&arg_ops);
     arg_locals.extend_from_slice(restores.pre_call_reads());
+    groups.expand(&mut arg_ops, &mut arg_modes);
 
     emit_call_terminator(
         ctx,
@@ -1820,6 +1820,31 @@ fn lower_direct_call(
         *span,
     );
     Ok(op)
+}
+
+/// The gpu-resident structs `args` hand whole to the function `callee` names,
+/// whose signature is recorded at `signature_id`, called through `func_op`.
+fn handed_groups(
+    ctx: &LoweringContext,
+    (callee, signature_id): (&Expression, usize),
+    func_op: &Operand,
+    args: &[Expression],
+) -> GroupArguments {
+    let names = callee_parameter_names(ctx, signature_id);
+    GroupArguments::of(ctx, (callee, func_op), &names, args)
+}
+
+/// The type the call `call_expr_id` returns, `void` when none is recorded.
+///
+/// It is read through the active instantiation substitution: a call inside an
+/// instantiated generic body is recorded once against that body's own
+/// parameters, and a destination typed at the bare parameter would be sized
+/// and reference counted as no instantiation's value is. Every call reads it
+/// so, and every declaration of one monomorphized symbol agrees on its return
+/// type.
+fn recorded_return_type(ctx: &LoweringContext, call_expr_id: usize, span: Span) -> Type {
+    ctx.recorded_type(call_expr_id)
+        .unwrap_or(Type::new(TypeKind::Void, span))
 }
 
 /// Releases the temporary an indirect call read its callee from, unless the
@@ -1845,15 +1870,12 @@ fn release_called_value(
 /// the slot it fills; beside them, the scalars to copy back once it returns.
 fn lower_direct_call_arguments(
     ctx: &mut LoweringContext,
-    (func, span, call_expr_id): (&Expression, Span, usize),
+    (func, call_expr_id): (&Expression, usize),
+    call: CallSite<'_>,
     (args, outs): (&[Expression], &OutParameters),
     func_op: &Operand,
 ) -> Result<(Vec<Operand>, Restores), LoweringError> {
     let arg_watermark = ctx.body.local_decls.len();
-    let call = CallSite {
-        callee_id: func.id,
-        span,
-    };
     let CallArguments {
         operands: mut arg_ops,
         restores,
@@ -2341,6 +2363,7 @@ fn lower_and_coerce_args<'e>(
         types: targets,
         names: param_names,
         outs,
+        groups,
     } = parameters;
     let names: Vec<&str> = param_names.iter().map(String::as_str).collect();
     let mut slots = Vec::with_capacity(args.len());
@@ -2348,6 +2371,10 @@ fn lower_and_coerce_args<'e>(
     let mut taken = TakenArguments::default();
     let mut owed = OwedWraps::default();
     for (position, value) in crate::ast::expression::bind_arguments_to_parameters(args, &names) {
+        if groups.fields_at(position).is_some() {
+            place_at_parameter(&mut slots, position, void_none_operand(value.span));
+            continue;
+        }
         if taken.take(ctx, (position, outs.is_out(position)), value)? {
             continue;
         }
@@ -2397,12 +2424,14 @@ fn lower_call_argument<'e>(
 }
 
 /// The parameters a call's arguments bind, as the callee declares them: the
-/// type each is passed at, its name, and which are `out`.
+/// type each is passed at, its name, which are `out`, and which take a
+/// gpu-resident struct as its fields.
 #[derive(Clone, Copy)]
 struct DeclaredParameters<'p> {
     types: &'p [Type],
     names: &'p [String],
     outs: &'p OutParameters,
+    groups: &'p GroupArguments,
 }
 
 /// A call's written arguments, lowered: each at the parameter it binds, and
@@ -2530,7 +2559,7 @@ fn fill_default_args(
     ctx: &mut LoweringContext,
     slots: &mut Vec<Option<Operand>>,
     callee: CalleeParameters<'_>,
-    (call, taken): (CallSite, &mut TakenArguments),
+    (call, taken): (CallSite<'_>, &mut TakenArguments),
 ) -> Result<(), LoweringError> {
     for (position, param) in callee.params.iter().enumerate() {
         if slots.get(position).is_some_and(Option::is_some) || taken.holds(position) {
@@ -2540,7 +2569,7 @@ fn fill_default_args(
             let reads_mark = taken.read_count();
             let earlier = EarlierArguments { slots, taken };
             let scope =
-                earlier_parameter_scope(ctx, &callee, position, earlier, default_expr, call.span)?;
+                earlier_parameter_scope(ctx, &callee, position, earlier, default_expr, call)?;
             let caller_scope = ctx.replace_names(scope);
             let caller_subs = std::mem::replace(&mut ctx.generic_subs, callee.subs.clone());
             let lowered = lower_default_argument(ctx, default_expr, call);
@@ -2549,10 +2578,35 @@ fn fill_default_args(
             let mut lowered = lowered?;
             let read_at = (reads_mark, callee.types.get(position));
             taken.release_reads_since(ctx, read_at, (&mut lowered, call.span));
+            if let (true, Some(ty)) = (is_field_handed_out(&callee, call, &lowered), read_at.1) {
+                lowered = Operand::Copy(Place::new(store_operand_temp(
+                    ctx,
+                    lowered,
+                    ty.clone(),
+                    call.span,
+                )));
+            }
             place_at_parameter(slots, position, lowered);
         }
     }
     Ok(())
+}
+
+/// Whether the value `default` of an omitted argument is read in place from a
+/// field of a gpu-resident struct `call` hands to an `out` parameter: the
+/// callee writes there, so the call passes a copy read before it.
+fn is_field_handed_out(
+    callee: &CalleeParameters<'_>,
+    call: CallSite<'_>,
+    default: &Operand,
+) -> bool {
+    let (Operand::Copy(place) | Operand::Move(place)) = default else {
+        return false;
+    };
+    (callee.params.iter().enumerate()).any(|(position, param)| {
+        let fields = call.groups.fields_at(position).unwrap_or_default();
+        param.is_out && fields.contains(&place.local)
+    })
 }
 
 /// The names a parameter's default is lowered against: each parameter
@@ -2577,7 +2631,7 @@ fn earlier_parameter_scope(
     position: usize,
     EarlierArguments { slots, taken }: EarlierArguments<'_>,
     default_expr: &Expression,
-    span: Span,
+    CallSite { span, groups, .. }: CallSite<'_>,
 ) -> Result<NameMap, LoweringError> {
     let read = crate::type_checker::hygiene::names::References::of_expression(default_expr);
     let mut scope = NameMap::new();
@@ -2589,6 +2643,14 @@ fn earlier_parameter_scope(
     let earlier = callee.params.get(..position).unwrap_or_default();
     for (position, param) in earlier.iter().enumerate() {
         if !read.contains(&param.name) {
+            continue;
+        }
+        if let Some(fields) = groups.fields_at(position) {
+            scope.extend(super::field_groups::field_names(
+                ctx,
+                (&param.name, fields),
+                callee.types.get(position),
+            ));
             continue;
         }
         let slot = slots.get_mut(position).and_then(Option::as_mut);
@@ -2653,11 +2715,13 @@ struct CalleeParameters<'a> {
 }
 
 /// A call that may give an omitted parameter its default: the expression
-/// naming the callee and where the call is written.
+/// naming the callee, where the call is written, and the gpu-resident structs
+/// it hands as their fields.
 #[derive(Clone, Copy)]
-struct CallSite {
+struct CallSite<'g> {
     callee_id: usize,
     span: Span,
+    groups: &'g GroupArguments,
 }
 
 /// Lower the default `default_expr` of a parameter of the callee `call`
@@ -2672,7 +2736,7 @@ struct CallSite {
 fn lower_default_argument(
     ctx: &mut LoweringContext,
     default_expr: &Expression,
-    call: CallSite,
+    call: CallSite<'_>,
 ) -> Result<Operand, LoweringError> {
     let callee_file = ctx
         .type_checker
@@ -2790,14 +2854,3 @@ fn inject_allocator_arg(
 
 #[cfg(test)]
 mod tests;
-
-/// Whether `name` is a binding held on the device. An element slot is an
-/// element of a host collection, never a device buffer.
-fn is_gpu_resident_binding(ctx: &LoweringContext, name: &str) -> bool {
-    match ctx.resolve_name(name) {
-        Some(NameBinding::Local(local)) => {
-            ctx.body.local_decls[local.0].residency == crate::mir::body::BindingResidency::Gpu
-        }
-        Some(NameBinding::ElementSlot(_)) | None => false,
-    }
-}

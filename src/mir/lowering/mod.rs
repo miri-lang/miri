@@ -47,6 +47,7 @@ pub mod method_dispatch;
 mod out_places;
 pub mod reduce_gpu;
 pub mod requests;
+mod residency_calls;
 mod runtime_writes;
 pub(crate) mod sequencing;
 pub mod slot_adapters;
@@ -93,6 +94,9 @@ pub use helpers::{
     bind_pattern, literal_to_u128, lower_body_as_return, lower_to_local, resolve_argument_type,
     resolve_type,
 };
+use kept_parameters::KeptParameterBindings;
+use requests::ArgumentResidency;
+use residency_calls::push_grouped_parameter;
 pub use statement::lower_statement;
 use written_parameters::copy_written_parameters;
 
@@ -539,15 +543,16 @@ pub fn lower_generic_instantiation_with_compilation_ids(
 
 /// Lower a residency-specialized instantiation of a `GpuLaunchSafe` function.
 ///
-/// `param_handles[i]` is the persistent device handle for parameter `i` when
-/// that parameter received a gpu-resident buffer at the call site. Stamping the
-/// handle (and `Gpu` residency) on the parameter local before the body is
-/// lowered means the body's `forall` capture resolves to that same device
-/// buffer — the whole GPU launch path is reused unchanged. A generic function
+/// `arguments[i]` says where the argument parameter `i` receives at the call
+/// site lives. Stamping its persistent device handle (and `Gpu` residency) on
+/// the parameter local before the body is lowered means the body's `forall`
+/// capture resolves to that same device buffer — the whole GPU launch path is
+/// reused unchanged. A gpu-resident struct arrives as its fields, so its
+/// parameter is one parameter per field here. A generic function
 /// is specialized at the instantiation `subs` the call reaches, so its kernels
 /// are compiled at those types; `subs` is empty for a function that is not
 /// generic. The closures written in the body are emitted again for each
-/// specialization, so `param_handles` reaches their symbols too: the residency
+/// specialization, so `arguments` reaches their symbols too: the residency
 /// pattern tells apart the copies of lowerings at one instantiation.
 pub fn lower_residency_instantiation_with_compilation_ids(
     ast_func: &Statement,
@@ -555,7 +560,7 @@ pub fn lower_residency_instantiation_with_compilation_ids(
     is_release: bool,
     inject_allocator: bool,
     subs: &HashMap<String, Type>,
-    param_handles: &[Option<crate::mir::body::DeviceHandleId>],
+    arguments: &[ArgumentResidency],
     compilation_ids: SharedCompilationIds,
 ) -> Result<Lowered, LoweringError> {
     lower_instantiation_core(
@@ -564,13 +569,13 @@ pub fn lower_residency_instantiation_with_compilation_ids(
         is_release,
         inject_allocator,
         subs,
-        param_handles,
+        arguments,
         compilation_ids,
     )
 }
 
 /// Shared core for generic and residency instantiations. `subs` monomorphizes
-/// generic type parameters; `param_handles` stamps device handles onto gpu-
+/// generic type parameters; `arguments` stamps device handles onto gpu-
 /// resident parameters. The two axes are independent and may combine.
 fn lower_instantiation_core(
     ast_func: &Statement,
@@ -578,7 +583,7 @@ fn lower_instantiation_core(
     is_release: bool,
     inject_allocator: bool,
     subs: &HashMap<String, Type>,
-    param_handles: &[Option<crate::mir::body::DeviceHandleId>],
+    arguments: &[ArgumentResidency],
     compilation_ids: SharedCompilationIds,
 ) -> Result<Lowered, LoweringError> {
     lower_instantiation_body(
@@ -587,7 +592,7 @@ fn lower_instantiation_core(
         is_release,
         inject_allocator,
         subs,
-        param_handles,
+        arguments,
         compilation_ids,
     )
     .map_err(|error| in_declaring_file(error, ast_func, tc))
@@ -599,7 +604,7 @@ fn lower_instantiation_body(
     is_release: bool,
     inject_allocator: bool,
     subs: &HashMap<String, Type>,
-    param_handles: &[Option<crate::mir::body::DeviceHandleId>],
+    arguments: &[ArgumentResidency],
     compilation_ids: SharedCompilationIds,
 ) -> Result<Lowered, LoweringError> {
     let StatementKind::FunctionDeclaration(decl) = &ast_func.node else {
@@ -643,34 +648,28 @@ fn lower_instantiation_body(
     ctx.body
         .new_local(LocalDecl::new(ret_ty.clone(), ast_func.span));
 
-    // Lower parameters and record out-param flags, each declared type read at
-    // the instantiation.
-    ctx.body.signature.out_params = params.iter().map(|p| p.is_out).collect();
-    for param in params.iter() {
-        ctx.push_param(
-            param.name.clone(),
-            apply_generic_sub(&resolve_declared_annotation(tc, &param.typ), subs),
-            param.typ.span,
-        );
-    }
-    stamp_residency_param_handles(&mut ctx, param_handles);
-    ctx.residency_handles = param_handles
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, handle)| handle.map(|handle| (idx, handle)))
-        .collect();
-    assign_gpu_param_storage_classes(&mut ctx, params.len());
+    declare_instantiation_parameters(&mut ctx, params, arguments);
+    stamp_residency_param_handles(&mut ctx, &ArgumentResidency::handles(arguments));
+    ctx.residency_handles = ArgumentResidency::named_by(arguments);
+    let operand_count = ctx.body.arg_count;
+    assign_gpu_param_storage_classes(&mut ctx, operand_count);
 
     if inject_allocator {
         inject_allocator_param(&mut ctx, name, ast_func.span);
     }
 
-    let owned = kept_parameters::record_and_bind_kept_parameters(
-        &mut ctx,
-        ast_func.id,
-        params,
-        ast_func.span,
-    )?;
+    let owned = if takes_fields(arguments) {
+        // Such a function names its parameters only in its `forall` bodies
+        // and in calls of functions that do too, so it keeps none of them.
+        KeptParameterBindings::none()
+    } else {
+        kept_parameters::record_and_bind_kept_parameters(
+            &mut ctx,
+            ast_func.id,
+            params,
+            ast_func.span,
+        )?
+    };
     let copies = copy_written_parameters(&mut ctx, params);
 
     emit_parameter_guards(&mut ctx, name, params)?;
@@ -682,6 +681,38 @@ fn lower_instantiation_body(
     owned.close(&mut ctx, ast_func.span);
 
     finalize_body(&mut ctx, ast_func.span)
+}
+
+/// Whether one of `arguments` is a struct handed as its fields.
+fn takes_fields(arguments: &[ArgumentResidency]) -> bool {
+    (arguments.iter()).any(|argument| matches!(argument, ArgumentResidency::Fields(_)))
+}
+
+/// Declares `params`, each type read at the instantiation `ctx` lowers, and
+/// records which are `out`. A parameter whose argument arrives as the fields
+/// of a gpu-resident struct is one parameter per field, each `out` when the
+/// struct is.
+fn declare_instantiation_parameters(
+    ctx: &mut LoweringContext,
+    params: &[crate::ast::common::Parameter],
+    arguments: &[ArgumentResidency],
+) {
+    let mut out_params = Vec::with_capacity(params.len());
+    for (position, param) in params.iter().enumerate() {
+        let declared = resolve_declared_annotation(ctx.type_checker, &param.typ);
+        let ty = apply_generic_sub(&declared, &ctx.generic_subs);
+        let span = param.typ.span;
+        let first = ctx.body.local_decls.len();
+        let is_split = matches!(arguments.get(position), Some(ArgumentResidency::Fields(_)))
+            && push_grouped_parameter(ctx, &param.name, &ty, span);
+        if !is_split {
+            ctx.push_param(param.name.clone(), ty, span);
+        }
+        let operands = ctx.body.local_decls.len() - first;
+        out_params.extend(std::iter::repeat_n(param.is_out, operands));
+    }
+    ctx.body.arg_count = out_params.len();
+    ctx.body.signature.out_params = out_params;
 }
 
 /// Stamp the caller's device handle and `Gpu` residency onto each specialized

@@ -77,6 +77,18 @@ fn compiled_kernel(
     Ok(String::from_utf8(artifact.bytes).expect("WGSL output is UTF-8"))
 }
 
+/// How many kernels `source` compiles: one for each written `forall` that runs
+/// on the device, at each set of types it runs at; none when every loop runs on
+/// the host.
+pub fn kernel_count(source: &str) -> usize {
+    let program = Pipeline::new()
+        .get_gpu_program_in(source, false)
+        .expect("lowering failed");
+    (program.bodies.iter())
+        .filter(|(_, body)| body.execution_model == ExecutionModel::GpuKernel)
+        .count()
+}
+
 /// Compile to WGSL and validate with `naga`. Panics if parse or validate fails.
 pub fn assert_gpu_wgsl_valid(source: &str) {
     assert_gpu_wgsl_valid_in(source, false);

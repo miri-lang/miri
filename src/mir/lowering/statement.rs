@@ -143,13 +143,15 @@ fn lower_statement_kind(ctx: &mut LoweringContext, stmt: &Statement) -> Result<(
         } => {
             // Route to GPU if explicitly requested, or if the body captures GPU-resident data.
             // Otherwise use CPU sequential backend.
-            if matches!(device, crate::ast::statement::AcceleratorTarget::Gpu)
-                || super::forall_cpu::body_has_gpu_resident_capture(
-                    ctx,
-                    body,
-                    &vars.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
-                )
+            let is_explicit = matches!(device, crate::ast::statement::AcceleratorTarget::Gpu);
+            if !is_explicit
+                && super::forall_cpu::lower_forall_over_lent_fields(
+                    ctx, &stmt.span, vars, iterable, body,
+                )?
             {
+                return Ok(());
+            }
+            if is_explicit || super::forall_cpu::names_gpu_binding(ctx, body, vars) {
                 let config = crate::mir::backend::BackendConfig::WEB_GPU;
                 super::forall_gpu::lower_forall_gpu(
                     ctx, &config, &stmt.span, stmt.id, vars, iterable, body,

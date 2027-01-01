@@ -130,6 +130,10 @@ impl TypeChecker {
         context: &mut Context,
         call_id: usize,
     ) -> Type {
+        if let ExpressionKind::Member(receiver, _) = &func.node {
+            self.note_receiver_field(receiver, context);
+        }
+
         // `g.slice(range)` on a gpu-resident binding is a partial readback, not a
         // normal method call — recognize it before member resolution (which would
         // reject `slice` as an unknown Array method).
