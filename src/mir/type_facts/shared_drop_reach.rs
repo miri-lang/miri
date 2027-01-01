@@ -72,6 +72,7 @@ use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::mir::{AggregateKind, Body, Rvalue};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::thunk_methods::ThunkQuestion;
+use crate::type_checker::value_class::{CountedAggregates, LayoutScope};
 use std::collections::{HashMap, HashSet};
 
 /// Whether a member is released where it is met.
@@ -93,8 +94,10 @@ enum Held {
 /// instance of, which recording that instance takes back. A caller asking
 /// before the registry is complete compiles a shared body nothing may call,
 /// never misses one that runs.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct SharedDropReach {
+    /// How the program holds its counted aggregates.
+    aggregates: CountedAggregates,
     /// The generic types a value that may hold any member is released
     /// through the shared thunk of.
     shared: HashSet<String>,
@@ -130,8 +133,22 @@ impl SharedDropReach {
     /// The reach of the program's `definitions` before any body is recorded:
     /// what the thunks of every type declaring no parameters release, and
     /// every instantiation a declared member spells out.
-    pub fn new(definitions: &HashMap<String, TypeDefinition>) -> Self {
-        let mut reach = Self::default();
+    pub fn new(
+        definitions: &HashMap<String, TypeDefinition>,
+        aggregates: CountedAggregates,
+    ) -> Self {
+        let mut reach = Self {
+            aggregates,
+            shared: HashSet::new(),
+            held_unnamed: HashSet::new(),
+            built_unnamed: HashMap::new(),
+            hooked_instances: HashSet::new(),
+            held_open_classes: HashSet::new(),
+            held_instances: HashMap::new(),
+            recorded: HashSet::new(),
+            followed: HashSet::new(),
+            pending: Vec::new(),
+        };
         for (name, definition) in definitions {
             let held = match definition.generics() {
                 Some(_) => Held::DeclaredOnly,
@@ -357,7 +374,12 @@ impl SharedDropReach {
             return;
         }
         if drop_hook_symbol(name, definitions).is_some()
-            && instance_runs_shared_body(definitions, name, &args, DROP_HOOK_NAME)
+            && instance_runs_shared_body(
+                LayoutScope::closed(definitions, self.aggregates),
+                name,
+                &args,
+                DROP_HOOK_NAME,
+            )
         {
             self.hooked_instances.insert(name.to_string());
         }
@@ -395,9 +417,10 @@ impl SharedDropReach {
         if is_known {
             return;
         }
+        let scope = LayoutScope::closed(definitions, self.aggregates);
         let shared = (ThunkQuestion::ALL.into_iter())
             .map(ThunkQuestion::method_name)
-            .filter(|method| instance_runs_shared_body(definitions, name, &args, method))
+            .filter(|method| instance_runs_shared_body(scope, name, &args, method))
             .collect();
         (self.held_instances.entry(name.to_string()).or_default()).insert(instance, shared);
     }

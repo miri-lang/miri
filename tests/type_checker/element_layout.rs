@@ -12,7 +12,7 @@ use miri::ast::types::{Type, TypeKind};
 use miri::ast::StatementKind;
 use miri::type_checker::context::TypeDefinition;
 use miri::type_checker::element_layout::{element_layout, ElementLayout};
-use miri::type_checker::value_class::LayoutScope;
+use miri::type_checker::value_class::{CountedAggregates, LayoutScope};
 use std::collections::HashMap;
 
 const SOURCE: &str = "
@@ -62,7 +62,7 @@ impl Probe {
     fn layout_of(&self, parameter: &str) -> ElementLayout {
         element_layout(
             &self.parameters[parameter].kind,
-            LayoutScope::program(&self.definitions),
+            LayoutScope::closed(&self.definitions, CountedAggregates::SHIPPED),
         )
     }
 }
@@ -95,7 +95,10 @@ fn scalar_elements_occupy_their_own_width() {
 fn half_float_element_is_held_in_a_value_word() {
     let definitions = HashMap::new();
     assert_eq!(
-        element_layout(&TypeKind::F16, LayoutScope::program(&definitions)),
+        element_layout(
+            &TypeKind::F16,
+            LayoutScope::closed(&definitions, CountedAggregates::SHIPPED)
+        ),
         held_by_value(8)
     );
 }

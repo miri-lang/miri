@@ -411,7 +411,7 @@ impl<'a> RecordCheck<'a> {
     /// worded to follow "while"; `None` when it holds one.
     fn uncounted_reason(&self, local: Local) -> Option<String> {
         let body = self.body;
-        if !body.is_counted_local(local) {
+        if !body.is_block_local(local) {
             return Some("it is not reference counted".to_string());
         }
         if self.ownership.is_borrowed(local) {

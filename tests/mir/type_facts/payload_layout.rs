@@ -16,6 +16,7 @@ use miri::type_checker::context::{
     AliasDefinition, ClassDefinition, EnumDefinition, FieldInfo, GenericDefinition,
     StructDefinition, TraitDefinition, TypeDefinition,
 };
+use miri::type_checker::value_class::CountedAggregates;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -54,20 +55,35 @@ fn test_tuple_field_layout_with_padding() {
 
     // A tuple of scalars is held as its bytes, with no count header.
     // Field 0: I8 at offset 0
-    let (offset, ty) = field_layout(&tuple_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &tuple_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 0);
     assert_eq!(ty, Member::Word(Word::Int(1)));
 
     // Field 1: I32, alignment 4 → offset 1 padded to 4
-    let (offset, ty) = field_layout(&tuple_kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &tuple_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 4);
     assert_eq!(ty, Member::Word(Word::Int(4)));
 
     // Field 2: I64, alignment 8 → offset 4+4=8, already aligned
-    let (offset, ty) = field_layout(&tuple_kind, 2, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &tuple_kind,
+        2,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 8);
     assert_eq!(ty, Member::Word(Word::Int(8)));
 }
@@ -86,8 +102,12 @@ fn test_tuple_payload_size_with_padding() {
     // Allocated as a tuple, the count word comes first:
     // count@0, I8@8, I32@12, I64@16 → end=24, max_align=8 → final=24
     assert_eq!(
-        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &tuple_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(24)
     );
 }
@@ -100,16 +120,25 @@ fn test_tuple_single_field() {
     let tuple_kind = TypeKind::Tuple(vec![create_type_expr(TypeKind::I32)]);
 
     // A tuple of scalars is held as its bytes: field 0 starts at its start.
-    let (offset, ty) = field_layout(&tuple_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &tuple_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 0);
     assert_eq!(ty, Member::Word(Word::Int(4)));
 
     // Allocated as a tuple: count@0 (8 bytes) + I32@8 (4 bytes) = 12,
     // max_align=8 → align_to(12, 8) = 16
     assert_eq!(
-        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &tuple_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(16)
     );
 }
@@ -123,8 +152,12 @@ fn test_tuple_empty() {
 
     // Empty tuple: total=ptr_size(8) (count header only), max_align=8 → 8
     assert_eq!(
-        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &tuple_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(8)
     );
 }
@@ -141,17 +174,31 @@ fn test_tuple_no_padding_needed() {
     ]);
 
     // A tuple of scalars is held as its bytes, with no count header.
-    let (offset0, _) = field_layout(&tuple_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (offset1, _) = field_layout(&tuple_kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset0, _) = field_layout(
+        &tuple_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (offset1, _) = field_layout(
+        &tuple_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset0, 0);
     assert_eq!(offset1, 4);
 
     // Allocated as a tuple: count@0 (8) + I32@8 (4) + I32@12 (4) = 16, max_align=8 → 16
     assert_eq!(
-        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &tuple_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(16)
     );
 }
@@ -170,25 +217,44 @@ fn test_tuple_with_pointer_sized_elements() {
 
     // Fields start after count header (8 bytes)
     // String@8 (8 bytes), I32@16 (4 bytes, align=4, 16 is ok), String@24 (align=8, 20→24)
-    let (offset0, ty0) = field_layout(&tuple_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset0, ty0) = field_layout(
+        &tuple_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset0, 8);
     assert_eq!(ty0, Member::Word(Word::Pointer));
 
-    let (offset1, ty1) = field_layout(&tuple_kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset1, ty1) = field_layout(
+        &tuple_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset1, 16);
     assert_eq!(ty1, Member::Word(Word::Int(4)));
 
-    let (offset2, ty2) = field_layout(&tuple_kind, 2, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset2, ty2) = field_layout(
+        &tuple_kind,
+        2,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset2, 24);
     assert_eq!(ty2, Member::Word(Word::Pointer));
 
     // Total = count@0 (8) + String@8 (8) + I32@16 (4) + String@24 (8) = 32, max_align=8 → 32
     assert_eq!(
-        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &tuple_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(32)
     );
 }
@@ -205,21 +271,35 @@ fn test_tuple_with_i128() {
     ]);
 
     // A tuple of scalars is held as its bytes, with no count header.
-    let (offset0, _) = field_layout(&tuple_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset0, _) = field_layout(
+        &tuple_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset0, 0);
 
     // I128 alignment is 16 → offset 1 padded to 16
-    let (offset1, ty1) = field_layout(&tuple_kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset1, ty1) = field_layout(
+        &tuple_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset1, 16);
     assert_eq!(ty1, Member::Word(Word::Int(16)));
 
     // Allocated as a tuple: count@0 (8) + I8@8 (1) + I128@16 (16) = 32,
     // max_align=16 → 32
     assert_eq!(
-        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &tuple_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(32)
     );
 }
@@ -235,8 +315,13 @@ fn test_tuple_out_of_range_field_idx() {
     ]);
 
     // Field index 2 names no element, so no offset answers it.
-    let error = field_layout(&tuple_kind, 2, LayoutScope::program(&type_defs), ptr)
-        .expect_err("an index past the last element has no layout");
+    let error = field_layout(
+        &tuple_kind,
+        2,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect_err("an index past the last element has no layout");
     assert!(
         error.to_string().contains("field index 2 out of range"),
         "unexpected error: {error}"
@@ -279,20 +364,35 @@ fn test_struct_field_layout_with_padding() {
     let custom_kind = TypeKind::Custom("MyStruct".to_string(), None);
 
     // Field 0: I16 at offset 0
-    let (offset, ty) = field_layout(&custom_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &custom_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 0);
     assert_eq!(ty, Member::Word(Word::Int(2)));
 
     // Field 1: F64, align=8, offset 2 → 8
-    let (offset, ty) = field_layout(&custom_kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &custom_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 8);
     assert_eq!(ty, Member::Word(Word::Float(8)));
 
     // Field 2: I64, align=8, offset 16 → 16
-    let (offset, ty) = field_layout(&custom_kind, 2, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &custom_kind,
+        2,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 16);
     assert_eq!(ty, Member::Word(Word::Int(8)));
 }
@@ -315,7 +415,7 @@ fn test_vector_field_sits_inline_at_its_alignment() {
     ]);
     type_defs.insert("Body".to_string(), TypeDefinition::Struct(struct_def));
     let body = TypeKind::Custom("Body".to_string(), None);
-    let scope = LayoutScope::program(&type_defs);
+    let scope = LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED);
 
     let (offset, member) = field_layout(&body, 1, scope, ptr).expect("the field has a layout");
     assert_eq!(offset, 16);
@@ -343,8 +443,12 @@ fn test_struct_payload_size() {
     let custom_kind = TypeKind::Custom("MyStruct".to_string(), None);
     // I16@0, F64@8, I64@16 → total=24, max_align=8 → 24
     assert_eq!(
-        aggregate_layout(&custom_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &custom_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(24)
     );
 }
@@ -360,8 +464,12 @@ fn test_struct_empty() {
     let custom_kind = TypeKind::Custom("Empty".to_string(), None);
     // Empty struct: total=0, max_align=ptr_size(8) → align_to(0, 8) = 0
     assert_eq!(
-        aggregate_layout(&custom_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &custom_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(0)
     );
 }
@@ -376,15 +484,24 @@ fn test_struct_single_field() {
 
     let custom_kind = TypeKind::Custom("Single".to_string(), None);
 
-    let (offset, ty) = field_layout(&custom_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &custom_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 0);
     assert_eq!(ty, Member::Word(Word::Int(4)));
 
     // Size: 4, aligned to its one field's alignment, 4
     assert_eq!(
-        aggregate_layout(&custom_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &custom_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(4)
     );
 }
@@ -403,19 +520,38 @@ fn test_struct_uniform_fields_no_padding() {
 
     let custom_kind = TypeKind::Custom("Uniform".to_string(), None);
 
-    let (o0, _) = field_layout(&custom_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (o1, _) = field_layout(&custom_kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (o2, _) = field_layout(&custom_kind, 2, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (o0, _) = field_layout(
+        &custom_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (o1, _) = field_layout(
+        &custom_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (o2, _) = field_layout(
+        &custom_kind,
+        2,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(o0, 0);
     assert_eq!(o1, 8);
     assert_eq!(o2, 16);
 
     assert_eq!(
-        aggregate_layout(&custom_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &custom_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(24)
     );
 }
@@ -437,14 +573,34 @@ fn test_struct_worst_case_padding() {
     let custom_kind = TypeKind::Custom("Padded".to_string(), None);
 
     // I8@0, I64@8, I8@16, I64@24
-    let (o0, _) = field_layout(&custom_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (o1, _) = field_layout(&custom_kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (o2, _) = field_layout(&custom_kind, 2, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (o3, _) = field_layout(&custom_kind, 3, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (o0, _) = field_layout(
+        &custom_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (o1, _) = field_layout(
+        &custom_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (o2, _) = field_layout(
+        &custom_kind,
+        2,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (o3, _) = field_layout(
+        &custom_kind,
+        3,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(o0, 0);
     assert_eq!(o1, 8);
     assert_eq!(o2, 16);
@@ -452,8 +608,12 @@ fn test_struct_worst_case_padding() {
 
     // Total = 24 + 8 = 32, max_align = 8 → 32
     assert_eq!(
-        aggregate_layout(&custom_kind, LayoutScope::program(&type_defs), ptr)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &custom_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|layout| layout.size),
         Some(32)
     );
 }
@@ -469,8 +629,13 @@ fn test_struct_out_of_range_field_idx() {
     let custom_kind = TypeKind::Custom("S".to_string(), None);
 
     // Field index 1 names no field, so no offset answers it.
-    let error = field_layout(&custom_kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect_err("an index past the last field has no layout");
+    let error = field_layout(
+        &custom_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect_err("an index past the last field has no layout");
     assert!(
         error.to_string().contains("field index 1 out of range"),
         "unexpected error: {error}"
@@ -504,7 +669,13 @@ fn enum_payload_size(defs: &HashMap<String, TypeDefinition>, name: &str, pointer
     let Some(TypeDefinition::Enum(enum_def)) = defs.get(name) else {
         panic!("`{name}` is no enum of the test's definitions");
     };
-    enum_payload_layout(enum_def, None, LayoutScope::program(defs), pointer).size
+    enum_payload_layout(
+        enum_def,
+        None,
+        LayoutScope::closed(defs, CountedAggregates::SHIPPED),
+        pointer,
+    )
+    .size
 }
 
 #[test]
@@ -525,25 +696,40 @@ fn test_enum_with_payload() {
 
     // Field 0: discriminant at offset 0
     assert_eq!(
-        field_layout(&enum_kind, 0, LayoutScope::program(&type_defs), ptr)
-            .expect("the field has a layout")
-            .0,
+        field_layout(
+            &enum_kind,
+            0,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .expect("the field has a layout")
+        .0,
         0
     );
 
     // Field 1: first payload at offset ptr_size
     assert_eq!(
-        field_layout(&enum_kind, 1, LayoutScope::program(&type_defs), ptr)
-            .expect("the field has a layout")
-            .0,
+        field_layout(
+            &enum_kind,
+            1,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .expect("the field has a layout")
+        .0,
         ptr as i32
     );
 
     // Field 2: second payload at offset 2 * ptr_size
     assert_eq!(
-        field_layout(&enum_kind, 2, LayoutScope::program(&type_defs), ptr)
-            .expect("the field has a layout")
-            .0,
+        field_layout(
+            &enum_kind,
+            2,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .expect("the field has a layout")
+        .0,
         2 * (ptr as i32)
     );
 }
@@ -562,8 +748,13 @@ fn test_enum_all_unit_variants() {
     assert_eq!(enum_payload_size(&type_defs, "Color", ptr), ptr);
 
     // Discriminant at offset 0, an eight-byte word
-    let (offset, ty) = field_layout(&enum_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &enum_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 0);
     assert_eq!(ty, Member::Word(Word::Int(8)));
 }
@@ -598,9 +789,14 @@ fn test_enum_max_payload_wins() {
 
 /// Field `idx` of `kind`'s offset, laid out against `defs`.
 fn enum_field_offset(kind: &TypeKind, idx: usize, defs: &HashMap<String, TypeDefinition>) -> i32 {
-    field_layout(kind, idx, LayoutScope::program(defs), ptr_ty())
-        .expect("the field has a layout")
-        .0
+    field_layout(
+        kind,
+        idx,
+        LayoutScope::closed(defs, CountedAggregates::SHIPPED),
+        ptr_ty(),
+    )
+    .expect("the field has a layout")
+    .0
 }
 
 /// A 128-bit payload widens only the position it sits at: every variant's
@@ -656,7 +852,11 @@ fn test_enum_payload_columns_are_sized_per_position() {
     let ptr = ptr_ty();
     let wide = TypeKind::Custom("Wide".to_string(), None);
     assert_eq!(
-        held_value_layout(&wide, LayoutScope::program(&type_defs)).map(|layout| layout.size),
+        held_value_layout(
+            &wide,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED)
+        )
+        .map(|layout| layout.size),
         Some(128),
         "the payload struct is held as its 128 bytes"
     );
@@ -679,7 +879,12 @@ fn test_enum_payload_layout_names_each_column() {
     let Some(TypeDefinition::Enum(enum_def)) = type_defs.get("Columns") else {
         panic!("the enum is defined");
     };
-    let layout = enum_payload_layout(enum_def, None, LayoutScope::program(&type_defs), ptr_ty());
+    let layout = enum_payload_layout(
+        enum_def,
+        None,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr_ty(),
+    );
     let columns: Vec<(i32, i32)> = layout
         .columns
         .iter()
@@ -699,8 +904,13 @@ fn test_enum_field_past_the_last_column_is_an_internal_error() {
     let enum_kind = TypeKind::Custom("Columns".to_string(), None);
 
     // The enum lays out three columns: the discriminant and two payloads.
-    let error = field_layout(&enum_kind, 3, LayoutScope::program(&type_defs), ptr_ty())
-        .expect_err("an index past the last column has no layout");
+    let error = field_layout(
+        &enum_kind,
+        3,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr_ty(),
+    )
+    .expect_err("an index past the last column has no layout");
     assert!(
         error.contains("field index 3 out of range") && error.contains("at most 3 fields"),
         "unexpected error: {error}"
@@ -735,7 +945,12 @@ fn test_enum_value_of_no_fields_needs_no_bytes() {
     let Some(TypeDefinition::Enum(enum_def)) = type_defs.get("Columns") else {
         panic!("the enum is defined");
     };
-    let layout = enum_payload_layout(enum_def, None, LayoutScope::program(&type_defs), ptr_ty());
+    let layout = enum_payload_layout(
+        enum_def,
+        None,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr_ty(),
+    );
     assert_eq!(layout.value_size(0), Some(0));
     // A payload-less value carries only its discriminant: one word.
     assert_eq!(layout.value_size(1), Some(8));
@@ -751,8 +966,13 @@ fn test_enum_discriminant_is_an_eight_byte_word() {
 
     let enum_kind = TypeKind::Custom("E".to_string(), None);
 
-    let (_, disc_ty) = field_layout(&enum_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (_, disc_ty) = field_layout(
+        &enum_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(
         disc_ty,
         Member::Word(Word::Int(8)),
@@ -776,10 +996,20 @@ fn test_enum_payload_fields_are_pointer_typed() {
 
     // Even though the actual types are I8 and Boolean, a counted enum's
     // payload uses ptr-sized slots
-    let (_, ty1) = field_layout(&enum_kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (_, ty2) = field_layout(&enum_kind, 2, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (_, ty1) = field_layout(
+        &enum_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (_, ty2) = field_layout(
+        &enum_kind,
+        2,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(ty1, Member::Word(Word::Pointer));
     assert_eq!(ty2, Member::Word(Word::Pointer));
 }
@@ -812,7 +1042,12 @@ fn test_class_is_pointer_sized() {
     );
 
     let kind = TypeKind::Custom("MyClass".to_string(), None);
-    assert!(aggregate_layout(&kind, LayoutScope::program(&type_defs), ptr).is_none());
+    assert!(aggregate_layout(
+        &kind,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr
+    )
+    .is_none());
 }
 
 #[test]
@@ -868,12 +1103,27 @@ fn test_class_fields_follow_the_vtable_word() {
 
     let kind = TypeKind::Custom("C".to_string(), None);
 
-    let (o0, t0) = field_layout(&kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (o1, t1) = field_layout(&kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (o2, t2) = field_layout(&kind, 2, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (o0, t0) = field_layout(
+        &kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (o1, t1) = field_layout(
+        &kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (o2, t2) = field_layout(
+        &kind,
+        2,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     // Offsets are relative to the payload pointer (past the 16-byte header);
     // every class keeps its first word for the vtable pointer.
     assert_eq!(o0, ptr as i32);
@@ -905,7 +1155,12 @@ fn test_trait_is_pointer_sized() {
     );
 
     let kind = TypeKind::Custom("MyTrait".to_string(), None);
-    assert!(aggregate_layout(&kind, LayoutScope::program(&type_defs), ptr).is_none());
+    assert!(aggregate_layout(
+        &kind,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr
+    )
+    .is_none());
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -923,10 +1178,20 @@ fn test_generic_typedef_is_pointer_sized() {
     );
 
     let kind = TypeKind::Custom("T".to_string(), None);
-    assert!(aggregate_layout(&kind, LayoutScope::program(&type_defs), ptr).is_none());
+    assert!(aggregate_layout(
+        &kind,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr
+    )
+    .is_none());
 
-    let (offset, ty) = field_layout(&kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 0);
     assert_eq!(ty, Member::Word(Word::Pointer));
 }
@@ -947,7 +1212,12 @@ fn test_alias_to_primitive_resolves() {
 
     let kind = TypeKind::Custom("MyAlias".to_string(), None);
     // An alias of a scalar is held as that scalar, with no aggregate layout.
-    assert!(aggregate_layout(&kind, LayoutScope::program(&type_defs), ptr).is_none());
+    assert!(aggregate_layout(
+        &kind,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr
+    )
+    .is_none());
 }
 
 #[test]
@@ -973,24 +1243,52 @@ fn test_alias_to_struct_resolves_layout() {
 
     // Alias should resolve to the same layout as the struct
     assert_eq!(
-        aggregate_layout(&alias_kind, LayoutScope::program(&type_defs), ptr).map(|l| l.size),
-        aggregate_layout(&direct_kind, LayoutScope::program(&type_defs), ptr).map(|l| l.size)
+        aggregate_layout(
+            &alias_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|l| l.size),
+        aggregate_layout(
+            &direct_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|l| l.size)
     );
 
     // Field layout should match too
-    let (alias_o0, alias_t0) = field_layout(&alias_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (direct_o0, direct_t0) =
-        field_layout(&direct_kind, 0, LayoutScope::program(&type_defs), ptr)
-            .expect("the field has a layout");
+    let (alias_o0, alias_t0) = field_layout(
+        &alias_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (direct_o0, direct_t0) = field_layout(
+        &direct_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(alias_o0, direct_o0);
     assert_eq!(alias_t0, direct_t0);
 
-    let (alias_o1, alias_t1) = field_layout(&alias_kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (direct_o1, direct_t1) =
-        field_layout(&direct_kind, 1, LayoutScope::program(&type_defs), ptr)
-            .expect("the field has a layout");
+    let (alias_o1, alias_t1) = field_layout(
+        &alias_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (direct_o1, direct_t1) = field_layout(
+        &direct_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(alias_o1, direct_o1);
     assert_eq!(alias_t1, direct_t1);
 }
@@ -1017,15 +1315,34 @@ fn test_alias_to_tuple_resolves_layout() {
 
     // Should resolve through to tuple layout
     assert_eq!(
-        aggregate_layout(&alias_kind, LayoutScope::program(&type_defs), ptr).map(|l| l.size),
-        aggregate_layout(&tuple_type, LayoutScope::program(&type_defs), ptr).map(|l| l.size)
+        aggregate_layout(
+            &alias_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|l| l.size),
+        aggregate_layout(
+            &tuple_type,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr
+        )
+        .map(|l| l.size)
     );
 
-    let (alias_o0, alias_t0) = field_layout(&alias_kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
-    let (direct_o0, direct_t0) =
-        field_layout(&tuple_type, 0, LayoutScope::program(&type_defs), ptr)
-            .expect("the field has a layout");
+    let (alias_o0, alias_t0) = field_layout(
+        &alias_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
+    let (direct_o0, direct_t0) = field_layout(
+        &tuple_type,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(alias_o0, direct_o0);
     assert_eq!(alias_t0, direct_t0);
 }
@@ -1042,15 +1359,30 @@ fn test_unknown_custom_type_fallback() {
     let kind = TypeKind::Custom("NonExistent".to_string(), None);
 
     // Falls back to pointer-sized
-    assert!(aggregate_layout(&kind, LayoutScope::program(&type_defs), ptr).is_none());
+    assert!(aggregate_layout(
+        &kind,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr
+    )
+    .is_none());
 
-    let (offset, ty) = field_layout(&kind, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset, ty) = field_layout(
+        &kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset, 0);
     assert_eq!(ty, Member::Word(Word::Pointer));
 
-    let (offset1, _) = field_layout(&kind, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (offset1, _) = field_layout(
+        &kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(offset1, ptr as i32);
 }
 
@@ -1064,24 +1396,44 @@ fn test_non_aggregate_types_use_pointer_slots() {
     let ptr = ptr_ty();
 
     // Primitive types hitting the wildcard arm
-    let (o0, t0) = field_layout(&TypeKind::I32, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (o0, t0) = field_layout(
+        &TypeKind::I32,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(o0, 0);
     assert_eq!(t0, Member::Word(Word::Pointer));
 
-    let (o1, t1) = field_layout(&TypeKind::I32, 1, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (o1, t1) = field_layout(
+        &TypeKind::I32,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(o1, ptr as i32);
     assert_eq!(t1, Member::Word(Word::Pointer));
 
     // String type
-    let (o0, _) = field_layout(&TypeKind::String, 0, LayoutScope::program(&type_defs), ptr)
-        .expect("the field has a layout");
+    let (o0, _) = field_layout(
+        &TypeKind::String,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    )
+    .expect("the field has a layout");
     assert_eq!(o0, 0);
 
     // Collection types also hit the wildcard
     let list_kind = TypeKind::List(Box::new(create_type_expr(TypeKind::I32)));
-    assert!(aggregate_layout(&list_kind, LayoutScope::program(&type_defs), ptr).is_none());
+    assert!(aggregate_layout(
+        &list_kind,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr
+    )
+    .is_none());
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1100,18 +1452,32 @@ fn test_layout_with_32bit_pointers() {
     ]);
 
     // A tuple of scalars is held as its bytes, whatever the pointer width.
-    let (o0, _) = field_layout(&tuple_kind, 0, LayoutScope::program(&type_defs), ptr32)
-        .expect("the field has a layout");
-    let (o1, _) = field_layout(&tuple_kind, 1, LayoutScope::program(&type_defs), ptr32)
-        .expect("the field has a layout");
+    let (o0, _) = field_layout(
+        &tuple_kind,
+        0,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr32,
+    )
+    .expect("the field has a layout");
+    let (o1, _) = field_layout(
+        &tuple_kind,
+        1,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr32,
+    )
+    .expect("the field has a layout");
     assert_eq!(o0, 0);
     assert_eq!(o1, 4); // I32 alignment = 4, offset 1 → 4
 
     // Allocated as a tuple: count@0 (4) + I8@4 (1) + I32@8 (4) = 12,
     // max_align=max(4,1,4)=4, align_to(12,4)=12
     assert_eq!(
-        aggregate_layout(&tuple_kind, LayoutScope::program(&type_defs), ptr32)
-            .map(|layout| layout.size),
+        aggregate_layout(
+            &tuple_kind,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr32
+        )
+        .map(|layout| layout.size),
         Some(12)
     );
 }
@@ -1133,7 +1499,12 @@ fn test_enum_layout_with_32bit_pointers() {
     let Some(TypeDefinition::Enum(enum_def)) = type_defs.get("Opt") else {
         panic!("the enum is defined");
     };
-    let layout = enum_payload_layout(enum_def, None, LayoutScope::program(&type_defs), ptr32);
+    let layout = enum_payload_layout(
+        enum_def,
+        None,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr32,
+    );
     let offsets: Vec<i32> = layout.columns.iter().map(|column| column.offset).collect();
     assert_eq!(offsets, vec![0, 4]);
 }
@@ -1195,7 +1566,12 @@ fn class_payload_size_covers_every_field_including_inherited_ones() {
         )),
     );
 
-    let layout = class_payload_layout("Child", None, LayoutScope::program(&type_defs), ptr);
+    let layout = class_payload_layout(
+        "Child",
+        None,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    );
 
     assert_eq!(
         layout.fields.len(),
@@ -1209,8 +1585,13 @@ fn class_payload_size_covers_every_field_including_inherited_ones() {
 
     let kind = TypeKind::Custom("Child".to_string(), None);
     for index in 0..layout.fields.len() {
-        let (offset, member) = field_layout(&kind, index, LayoutScope::program(&type_defs), ptr)
-            .expect("the field has a layout");
+        let (offset, member) = field_layout(
+            &kind,
+            index,
+            LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+            ptr,
+        )
+        .expect("the field has a layout");
         let word = member.word().expect("a scalar class field is a word");
         assert_eq!(
             (offset, Member::Word(word)),
@@ -1241,8 +1622,18 @@ fn a_base_field_sits_where_it_does_in_a_subclass_that_dispatches() {
     child.traits = vec!["Named".to_string()];
     type_defs.insert("Child".to_string(), TypeDefinition::Class(child));
 
-    let base = class_payload_layout("Base", None, LayoutScope::program(&type_defs), ptr);
-    let child = class_payload_layout("Child", None, LayoutScope::program(&type_defs), ptr);
+    let base = class_payload_layout(
+        "Base",
+        None,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    );
+    let child = class_payload_layout(
+        "Child",
+        None,
+        LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED),
+        ptr,
+    );
 
     assert_eq!(base.fields[0], child.fields[0]);
     assert_eq!(base.fields[0].0, ptr as i32);
@@ -1258,8 +1649,13 @@ fn test_optional_field_layout_refuses_an_optional_with_no_box() {
         TypeDefinition::Class(make_class("Node", None, vec![("v", TypeKind::Int)])),
     )]);
     let pointer = TypeKind::Option(Box::new(t(node)));
-    let error = field_layout(&pointer, 0, LayoutScope::program(&defs), ptr_ty())
-        .expect_err("a nullable-pointer optional has no payload offset");
+    let error = field_layout(
+        &pointer,
+        0,
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+        ptr_ty(),
+    )
+    .expect_err("a nullable-pointer optional has no payload offset");
     assert!(
         error.to_string().contains("no box to hold the payload"),
         "unexpected error: {error}"
@@ -1267,16 +1663,26 @@ fn test_optional_field_layout_refuses_an_optional_with_no_box() {
 
     let boxed = TypeKind::Option(Box::new(t(pointer.clone())));
     assert_eq!(
-        field_layout(&boxed, 0, LayoutScope::program(&defs), ptr_ty())
-            .expect("a boxed optional has a payload slot"),
+        field_layout(
+            &boxed,
+            0,
+            LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+            ptr_ty()
+        )
+        .expect("a boxed optional has a payload slot"),
         word(0, Word::Pointer)
     );
 
     // An optional held as its bytes holds its payload beside its tag.
     let inline = TypeKind::Option(Box::new(t(TypeKind::Int)));
     assert_eq!(
-        field_layout(&inline, 0, LayoutScope::program(&defs), ptr_ty())
-            .expect("an inline optional has a payload beside its tag"),
+        field_layout(
+            &inline,
+            0,
+            LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+            ptr_ty()
+        )
+        .expect("an inline optional has a payload beside its tag"),
         word(8, Word::Int(8))
     );
 }
@@ -1289,8 +1695,12 @@ fn optional_box(
     pointer: u32,
 ) -> (Vec<(i32, Member)>, u32) {
     let optional = TypeKind::Option(Box::new(t(payload)));
-    let layout = boxed_optional_layout(&optional, LayoutScope::program(defs), pointer)
-        .expect("the optional has a box");
+    let layout = boxed_optional_layout(
+        &optional,
+        LayoutScope::closed(defs, CountedAggregates::SHIPPED),
+        pointer,
+    )
+    .expect("the optional has a box");
     (layout.fields, layout.size)
 }
 
@@ -1342,7 +1752,7 @@ fn an_optional_box_of_a_struct_held_as_its_bytes_holds_the_bytes_inline() {
             TypeDefinition::Struct(make_struct(vec![("a", TypeKind::I8), ("b", TypeKind::I8)])),
         ),
     ]);
-    let scope = LayoutScope::program(&defs);
+    let scope = LayoutScope::closed(&defs, CountedAggregates::SHIPPED);
     let triple = TypeKind::Custom("Triple".to_string(), None);
     let triple_bytes = held_value_layout(&triple, scope).expect("the struct is held as bytes");
     assert_eq!(triple_bytes.size, 12);
@@ -1386,7 +1796,7 @@ fn an_optional_with_no_box_has_no_box_layout() {
         "Node".to_string(),
         TypeDefinition::Class(make_class("Node", None, vec![("v", TypeKind::Int)])),
     )]);
-    let scope = LayoutScope::program(&defs);
+    let scope = LayoutScope::closed(&defs, CountedAggregates::SHIPPED);
     let pointer = TypeKind::Option(Box::new(t(TypeKind::Custom("Node".to_string(), None))));
     let error = boxed_optional_layout(&pointer, scope, ptr_ty())
         .err()
@@ -1413,12 +1823,21 @@ fn an_optional_is_sized_as_its_box_or_its_pointer() {
     )]);
     let wide = TypeKind::Option(Box::new(t(TypeKind::I128)));
     assert_eq!(
-        boxed_optional_layout(&wide, LayoutScope::program(&defs), ptr_ty())
-            .map(|layout| layout.size),
+        boxed_optional_layout(
+            &wide,
+            LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+            ptr_ty()
+        )
+        .map(|layout| layout.size),
         Ok(16)
     );
     let pointer = TypeKind::Option(Box::new(t(TypeKind::Custom("Node".to_string(), None))));
-    assert!(boxed_optional_layout(&pointer, LayoutScope::program(&defs), ptr_ty()).is_err());
+    assert!(boxed_optional_layout(
+        &pointer,
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+        ptr_ty()
+    )
+    .is_err());
 }
 
 #[test]
@@ -1440,10 +1859,20 @@ fn test_generic_alias_field_layout_is_its_template_at_its_arguments() {
         Some(vec![create_type_expr(tuple.clone())]),
     );
     assert_eq!(
-        field_layout(&aliased, 1, LayoutScope::program(&defs), ptr_ty())
-            .expect("the alias has a layout"),
-        field_layout(&tuple, 1, LayoutScope::program(&defs), ptr_ty())
-            .expect("the tuple has a layout"),
+        field_layout(
+            &aliased,
+            1,
+            LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+            ptr_ty()
+        )
+        .expect("the alias has a layout"),
+        field_layout(
+            &tuple,
+            1,
+            LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+            ptr_ty()
+        )
+        .expect("the tuple has a layout"),
     );
 }
 
@@ -1462,6 +1891,7 @@ fn built_layout(kind: &TypeKind, scope: LayoutScope<'_>) -> (Vec<(i32, Member)>,
         .map(|field| {
             let member = match &field.repr {
                 FieldRepr::Scalar(scalar) => Member::Word(Word::of_scalar(*scalar)),
+                FieldRepr::Counted => Member::Word(Word::Pointer),
                 FieldRepr::Value(inner) => Member::Inline(inner.clone()),
                 FieldRepr::OptionTag => panic!("no struct or tuple field is an optional's tag"),
                 FieldRepr::Overlay(_) => panic!("no struct or tuple field is an enum's column"),
@@ -1478,21 +1908,27 @@ fn word(offset: i32, word: Word) -> (i32, Member) {
 }
 
 /// Asserts that the layout a struct or tuple of `kind` is built with places
-/// every field exactly where `field_layout` reads it from, and returns it.
+/// every field exactly where `field_layout` reads it from, in a program
+/// holding its counted aggregates either way, and returns the one programs
+/// are compiled with.
 fn built_layout_agrees_with_reads(
     kind: &TypeKind,
     defs: &HashMap<String, TypeDefinition>,
 ) -> (Vec<(i32, Member)>, u32) {
-    let scope = LayoutScope::program(defs);
-    let layout = built_layout(kind, scope);
-    for (index, placed) in layout.0.iter().enumerate() {
-        let read = field_layout(kind, index, scope, ptr_ty()).expect("the field has a layout");
-        assert_eq!(
-            *placed, read,
-            "field {index} of {kind:?} is built apart from where it is read"
-        );
-    }
-    layout
+    let checked = |aggregates| {
+        let scope = LayoutScope::closed(defs, aggregates);
+        let layout = built_layout(kind, scope);
+        for (index, placed) in layout.0.iter().enumerate() {
+            let read = field_layout(kind, index, scope, ptr_ty()).expect("the field has a layout");
+            assert_eq!(
+                *placed, read,
+                "field {index} of {kind:?} is built apart from where it is read, {aggregates:?}"
+            );
+        }
+        layout
+    };
+    checked(CountedAggregates::Inline);
+    checked(CountedAggregates::SHIPPED)
 }
 
 fn mixed_widths() -> StructDefinition {
@@ -1555,8 +1991,11 @@ fn a_nested_struct_field_is_built_inline_where_it_is_read() {
     ]);
     let kind = TypeKind::Custom("Outer".to_string(), None);
     let mixed = TypeKind::Custom("Mixed".to_string(), None);
-    let inner_layout = held_value_layout(&mixed, LayoutScope::program(&defs))
-        .expect("a struct of scalars is held as its bytes");
+    let inner_layout = held_value_layout(
+        &mixed,
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+    )
+    .expect("a struct of scalars is held as its bytes");
     // `inner` sits inline, all 24 bytes of it, read as the address of them.
     assert_eq!(
         built_layout_agrees_with_reads(&kind, &defs),
@@ -1649,7 +2088,7 @@ fn only_a_struct_tuple_or_vector_has_an_aggregate_layout() {
         "C".to_string(),
         TypeDefinition::Class(make_class("C", None, vec![("x", TypeKind::Int)])),
     )]);
-    let scope = LayoutScope::program(&defs);
+    let scope = LayoutScope::closed(&defs, CountedAggregates::SHIPPED);
     for kind in [
         TypeKind::Custom("C".to_string(), None),
         TypeKind::Custom("Unknown".to_string(), None),
@@ -1690,7 +2129,7 @@ fn test_held_enum_offsets_are_the_enum_columns() {
             ("Pair".to_string(), TypeDefinition::Struct(pair.clone())),
             ("E".to_string(), TypeDefinition::Enum(enum_def.clone())),
         ]);
-        let scope = LayoutScope::program(&type_defs);
+        let scope = LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED);
         let kind = TypeKind::Custom("E".to_string(), None);
         let held = held_value_layout(&kind, scope).expect("the enum is held as its bytes");
         let columns = enum_payload_layout(&enum_def, None, scope, ptr_ty());
@@ -1724,7 +2163,7 @@ fn test_held_enum_columns_are_read_as_their_members() {
         ("Pair".to_string(), TypeDefinition::Struct(pair)),
         ("E".to_string(), TypeDefinition::Enum(enum_def)),
     ]);
-    let scope = LayoutScope::program(&type_defs);
+    let scope = LayoutScope::closed(&type_defs, CountedAggregates::SHIPPED);
     let kind = TypeKind::Custom("E".to_string(), None);
     let member = |index| field_layout(&kind, index, scope, ptr).map(|(_, member)| member);
     assert!(matches!(member(1), Ok(Member::Word(Word::Pointer))));

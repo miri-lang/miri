@@ -14,6 +14,7 @@ use miri::mir::type_facts::{
     GenericDefinition, StructDefinition, TypeDefinition, TypeFacts,
 };
 use miri::type_checker::context::{AliasDefinition, TraitDefinition};
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{BTreeMap, HashMap};
 
 fn ty(kind: TypeKind) -> Type {
@@ -104,7 +105,14 @@ fn alias_to(kind: TypeKind) -> TypeDefinition {
 fn facts_of(source: &str, registry: HashMap<String, Vec<Vec<Type>>>) -> TypeFacts {
     let result = type_checker_result(source);
     let definitions = result.type_checker.type_definitions().clone();
-    TypeFacts::new(definitions, registry, Default::default(), []).unwrap()
+    TypeFacts::new(
+        definitions,
+        CountedAggregates::SHIPPED,
+        registry,
+        Default::default(),
+        [],
+    )
+    .unwrap()
 }
 
 /// The counted fields a struct or class drop plan releases, by index and kind.
@@ -263,7 +271,14 @@ fn the_shared_thunk_of_a_generic_class_a_value_reaches_runs_its_hook() {
         Some(vec![type_expr(parameter("T").kind)]),
     );
     body.new_local(LocalDecl::new(ty(open_box), Span::default()));
-    let facts = TypeFacts::new(definitions, HashMap::new(), Default::default(), [&body]).unwrap();
+    let facts = TypeFacts::new(
+        definitions,
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [&body],
+    )
+    .unwrap();
 
     let shared = facts.drop_plan("Box", None).unwrap();
     assert!(
@@ -275,7 +290,14 @@ fn the_shared_thunk_of_a_generic_class_a_value_reaches_runs_its_hook() {
 /// The counted payloads the shared drop thunk of the enum `shape` releases.
 fn released_payloads(shape: EnumDefinition) -> Vec<(usize, Vec<(usize, TypeKind)>)> {
     let table = defs([("Shape", TypeDefinition::Enum(shape))]);
-    let facts = TypeFacts::new(table, HashMap::new(), Default::default(), []).unwrap();
+    let facts = TypeFacts::new(
+        table,
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [],
+    )
+    .unwrap();
     released_variants(facts.drop_plan("Shape", None).unwrap())
 }
 
@@ -636,4 +658,30 @@ fn a_box_recurses_at_a_recursive_argument_only_through_a_cycle_it_is_on() {
 fn the_shared_thunk_of_a_generic_class_may_recurse() {
     let source = format!("class Box<T>\n    var value T\n{MAIN}");
     assert!(may_recurse(&source, "Box"));
+}
+
+/// A class field holding a struct's own bytes is released by its members in
+/// place, so the plan names the field at the struct's type, beside the
+/// counted fields.
+#[test]
+fn a_class_releases_the_members_of_an_inline_field() {
+    let result = type_checker_result(
+        "struct Record\n    name String\n    count int\n\nclass C\n    var id int\n    var r Record\n\nfn main()\n    return\n",
+    );
+    let definitions = result.type_checker.type_definitions().clone();
+    for aggregates in [CountedAggregates::Blocks, CountedAggregates::Inline] {
+        let facts = TypeFacts::new(
+            definitions.clone(),
+            aggregates,
+            HashMap::new(),
+            Default::default(),
+            [],
+        )
+        .unwrap();
+        let plan = facts.drop_plan("C", None).unwrap();
+        assert_eq!(
+            released_fields(plan),
+            vec![(1, TypeKind::Custom("Record".into(), None))]
+        );
+    }
 }

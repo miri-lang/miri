@@ -423,6 +423,7 @@ impl Machine<'_> {
             | ReleasePlan::String
             | ReleasePlan::Named { .. }
             | ReleasePlan::Closure
+            | ReleasePlan::Inline { .. }
             | ReleasePlan::Block => {
                 return Err(at.fault(format!("{plan:?} planned for a collection")))
             }
@@ -449,8 +450,9 @@ impl Machine<'_> {
                 header_word(address, abi::ELEMENTS_LEN),
             )
         };
+        let width = slot_width(body, kind);
         for position in 0..length {
-            let address = slot_address(data, (position, u64::from(POINTER)), at)?;
+            let address = slot_address(data, (position, width), at)?;
             self.release_member(body, kind, address, at)?;
         }
         Ok(())
@@ -473,12 +475,13 @@ impl Machine<'_> {
                 header_word(address, abi::MAP_CAPACITY),
             )
         };
+        let width = slot_width(body, kind);
         for slot in 0..capacity {
             let state = slot_address(states, (slot, 1), at)?;
             // SAFETY: the states array holds one byte per slot of the map,
             // and this one was checked to lie where memory can.
             if unsafe { std::ptr::read(state as *const u8) } & abi::MAP_SLOT_OCCUPIED != 0 {
-                let value = slot_address(values, (slot, u64::from(POINTER)), at)?;
+                let value = slot_address(values, (slot, width), at)?;
                 self.release_member(body, kind, value, at)?;
             }
         }

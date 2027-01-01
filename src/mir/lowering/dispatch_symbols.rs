@@ -28,6 +28,7 @@ use crate::type_checker::context::{
 };
 use crate::type_checker::thunk_methods::{thunk_body, ThunkQuestion};
 use crate::type_checker::utils::has_drop_hook;
+use crate::type_checker::value_class::LayoutScope;
 pub use crate::type_checker::vtable_selectors::collect_vtable_methods;
 use crate::type_checker::vtable_selectors::{class_fills, trait_hierarchy, DispatchTable};
 use crate::type_checker::TypeChecker;
@@ -153,13 +154,10 @@ fn defaulted_method_names<'td>(
 impl VtableInstance {
     /// Every method this vtable has a slot for, with the symbol the slot names
     /// when it is filled, in the order [`collect_vtable_methods`] lists them.
-    pub fn slot_targets<'td>(
-        &self,
-        type_defs: &'td HashMap<String, TypeDefinition>,
-    ) -> Vec<(&'td str, Option<Symbol>)> {
-        collect_vtable_methods(self.class(), type_defs)
+    pub fn slot_targets<'td>(&self, scope: LayoutScope<'td>) -> Vec<(&'td str, Option<Symbol>)> {
+        collect_vtable_methods(self.class(), scope.definitions)
             .into_iter()
-            .map(|method| (method, self.slot_target(method, type_defs)))
+            .map(|method| (method, self.slot_target(method, scope)))
             .collect()
     }
 
@@ -179,7 +177,8 @@ impl VtableInstance {
                 let slots = (roots.into_iter())
                     .filter_map(|root| layout.slot(root, method))
                     .collect();
-                (method, self.slot_target(method, type_defs), slots)
+                let target = self.slot_target(method, type_checker.layout_scope());
+                (method, target, slots)
             })
             .collect()
     }
@@ -188,14 +187,10 @@ impl VtableInstance {
     /// static call on the instantiation names where one is compiled per
     /// instantiation, else what [`resolve_vtable_method`] resolves for the
     /// class. `None` when nothing in the chain gives the method a body.
-    fn slot_target(
-        &self,
-        method_name: &str,
-        type_defs: &HashMap<String, TypeDefinition>,
-    ) -> Option<Symbol> {
-        instantiated_callee(type_defs, self.class(), self.args(), method_name)
+    fn slot_target(&self, method_name: &str, scope: LayoutScope<'_>) -> Option<Symbol> {
+        instantiated_callee(scope, self.class(), self.args(), method_name)
             .map(|callee| callee.symbol)
-            .or_else(|| resolve_vtable_method(self.class(), method_name, type_defs))
+            .or_else(|| resolve_vtable_method(self.class(), method_name, scope.definitions))
     }
 }
 
@@ -308,11 +303,11 @@ pub fn drop_hook_symbol(
 pub fn instantiated_drop_hook_symbol(
     type_name: &str,
     args: Option<&[Type]>,
-    type_defs: &HashMap<String, TypeDefinition>,
+    scope: LayoutScope<'_>,
 ) -> Option<Symbol> {
-    let shared = drop_hook_symbol(type_name, type_defs)?;
+    let shared = drop_hook_symbol(type_name, scope.definitions)?;
     let instantiated = args
-        .and_then(|args| instantiated_callee(type_defs, type_name, args, DROP_HOOK_NAME))
+        .and_then(|args| instantiated_callee(scope, type_name, args, DROP_HOOK_NAME))
         .map(|callee| callee.symbol);
     Some(instantiated.unwrap_or(shared))
 }
@@ -329,13 +324,13 @@ pub fn clone_method_symbol(type_name: &str, type_defs: &HashMap<String, TypeDefi
 /// instance's drop thunk runs the shared drop hook and which instance's
 /// element thunk calls a shared element method.
 pub fn instance_runs_shared_body(
-    type_defs: &HashMap<String, TypeDefinition>,
+    scope: LayoutScope<'_>,
     type_name: &str,
     args: &[Type],
     method_name: &str,
 ) -> bool {
-    let shared = method_symbol(type_defs, type_name, method_name);
-    instantiated_callee(type_defs, type_name, args, method_name)
+    let shared = method_symbol(scope.definitions, type_name, method_name);
+    instantiated_callee(scope, type_name, args, method_name)
         .is_none_or(|callee| callee.symbol == shared)
 }
 

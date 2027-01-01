@@ -40,6 +40,7 @@ use crate::mir::rvalue::{AggregateKind, BinOp, Rvalue};
 use crate::mir::statement::{Statement, StatementKind};
 use crate::mir::symbol::Symbol;
 use crate::mir::terminator::TerminatorKind;
+use crate::mir::value_arguments::end_owning_copies;
 use crate::mir::{Body, LocalDecl, Operand, Place};
 use std::collections::HashMap;
 
@@ -297,8 +298,13 @@ pub fn conform_optional_operands(bodies: &mut [(Symbol, Body)]) {
 /// Seams are settled last first, so the writes inserted ahead of one never
 /// move a statement a later one names. Two seams in one statement both write
 /// ahead of it: the consumer then sits past every write made for it so far.
+///
+/// A local written here whose bytes hold counted members owns them, and its
+/// storage ends once the consumer has read it: past the statement, or where
+/// the call returns to.
 fn conform_body(body: &mut Body, found: Vec<Unconformed>) {
     let mut written_ahead: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut handed_to_calls: Vec<(usize, Vec<Place>)> = Vec::new();
     for item in found.into_iter().rev() {
         if retype_placeholder_temp(body, &item) {
             continue;
@@ -306,6 +312,7 @@ fn conform_body(body: &mut Body, found: Vec<Unconformed>) {
         let span = body.span;
         let (writes, local) = conformed_local(body, &item.operand, &item.slot, span);
         let count = writes.len();
+        let owners = owning_locals(body, &writes);
         let (block, index, seam) = match item.seam {
             Seam::Statement {
                 block,
@@ -318,10 +325,19 @@ fn conform_body(body: &mut Body, found: Vec<Unconformed>) {
                     statement: statement + *ahead + count,
                     operand,
                 };
+                let past = statement + *ahead + 1;
                 *ahead += count;
+                let ends = owners.into_iter().map(|owner| Statement {
+                    kind: StatementKind::storage_dead(owner),
+                    span,
+                });
+                body.basic_blocks[block].statements.splice(past..past, ends);
                 (block, statement, consumer)
             }
             Seam::Argument { block, argument } => {
+                if !owners.is_empty() {
+                    handed_to_calls.push((block, owners));
+                }
                 let end = body.basic_blocks[block].statements.len();
                 (block, end, Seam::Argument { block, argument })
             }
@@ -333,6 +349,21 @@ fn conform_body(body: &mut Body, found: Vec<Unconformed>) {
         }
         replace_operand(body, &seam, Operand::Copy(local));
     }
+    end_owning_copies(body, handed_to_calls);
+}
+
+/// The locals `writes` assigns whose bytes hold counted members.
+fn owning_locals(body: &Body, writes: &[Statement]) -> Vec<Place> {
+    (writes.iter())
+        .filter_map(|write| {
+            let StatementKind::Assign(dest, _) = &write.kind else {
+                return None;
+            };
+            Some(dest)
+        })
+        .filter(|dest| body.holds_counted_local(dest.local))
+        .cloned()
+        .collect()
 }
 
 /// Build the placeholder temp `item` reads straight at its slot's type, when

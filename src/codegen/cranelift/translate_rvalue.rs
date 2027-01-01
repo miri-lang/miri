@@ -1340,7 +1340,8 @@ impl<'a> FunctionTranslator<'a> {
                                 type_ctx.layout_scope(),
                             ) {
                                 crate::mir::type_facts::SlotRelease::Word => true,
-                                crate::mir::type_facts::SlotRelease::Nothing => false,
+                                crate::mir::type_facts::SlotRelease::Members
+                                | crate::mir::type_facts::SlotRelease::Nothing => false,
                             };
                             if crate::mir::instantiation::is_open_parameter(
                                 &kind,
@@ -3296,6 +3297,9 @@ impl<'a> FunctionTranslator<'a> {
                 })
             }
             FieldRepr::Value(inner) => Self::held_value_equality(builder, lhs, rhs, inner, at),
+            FieldRepr::Counted => {
+                Err(crate::codegen::cranelift::value_locals::uncompiled_counted_member())
+            }
             FieldRepr::OptionTag => Ok(builder.ins().iconst(cranelift_codegen::ir::types::I8, 1)),
             FieldRepr::Overlay(_) => Err(CodegenError::Internal(
                 "an enum's payload column is compared apart from its tag".to_string(),

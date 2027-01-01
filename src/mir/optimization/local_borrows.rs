@@ -154,7 +154,7 @@ use crate::mir::option_layout::{is_nullable_pointer_optional, OptionalLayers};
 use crate::mir::place::PlaceContext;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
-use crate::mir::type_facts::unsharing::{is_copied_on_write, rebuilt_place};
+use crate::mir::type_facts::unsharing::{is_copied_on_entry, rebuilt_place};
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
@@ -917,7 +917,7 @@ fn is_plain_value(body: &Body, local: Local) -> bool {
 /// a device buffer.
 fn is_root(body: &Body, root: Local, managed_locals: &HashSet<Local>) -> bool {
     let is_counted = if is_parameter(body, root) {
-        body.is_counted_local(root)
+        body.holds_counted_local(root)
     } else {
         root.0 > body.arg_count && managed_locals.contains(&root)
     };
@@ -973,7 +973,7 @@ fn refused_locals(
         .flat_map(|(&local, sources)| sources.iter().map(move |(site, _)| (local, *site)))
         .collect();
     let is_reference = |local: Local| is_reference_by_design(body, &ctx.local_decls[local.0].ty);
-    let is_copied = |local: Local| is_copied_on_write(body, &ctx.local_decls[local.0].ty);
+    let is_copied = |local: Local| is_copied_on_entry(body, &ctx.local_decls[local.0].ty);
     let mut refused = HashSet::new();
     for (block, data) in body.basic_blocks.iter().enumerate() {
         for (index, statement) in data.statements.iter().enumerate() {
@@ -2131,7 +2131,7 @@ fn hands_a_word(body: &Body, types: &PlaceTypes, arg: &Operand) -> bool {
     !place.projection.is_empty()
         && types
             .declared(place)
-            .is_some_and(|ty| !body.is_counted(&ty.kind) && body.value_layout(&ty.kind).is_none())
+            .is_some_and(|ty| !body.is_block(&ty.kind) && body.value_layout(&ty.kind).is_none())
 }
 
 /// Whether `terminator` is a direct call to a function or method of the

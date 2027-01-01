@@ -183,7 +183,7 @@ pub(crate) fn member_read_as<'l>(
     let is_read_as = |member: &&FieldRepr| match member {
         FieldRepr::Value(layout) => held.as_ref() == Some(layout),
         FieldRepr::Scalar(scalar) => held.is_none() && scalar_type(*scalar) == loaded,
-        FieldRepr::OptionTag | FieldRepr::Overlay(_) => false,
+        FieldRepr::Counted | FieldRepr::OptionTag | FieldRepr::Overlay(_) => false,
     };
     members.iter().find(is_read_as).ok_or_else(|| {
         CodegenError::Internal(format!(
@@ -202,7 +202,10 @@ pub(crate) fn projected_column_value<'l>(
 ) -> Result<&'l ValueLayout, CodegenError> {
     let mut values = members.iter().filter_map(|member| match member {
         FieldRepr::Value(layout) => Some(layout),
-        FieldRepr::Scalar(_) | FieldRepr::OptionTag | FieldRepr::Overlay(_) => None,
+        FieldRepr::Scalar(_)
+        | FieldRepr::Counted
+        | FieldRepr::OptionTag
+        | FieldRepr::Overlay(_) => None,
     });
     match (values.next(), values.next()) {
         (Some(layout), None) => Ok(layout),

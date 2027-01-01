@@ -250,7 +250,12 @@ fn call_target(terminator: &Terminator) -> Option<BasicBlock> {
 /// End the storage of `places` where the call ending `block` returns to: at
 /// the top of its target when the call is the target's only way in, and in a
 /// block of their own between the two otherwise.
-fn end_after_call(body: &mut Body, block: usize, places: Vec<Place>, predecessors: &[usize]) {
+pub(crate) fn end_after_call(
+    body: &mut Body,
+    block: usize,
+    places: Vec<Place>,
+    predecessors: &[usize],
+) {
     let Some(terminator) = body
         .basic_blocks
         .get(block)

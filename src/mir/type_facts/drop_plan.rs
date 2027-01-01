@@ -53,8 +53,10 @@ impl Release {
     }
 }
 
-/// One counted member a drop thunk releases: its position, and the type the
-/// instance stores it at.
+/// One member a drop thunk releases: its position, and the type the instance
+/// stores it at. A counted word is released as that type; a value whose bytes
+/// the slot holds is released in place, by the plan of its type
+/// ([`super::ReleasePlan::Inline`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CountedSlot {
     /// The field's position among the type's fields, or the payload's
@@ -115,15 +117,15 @@ impl DropPlan {
 /// arguments are open or unbound ([`SharedDropReach`]), which stores nothing
 /// concrete there, so such a field is skipped.
 pub(crate) fn drop_plan(
-    definitions: &HashMap<String, TypeDefinition>,
+    scope: LayoutScope<'_>,
     (reach, shared_reach): (&HeldReach<'_>, &SharedDropReach),
     name: &str,
     args: Option<&[Type]>,
 ) -> DropPlan {
-    let open = thunk_open_parameters(definitions, name, args);
+    let open = thunk_open_parameters(scope.definitions, name, args);
     DropPlan {
-        hook: thunk_hook(definitions, shared_reach, name, args),
-        members: dropped_members_in(definitions, name, args, &open),
+        hook: thunk_hook(scope, shared_reach, name, args),
+        members: dropped_members_in(scope.opening(&open), name, args),
         may_recurse: reach.may_recurse(name, args),
     }
 }
@@ -133,31 +135,30 @@ pub(crate) fn drop_plan(
 /// released through it: that hook reads the class's parameters open and is
 /// compiled only there, and a thunk no value reaches runs nothing.
 fn thunk_hook(
-    definitions: &HashMap<String, TypeDefinition>,
+    scope: LayoutScope<'_>,
     shared_reach: &SharedDropReach,
     name: &str,
     args: Option<&[Type]>,
 ) -> Option<Symbol> {
     let is_generic_class = matches!(
-        definitions.get(name),
+        scope.definitions.get(name),
         Some(TypeDefinition::Class(class_def)) if class_def.generics.is_some()
     );
     if args.is_none() && is_generic_class && !shared_reach.runs_shared_thunk(name) {
         return None;
     }
-    crate::mir::lowering::dispatch_symbols::instantiated_drop_hook_symbol(name, args, definitions)
+    crate::mir::lowering::dispatch_symbols::instantiated_drop_hook_symbol(name, args, scope)
 }
 
 /// The counted members to release of a `name` value at `args` in code that
-/// leaves the parameters `open` unbound: what a drop thunk releases, read
+/// leaves the parameters `scope` leaves open unbound: what a drop thunk releases, read
 /// where the value is released rather than inside the thunk.
 pub(crate) fn dropped_members_in(
-    definitions: &HashMap<String, TypeDefinition>,
+    scope: LayoutScope<'_>,
     name: &str,
     args: Option<&[Type]>,
-    open: &HashSet<String>,
 ) -> DroppedMembers {
-    let scope = LayoutScope::new(definitions, open);
+    let definitions = scope.definitions;
     let is_generic = definitions
         .get(name)
         .and_then(TypeDefinition::generics)
@@ -171,7 +172,7 @@ pub(crate) fn dropped_members_in(
     let counted = |index: usize, ty: Type| {
         let skipped = is_generic && is_unresolved_element(&ty.kind, definitions);
         let is_released = match slot_release(&ty.kind, scope) {
-            SlotRelease::Word => !skipped,
+            SlotRelease::Word | SlotRelease::Members => !skipped,
             SlotRelease::Nothing => false,
         };
         is_released.then_some(CountedSlot { index, ty })

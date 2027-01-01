@@ -5,7 +5,7 @@ use miri::ast::expression::ExpressionKind;
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{Type, TypeKind};
 use miri::error::syntax::Span;
-use miri::type_checker::value_class::{slot_release, LayoutScope, SlotRelease};
+use miri::type_checker::value_class::{slot_release, CountedAggregates, LayoutScope, SlotRelease};
 use std::collections::HashMap;
 
 fn expr_ty(kind: TypeKind) -> TypeArgument {
@@ -19,7 +19,7 @@ fn expr_ty(kind: TypeKind) -> TypeArgument {
 #[test]
 fn a_slot_holding_a_heap_value_is_counted() {
     let definitions = HashMap::new();
-    let scope = LayoutScope::program(&definitions);
+    let scope = LayoutScope::closed(&definitions, CountedAggregates::SHIPPED);
     let int_expr = Box::new(expr_ty(TypeKind::Int));
     let class = TypeKind::Custom("MyClass".to_string(), None);
     assert_eq!(slot_release(&TypeKind::String, scope), SlotRelease::Word);
@@ -46,7 +46,7 @@ fn a_slot_holding_a_function_value_is_counted() {
         return_type: None,
     }));
     let definitions = HashMap::new();
-    let scope = LayoutScope::program(&definitions);
+    let scope = LayoutScope::closed(&definitions, CountedAggregates::SHIPPED);
     assert_eq!(slot_release(&fn_kind, scope), SlotRelease::Word);
 }
 
@@ -56,7 +56,7 @@ fn a_slot_holding_a_function_value_is_counted() {
 #[test]
 fn a_vector_held_as_its_bytes_is_no_counted_element_or_slot() {
     let definitions = HashMap::new();
-    let scope = LayoutScope::program(&definitions);
+    let scope = LayoutScope::closed(&definitions, CountedAggregates::SHIPPED);
     let vec3 = TypeKind::Custom("Vec3".to_string(), Some(vec![expr_ty(TypeKind::F32)]));
     assert_eq!(slot_release(&vec3, scope), SlotRelease::Nothing);
 }
@@ -90,7 +90,7 @@ fn main()
 /// leaving `open` type parameters open.
 fn counted(parameter: &str, open: &[&str]) -> bool {
     classify(parameter, open, |classifier, kind, open| {
-        classifier.is_counted(kind, open)
+        classifier.holds_counted(kind, open)
     })
 }
 
@@ -137,7 +137,10 @@ fn classify(
             _ => None,
         })
         .expect("`probe` declares the parameter");
-    let classifier = RcClassifier::new(Rc::new(result.type_checker.type_definitions().clone()));
+    let classifier = RcClassifier::new(
+        Rc::new(result.type_checker.type_definitions().clone()),
+        CountedAggregates::SHIPPED,
+    );
     let open: HashSet<String> = open.iter().map(|name| name.to_string()).collect();
     question(&classifier, &declared.kind, &open)
 }
@@ -202,9 +205,9 @@ fn rc_classifier_never_counts_scalars_or_open_parameters() {
 fn rc_classifier_never_counts_void() {
     use miri::mir::rc::RcClassifier;
     use std::collections::HashSet;
-    let classifier = RcClassifier::default();
+    let classifier = RcClassifier::new(Default::default(), CountedAggregates::SHIPPED);
     let open = HashSet::new();
-    assert!(!classifier.is_counted(&TypeKind::Void, &open));
+    assert!(!classifier.holds_counted(&TypeKind::Void, &open));
 }
 
 /// Every kind a test asks the two classifier queries about, written in the
@@ -274,7 +277,7 @@ fn every_kind() -> Vec<TypeKind> {
     kinds
 }
 
-/// What RC insertion counts (`Holding::is_counted`) and what a drop releases
+/// What RC insertion counts (`Holding::holds_counted`) and what a drop releases
 /// out of a slot (`slot_release`, which every drop thunk asks of each field
 /// and element) agree on every kind, with no type parameter open and with one
 /// open: a disagreement is a retain no release balances, or a release of a
@@ -287,8 +290,18 @@ fn a_slot_is_counted_exactly_when_its_value_is() {
     let definitions = result.type_checker.type_definitions().clone();
     let open: HashSet<String> = HashSet::from(["T".to_string()]);
     let scopes = [
-        ("closed", LayoutScope::program(&definitions)),
-        ("open T", LayoutScope::new(&definitions, &open)),
+        (
+            "closed",
+            LayoutScope::closed(&definitions, CountedAggregates::SHIPPED),
+        ),
+        (
+            "open T",
+            LayoutScope::new(&definitions, CountedAggregates::SHIPPED, &open),
+        ),
+        (
+            "inline",
+            LayoutScope::closed(&definitions, CountedAggregates::Inline),
+        ),
     ];
     let disagreements: Vec<String> = every_kind()
         .iter()
@@ -298,12 +311,14 @@ fn a_slot_is_counted_exactly_when_its_value_is() {
                 .map(move |(label, scope)| (kind, label, *scope))
         })
         .filter(|(kind, _, scope)| {
-            holding(kind, *scope).is_counted() != (slot_release(kind, *scope) == SlotRelease::Word)
+            holding(kind, *scope).is_block() != (slot_release(kind, *scope) == SlotRelease::Word)
+                || holding(kind, *scope).holds_counted()
+                    != (slot_release(kind, *scope) != SlotRelease::Nothing)
         })
         .map(|(kind, label, scope)| {
             format!(
                 "{kind:?} ({label}): value counted {}, slot releases {:?}",
-                holding(kind, scope).is_counted(),
+                holding(kind, scope).holds_counted(),
                 slot_release(kind, scope)
             )
         })

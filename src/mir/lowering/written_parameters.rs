@@ -30,7 +30,7 @@
 use crate::ast::common::Parameter;
 use crate::error::syntax::Span;
 use crate::mir::lowering::context::{LoweringContext, NameBinding};
-use crate::mir::type_facts::unsharing::is_copied_on_write;
+use crate::mir::type_facts::unsharing::is_copied_on_entry;
 use crate::mir::{
     Local, Operand, Place, Rvalue, Statement as MirStatement, StatementKind as MirStatementKind,
 };
@@ -90,13 +90,13 @@ fn written_parameters<'p>(
         .collect()
 }
 
-/// Whether the parameter `local` holds a value its caller still holds and a
-/// write copies: not the receiver, not `out`, not GPU-resident.
+/// Whether the parameter `local` holds a value its caller still holds and the
+/// body writes a copy of ([`is_copied_on_entry`]): not the receiver, not `out`, not GPU-resident.
 fn is_copied_parameter(ctx: &LoweringContext, local: Local) -> bool {
     let decl = &ctx.body.local_decls[local.0];
     ctx.body.is_lent_param(local)
         && decl.device_handle.is_none()
-        && is_copied_on_write(&ctx.body, &decl.ty)
+        && is_copied_on_entry(&ctx.body, &decl.ty)
 }
 
 /// Binds `param`'s name to a new local holding a copy of the parameter

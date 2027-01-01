@@ -53,9 +53,10 @@ const TUPLE_LENGTH: &Reason = &Reason {
     why: "the interpreter reads a length from a collection's header alone",
 };
 
-const OPTIONAL_EQUALITY: &Reason = &Reason {
-    shows: "an equality of optionals of values held as their bytes",
-    why: "the interpreter compares no optionals whose payload is held as its bytes",
+const ENUM_EQUALITY: &Reason = &Reason {
+    shows: "an equality of enums held as their bytes",
+    why: "the interpreter compares no optionals whose payload is or holds an enum held as its \
+          bytes",
 };
 
 const OPTIONAL_CAST: &Reason = &Reason {
@@ -111,7 +112,7 @@ const DISK: &Reason = &Reason {
 
 /// How many entries [`PENDING`] holds, so that a change to the list shows as a
 /// number in review.
-pub const LISTED: usize = 321;
+pub const LISTED: usize = 314;
 
 /// Each program, by the path of the test that runs it from the test binary's
 /// root, or a conformance fixture, by its path from the repository root, with
@@ -378,14 +379,7 @@ pub const PENDING: &[(&str, &Reason)] = &[
     ("stdlib::mi_suite::test_system_collections_tuple", TUPLE_INDEX),
     ("conformance/agent/pass/MER_TYP_083.mi", TUPLE_INDEX),
     ("integration::tuple::indexed_elements::test_a_for_loop_over_a_tuple_of_strings_retains_each", TUPLE_LENGTH),
-    ("integration::cast::enum_positions::test_every_variant_survives_the_round_trip_through_its_position", OPTIONAL_EQUALITY),
-    ("integration::comparisons::structural_equality::test_option_nested_equality", OPTIONAL_EQUALITY),
-    ("integration::enums::held_values::test_an_optional_held_enum_is_present_absent_and_compared", OPTIONAL_EQUALITY),
-    ("integration::structs::value_identity::test_a_copied_padded_struct_compares_and_hashes_as_its_source", OPTIONAL_EQUALITY),
-    ("integration::testing::assert_eq_composites::test_assert_eq_equal_tuples_pass", OPTIONAL_EQUALITY),
-    ("integration::testing::assert_eq_composites::test_assert_eq_optional_struct_failure_shows_fields", OPTIONAL_EQUALITY),
-    ("integration::testing::assert_eq_composites::test_assert_eq_optional_tuple_failure_shows_payload", OPTIONAL_EQUALITY),
-    ("integration::type_checking::declared_type_positions::every_position_builds_each_form_at_the_type_it_declares#4", OPTIONAL_EQUALITY),
+    ("integration::enums::held_values::test_an_optional_held_enum_is_present_absent_and_compared", ENUM_EQUALITY),
     ("integration::option::declared_branch_values::a_narrower_branch_joining_a_wider_one_keeps_its_value", OPTIONAL_CAST),
     ("integration::option::edge_cases::test_nested_options", OPTIONAL_CAST),
     ("integration::option::inline_seams::test_a_coalescing_default_is_wrapped_into_the_optional_it_stands_for", OPTIONAL_CAST),

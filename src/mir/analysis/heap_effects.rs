@@ -763,7 +763,7 @@ impl<'b> Classifier<'b> {
         let Some(ty) = self.types.declared(place) else {
             return false;
         };
-        if !self.body.is_counted(&ty.kind) || matches!(ty.kind, TypeKind::String) {
+        if !self.body.holds_counted(&ty.kind) || matches!(ty.kind, TypeKind::String) {
             return true;
         }
         let TypeKind::Custom(name, args) = &ty.kind else {
@@ -788,7 +788,7 @@ impl<'b> Classifier<'b> {
             && !self.body.captures.env_capture_locals.contains(&local)
             && !self.ownership.is_borrowed(local)
             && self.body.local_decls.get(local.0).is_some()
-            && self.body.is_counted_local(local)
+            && self.body.holds_counted_local(local)
     }
 
     /// Whether the body may release what `local` holds: it is no parameter,
@@ -966,7 +966,7 @@ impl<'b> HeapLends<'b> {
         }
         let place = arg.place()?;
         let is_counted =
-            (self.types.declared(place)).is_some_and(|ty| self.body.is_counted(&ty.kind));
+            (self.types.declared(place)).is_some_and(|ty| self.body.holds_counted(&ty.kind));
         let is_reachable =
             crosses_heap_field(&self.types, place) || self.entry_borrows.contains(&place.local);
         (is_counted && is_reachable).then_some(place)

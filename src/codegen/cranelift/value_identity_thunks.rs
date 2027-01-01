@@ -23,7 +23,7 @@
 
 use crate::codegen::cranelift::held_enums::{column_member, load_tag};
 use crate::codegen::cranelift::translator::FunctionTranslator;
-use crate::codegen::cranelift::value_locals::scalar_type;
+use crate::codegen::cranelift::value_locals::{scalar_type, uncompiled_counted_member};
 use crate::error::CodegenError;
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::mir::type_facts::{CallbackRole, FieldRepr, LayoutShape, ScalarKind, ValueLayout};
@@ -194,6 +194,7 @@ fn mix_member(
             Ok(mix_word(builder, hash, word))
         }
         FieldRepr::Value(inner) => mix_members(builder, address, inner, at, hash),
+        FieldRepr::Counted => Err(uncompiled_counted_member()),
         FieldRepr::OptionTag => Ok(hash),
         FieldRepr::Overlay(_) => Err(CodegenError::Internal(
             "an enum's payload column is hashed apart from its tag".to_string(),

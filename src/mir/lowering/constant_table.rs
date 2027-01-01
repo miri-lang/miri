@@ -31,6 +31,7 @@ use crate::error::syntax::Span;
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::dispatch::{collection_slot_type, ELEMENT_SLOT};
 use crate::mir::{ConstantLeaf, ConstantTable, Operand, Place, Rvalue, Statement, StatementKind};
+use crate::type_checker::value_class::bitwise_value_layout;
 use std::collections::HashSet;
 use std::rc::Rc;
 
@@ -120,7 +121,7 @@ fn table_of(
     aggregate: &Expression,
     declared: &Type,
 ) -> Option<ConstantTable> {
-    let is_counted = (ctx.body.rc_classifier).is_counted(&declared.kind, &HashSet::new());
+    let is_counted = (ctx.body.rc_classifier).is_block(&declared.kind, &HashSet::new());
     if declared.kind.as_builtin_collection() != Some(BuiltinCollectionKind::Array) || !is_counted {
         return None;
     }
@@ -151,8 +152,8 @@ fn element_leaf(ctx: &LoweringContext, item: &Expression, ty: &Type) -> Option<C
 }
 
 /// The leaf `item` of type `kind` is when it is held as its bytes: a number
-/// or a boolean, or a tuple held as its bytes on the host whose every member
-/// is one.
+/// or a boolean, or a tuple whose bytes hold no reference and whose every
+/// member is one.
 ///
 /// TODO: a tuple holding a string is a counted object of its own, so a table
 /// of such tuples is built where it is read. Holding one in a table needs an
@@ -168,9 +169,8 @@ fn byte_leaf(ctx: &LoweringContext, item: &Expression, kind: &TypeKind) -> Optio
     let (ExpressionKind::Tuple(members), TypeKind::Tuple(member_types)) = (&item.node, kind) else {
         return None;
     };
-    let is_held_as_bytes = (ctx.body.rc_classifier)
-        .value_layout(kind, &HashSet::new())
-        .is_some();
+    let is_held_as_bytes =
+        bitwise_value_layout(kind, ctx.body.rc_classifier.definitions()).is_some();
     if members.len() != member_types.len() || !is_held_as_bytes {
         return None;
     }

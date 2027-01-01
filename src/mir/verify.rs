@@ -161,6 +161,7 @@ mod reached_agreement;
 mod receiver_overwrites;
 mod resolved_self;
 mod resource_transfers;
+mod retained_copies;
 mod same_class;
 mod slot_conventions;
 mod stable_collections;
@@ -204,6 +205,7 @@ pub use reached_agreement::{
 pub use receiver_overwrites::CreditedCalls;
 pub use resolved_self::verify_resolved_self;
 pub use resource_transfers::verify_resource_transfers;
+pub use retained_copies::verify_retained_copies;
 pub use same_class::verify_same_class;
 pub use slot_conventions::{verify_slot_conventions, SlotSpecification};
 pub use stable_collections::verify_stable_collections;
@@ -777,7 +779,7 @@ fn collect_tracked_locals(
             (local.0 > body.arg_count || ownership.is_owned_param(local))
                 && !env_captures.contains(&local)
                 && !borrows.contains(&local)
-                && body.is_counted_local(local)
+                && body.holds_counted_local(local)
         })
         .collect()
 }
@@ -786,7 +788,7 @@ fn collect_tracked_locals(
 fn collect_managed_param_locals(body: &Body) -> HashSet<Local> {
     (1..body.local_decls.len().min(body.arg_count + 1))
         .map(Local)
-        .filter(|&local| body.is_counted_local(local))
+        .filter(|&local| body.holds_counted_local(local))
         .collect()
 }
 
@@ -1641,9 +1643,9 @@ fn apply_terminator(
 /// here whatever mode it carries ([`verify_owned_argument_modes`] holds the
 /// mode to the record), and a call to a function of the program releases its
 /// `Owned` arguments instead ([`owned_bare_args`]), so each hand-over is
-/// released once. A `move` of the payload of an optional held as its
-/// payload's own pointer, a matched payload a store takes, hands over the
-/// optional's reference ([`bare_local_moved`]).
+/// released once. A `move` of a payload holding every reference
+/// its optional does, a matched payload a store takes, hands over the
+/// optional's references ([`bare_local_moved`]).
 fn release_taken_args(
     body: &Body,
     func: Option<&Operand>,
@@ -1666,9 +1668,9 @@ fn release_taken_args(
 }
 
 /// The bare locals a call passes [`ArgMode::Owned`]: the callee takes over the
-/// reference each holds, so the caller no longer owns it. A `move` of the
-/// payload of an optional held as its payload's own pointer hands over the
-/// optional's reference ([`bare_local_moved`]).
+/// reference each holds, so the caller no longer owns it. A `move` of a
+/// payload holding every reference its optional does hands over the
+/// optional's references ([`bare_local_moved`]).
 fn owned_bare_args<'a>(
     body: &'a Body,
     args: &'a [Operand],
@@ -1731,13 +1733,13 @@ fn rvalue_is_owning(rvalue: &Rvalue) -> bool {
     }
 }
 
-/// The local whose reference a `move` of `operand` hands on: a whole local,
-/// or an optional held as its payload's own pointer whose payload it moves.
+/// The local whose references a `move` of `operand` hands on: a whole local,
+/// or an optional whose payload, holding all of them, it moves.
 fn bare_local_moved(body: &Body, operand: &Operand) -> Option<Local> {
     match operand {
         Operand::Move(place)
             if place.projection.is_empty()
-                || crate::mir::option_layout::is_nullable_pointer_payload(place, body) =>
+                || crate::mir::option_layout::is_whole_payload(place, body) =>
         {
             Some(place.local)
         }
@@ -2077,7 +2079,8 @@ fn holds_reference_counted_elements(body: &Body, kind: &crate::ast::types::TypeK
                 return false;
             };
             match crate::mir::type_facts::slot_release(&ty.kind, body.layout_scope()) {
-                crate::mir::type_facts::SlotRelease::Word => true,
+                crate::mir::type_facts::SlotRelease::Word
+                | crate::mir::type_facts::SlotRelease::Members => true,
                 crate::mir::type_facts::SlotRelease::Nothing => false,
             }
         })

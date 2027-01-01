@@ -109,7 +109,7 @@ impl TypeChecker {
     /// refuse each closure parameter whose declared type breaks the stated
     /// contract.
     pub(crate) fn check_runtime_effects(&mut self, declaration: &RuntimeDeclaration) {
-        let (effect, refusals) = stated_effect(declaration, self.type_definitions());
+        let (effect, refusals) = stated_effect(declaration, self.layout_scope());
         let refused = !refusals.is_empty();
         for (message, span) in refusals {
             self.report_error(DiagnosticCode::TypFunctionSignature, message, span);
@@ -178,9 +178,9 @@ impl TypeChecker {
 /// statement that is missing, names no parameter, or contradicts another.
 fn stated_effect(
     declaration: &RuntimeDeclaration,
-    definitions: &HashMap<String, TypeDefinition>,
+    program: LayoutScope<'_>,
 ) -> (RuntimeEffect, Vec<Refusal>) {
-    let mut statements = Statements::new(declaration, definitions);
+    let mut statements = Statements::new(declaration, program);
     for attribute in declaration.attributes {
         statements.read(attribute);
     }
@@ -188,7 +188,7 @@ fn stated_effect(
         .map(|position| statements.param_use(position))
         .collect();
     let mut effect = RuntimeEffect::new(params);
-    effect.result = statements.result(definitions);
+    effect.result = statements.result(program.definitions);
     effect.diverges = statements.diverges;
     effect.orders = statements.orders;
     effect.removes = statements.removes;
@@ -207,7 +207,8 @@ fn stated_effect(
 /// before they are checked against each other.
 struct Statements<'a> {
     declaration: &'a RuntimeDeclaration<'a>,
-    definitions: &'a HashMap<String, TypeDefinition>,
+    /// The program's types and how it holds them, no parameter open.
+    program: LayoutScope<'a>,
     /// The names of the type parameters the declaration itself declares.
     own_parameters: Vec<String>,
     /// The same names, as the layout authority reads the parameters a scope
@@ -226,15 +227,12 @@ struct Statements<'a> {
 }
 
 impl<'a> Statements<'a> {
-    fn new(
-        declaration: &'a RuntimeDeclaration<'a>,
-        definitions: &'a HashMap<String, TypeDefinition>,
-    ) -> Self {
+    fn new(declaration: &'a RuntimeDeclaration<'a>, program: LayoutScope<'a>) -> Self {
         let count = declaration.params.len();
         let own_parameters = own_parameter_names(declaration.generics.unwrap_or_default());
         Statements {
             declaration,
-            definitions,
+            program,
             open_parameters: own_parameters.iter().cloned().collect(),
             own_parameters,
             uses: vec![Vec::new(); count],
@@ -367,7 +365,7 @@ impl<'a> Statements<'a> {
     /// bound to; the parameter itself, or an optional, a tuple or a struct
     /// holding it, is not.
     fn is_held_as_own_parameter(&self, written: &Expression) -> bool {
-        let scope = LayoutScope::new(self.definitions, &self.open_parameters);
+        let scope = self.program.opening(&self.open_parameters);
         resolve_type_name(written).is_some_and(|ty| class_reads_open_parameter(&ty.kind, scope))
     }
 

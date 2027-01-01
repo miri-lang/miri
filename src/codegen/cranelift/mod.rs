@@ -44,6 +44,7 @@ use crate::codegen::backend::{
 use crate::error::CodegenError;
 use crate::mir::option_layout::{LayoutScope, OptionalLayers};
 use crate::mir::symbol::{structural_thunk_encoding, StringLiteralPart, Symbol};
+use crate::mir::type_facts::CountedAggregates;
 use crate::mir::type_facts::TypeDefinition;
 use crate::mir::type_facts::TypeFacts;
 use crate::mir::Body;
@@ -369,7 +370,7 @@ impl CraneliftBackend {
 
         Ok(Self {
             isa,
-            facts: TypeFacts::default(),
+            facts: TypeFacts::empty(CountedAggregates::SHIPPED),
             runtime_imports: Vec::new(),
             device_helpers: HashSet::new(),
         })
@@ -1347,7 +1348,7 @@ impl CraneliftBackend {
                 &element,
                 &self.facts,
             )?;
-            let scope = LayoutScope::new(self.facts.definitions(), &element.open_params);
+            let scope = self.facts.layout_scope().opening(&element.open_params);
             let layers = OptionalLayers::of(&element.kind, scope);
             let matched = layers.matched_kind(&element.kind);
             if let Some((encoding, layout)) =

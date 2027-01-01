@@ -1,0 +1,27 @@
+// A struct held as its bytes, copied out of an instance the caller holds and
+// then released: with no retain before the copy, the release takes the
+// string away from the instance.
+// run: verify
+// aggregates: inline
+// expect: finding: holds a copy of `_1.0`, made in bb0 with no retain of the counted members among its bytes, and releases them, so each is released twice
+// declare {
+// struct Record
+//     name String
+//     count int
+//
+// class Holder
+//     var record Record
+// }
+body "take" cpu args 1 source 0 {
+  let _0: int
+  let _1: Holder name "h" user
+  let _2: Record name "r" user
+  bb0: {
+    live _2;
+    _2 = use copy _1.0;
+    decref _2;
+    dead _2 scope;
+    _0 = use const i64 0: int;
+    return
+  }
+}

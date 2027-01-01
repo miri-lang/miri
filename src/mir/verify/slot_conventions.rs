@@ -83,7 +83,7 @@ type OwnedBodies<'p> = HashMap<&'p Symbol, (&'p Body, &'p [bool])>;
 /// a value of `ty` in `body`: where it owns it and the value is counted.
 fn is_handed(body: &Body, convention: &[bool], position: usize, ty: Option<&Type>) -> bool {
     let is_owned = convention.get(position).copied().unwrap_or(false);
-    is_owned && !body.is_gpu() && ty.is_some_and(|ty| body.is_counted(&ty.kind))
+    is_owned && !body.is_gpu() && ty.is_some_and(|ty| body.holds_counted(&ty.kind))
 }
 
 /// Each argument of a virtual call in `body` passed `Owned` where its slot

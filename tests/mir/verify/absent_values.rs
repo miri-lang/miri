@@ -18,6 +18,7 @@ use miri::mir::{
     Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
 use miri::type_checker::context::{ClassDefinition, FieldInfo, TypeDefinition};
+use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -85,7 +86,7 @@ fn definitions() -> Rc<HashMap<String, TypeDefinition>> {
 /// A body whose local 1 has type `kind` and is assigned `rvalue`.
 fn assigning(kind: TypeKind, rvalue: Rvalue) -> Body {
     let mut body = Body::new(0, Span::new(0, 0), ExecutionModel::Cpu);
-    body.rc_classifier = RcClassifier::new(definitions());
+    body.rc_classifier = RcClassifier::new(definitions(), CountedAggregates::SHIPPED);
     body.new_local(LocalDecl::new(ty(TypeKind::Void), Span::new(0, 0)));
     body.new_local(LocalDecl::new(ty(kind), Span::new(0, 0)));
     body.basic_blocks.push(BasicBlockData {
@@ -150,7 +151,7 @@ fn none_passed_for_a_class_parameter_is_reported_and_for_an_optional_or_an_open_
     let calling = |parameter: TypeKind| {
         let callee = named("callee");
         let mut target = Body::new(1, Span::new(0, 0), ExecutionModel::Cpu);
-        target.rc_classifier = RcClassifier::new(definitions());
+        target.rc_classifier = RcClassifier::new(definitions(), CountedAggregates::SHIPPED);
         target.new_local(LocalDecl::new(ty(TypeKind::Void), Span::new(0, 0)));
         target.new_local(LocalDecl::new(ty(parameter.clone()), Span::new(0, 0)));
         if let TypeKind::Generic(name, _) = &parameter {

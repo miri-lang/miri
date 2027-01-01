@@ -70,7 +70,6 @@ use crate::type_checker::open_slots::OpenSlots;
 use crate::type_checker::statements::declarations::field_initialization::must_be_set;
 use crate::type_checker::type_mismatch::{worded_sides, MismatchExtras, TypeSides};
 use crate::type_checker::utils::is_zero_fillable_element;
-use crate::type_checker::value_class::LayoutScope;
 use crate::type_checker::vector_reads::{self, widening_past_its_fields};
 use crate::type_checker::DeclaredFunction;
 use crate::type_checker::{CalleeKind, TypeChecker};
@@ -4093,10 +4092,7 @@ impl TypeChecker {
         if self.refuse_unsupported_vector_component(elem_type, span) {
             return true;
         }
-        if is_zero_fillable_element(
-            &elem_type.kind,
-            LayoutScope::program(self.type_definitions()),
-        ) {
+        if is_zero_fillable_element(&elem_type.kind, self.layout_scope()) {
             return false;
         }
         if context.in_gpu_resident_initializer && self.refuse_unresident_type(array, span) {

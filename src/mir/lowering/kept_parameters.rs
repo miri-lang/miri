@@ -45,7 +45,7 @@ use crate::error::syntax::Span;
 use crate::mir::lowering::context::{LoweringContext, NameBinding};
 use crate::mir::lowering::expression::match_nested::AlternativePayloads;
 use crate::mir::lowering::variable::{self, ConsumedRead};
-use crate::mir::option_layout::{is_nullable_pointer_payload, is_payload_enum, taken_payload_hole};
+use crate::mir::option_layout::{is_payload_enum, is_whole_payload, taken_payload_hole};
 use crate::mir::{
     ArgMode, BasicBlock, Body, CallFlags, Constant, Discriminant, EndCause, Local, Operand, Place,
     Rvalue, Statement as MirStatement, StatementKind as MirStatementKind, Terminator,
@@ -529,7 +529,7 @@ pub(crate) fn slot_convention_at<'t>(
         return Vec::new();
     }
     let owned: Vec<bool> = (convention.iter().zip(operand_types))
-        .map(|(&is_owned, ty)| is_owned && body.is_counted(&ty.kind))
+        .map(|(&is_owned, ty)| is_owned && body.holds_counted(&ty.kind))
         .collect();
     if owned.contains(&true) {
         owned
@@ -620,8 +620,8 @@ pub(crate) fn hand_over_kept_arguments(
 /// then only reads what the subject holds, so none takes a reference of its
 /// own, and each ends before the call.
 ///
-/// An optional held as its payload's own pointer hands over its own
-/// reference, `move o.0`, and ends, moved, after the call. A payload held in
+/// An optional held as its payload's own pointer, or as its bytes, hands over
+/// its own references, `move o.0`, and ends, moved, after the call. A payload held in
 /// a box the optional owns, or an optional an enum's payload field holds, is
 /// taken out of it and its hole emptied ([`take_into`]); the subject ends
 /// there, releasing the block. A payload reached past an enum takes the
@@ -834,9 +834,8 @@ struct PayloadTake {
 
 /// How a [`PayloadTake`] leaves its local whole.
 enum TakeKind {
-    /// The value is the payload of an optional held as its payload's own
-    /// pointer: moving it hands on the optional's own reference, and the
-    /// optional ends moved ([`is_nullable_pointer_payload`]).
+    /// The value is a payload holding every reference its optional does:
+    /// moving it hands on the optional's own, and the optional ends moved ([`is_whole_payload`]).
     OwnReference,
     /// The value is moved out of a block the local holds and `None` fills
     /// the hole it leaves, at this place under the same local
@@ -907,7 +906,7 @@ fn payload_take(
     into: Local,
     direct: bool,
 ) -> Option<PayloadTake> {
-    let kind = if direct && is_nullable_pointer_payload(&place, &ctx.body) {
+    let kind = if direct && is_whole_payload(&place, &ctx.body) {
         TakeKind::OwnReference
     } else {
         let moved = &ctx.body.local_decls[into.0].ty.kind;
@@ -1088,7 +1087,7 @@ fn end_matched_scrutinees(
         ended.push(scrutinee);
         let holders = ctx.matched_scrutinees.get(&scrutinee).cloned();
         for holder in holders.into_iter().flatten() {
-            if ctx.is_counted(&ctx.body.local_decls[holder.0].ty.kind) {
+            if ctx.holds_counted(&ctx.body.local_decls[holder.0].ty.kind) {
                 ctx.push_statement(MirStatement {
                     kind: MirStatementKind::StorageDead(Place::new(holder), EndCause::Consumed),
                     span: call.span,
@@ -1358,7 +1357,7 @@ pub(crate) fn emit_forwarded_call(
 fn is_call_temporary(ctx: &LoweringContext, call: &KeptCall<'_>, local: Local) -> bool {
     local != call.destination
         && ctx.is_released_by_expression(local, call.arg_watermark)
-        && ctx.is_counted(&ctx.body.local_decls[local.0].ty.kind)
+        && ctx.holds_counted(&ctx.body.local_decls[local.0].ty.kind)
 }
 
 /// What follows a direct call once it returns, the continuation aside: every

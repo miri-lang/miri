@@ -464,7 +464,7 @@ fn assign_to_var_simple(
         Rvalue::Use(val.clone())
     };
 
-    if ctx.is_counted(&lhs_ty.kind) {
+    if ctx.holds_counted(&lhs_ty.kind) {
         let rhs_place = match &rvalue {
             Rvalue::Use(Operand::Copy(p)) | Rvalue::Use(Operand::Move(p)) => Some(p.clone()),
             _ => None,
@@ -511,7 +511,7 @@ fn handle_managed_place_assign(
     let should_upload = lhs_decl.residency == MirResidency::Gpu
         && !shares_the_device_buffer
         && rhs_place.projection.is_empty()
-        && ctx.is_counted(&lhs_ty.kind);
+        && ctx.is_block(&lhs_ty.kind);
 
     if should_upload {
         // Emit upload BEFORE the assignment so the host bytes are transferred to device first.
@@ -587,7 +587,7 @@ fn assign_to_var_compound(
     // takes its reference counting: the target releases what it held and takes
     // the combined value, which is a fresh allocation when the operator was a
     // method call.
-    if ctx.is_counted(&result_ty.kind) {
+    if ctx.holds_counted(&result_ty.kind) {
         let store = |ctx: &mut LoweringContext, slot: VariableSlot, dest: Option<Place>| {
             assign_to_var_simple(ctx, slot, combined, expr, dest, &watermark)
         };
@@ -916,7 +916,7 @@ fn assign_to_member_simple(
     val: Operand,
     expr: &Expression,
 ) -> Result<(), LoweringError> {
-    let field_is_managed = slot_ty.is_some_and(|ty| ctx.is_counted(&ty.kind));
+    let field_is_managed = slot_ty.is_some_and(|ty| ctx.holds_counted(&ty.kind));
     let rvalue = Rvalue::Use(val);
     push_place_store(
         ctx,
@@ -956,7 +956,7 @@ fn assign_to_member_compound(
     // The store into the field is the plain one, for the reason the variable
     // target gives: a managed field releases what it held and takes the
     // combined value rather than copying it again.
-    if ctx.is_counted(&result_ty.kind) {
+    if ctx.holds_counted(&result_ty.kind) {
         assign_to_member_simple(ctx, target_place, slot_ty, combined.clone(), expr)?;
     } else {
         ctx.push_statement(crate::mir::Statement {
@@ -1371,7 +1371,7 @@ pub(crate) fn emit_map_get_checked_call(
     // so the temp holding it is a borrow: releasing it would take a reference
     // away from the entry the map is still holding.
     let temp = ctx.push_temp(value_ty.clone(), span);
-    if ctx.is_counted(&value_ty.kind)
+    if ctx.holds_counted(&value_ty.kind)
         && (crate::mir::compiler_intrinsics::MAP_GET_CHECKED.effect()).hands_back_a_borrow()
     {
         ctx.mark_borrowed_temp(temp);

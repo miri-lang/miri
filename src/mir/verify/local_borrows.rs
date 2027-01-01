@@ -108,7 +108,7 @@ use crate::mir::option_layout::{is_nullable_pointer_optional, OptionalLayers};
 use crate::mir::place::{PlaceContext, PlaceElem};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
-use crate::mir::type_facts::unsharing::{is_copied_on_write, rebuilt_place};
+use crate::mir::type_facts::unsharing::{is_copied_on_entry, rebuilt_place};
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
@@ -292,7 +292,7 @@ impl Checker<'_> {
         if local.0 <= body.arg_count || body.captures.env_capture_locals.contains(&local) {
             return Some("it is a parameter, a capture or the return slot".to_string());
         }
-        if !body.is_counted_local(local) || decl.device_handle.is_some() {
+        if !body.holds_counted_local(local) || decl.device_handle.is_some() {
             return Some("it holds no counted host value".to_string());
         }
         if definitions_of(body, self.ownership, local).is_none() {
@@ -528,7 +528,7 @@ fn written_as(body: &Body, ty: &Type) -> Writes {
     };
     if is_reference_by_design(kind, scope.definitions) {
         Writes::Shared
-    } else if is_copied_on_write(body, ty) {
+    } else if is_copied_on_entry(body, ty) {
         Writes::CopiedOnEntry
     } else {
         Writes::InPlace
@@ -707,7 +707,7 @@ fn holds_lent_entry(body: &Body, local: Local) -> bool {
 fn is_root(body: &Body, root: Local) -> bool {
     (root.0 > body.arg_count || is_parameter(body, root))
         && !body.captures.env_capture_locals.contains(&root)
-        && body.is_counted_local(root)
+        && body.holds_counted_local(root)
         && body.local_decls[root.0].device_handle.is_none()
         && !accesses_in(body)
             .any(|(local, access, _)| local == root && access == Access::AddressTaken)
@@ -1720,7 +1720,7 @@ fn lends_a_word(body: &Body, arg: &Operand, mode: ArgMode) -> bool {
     let Operand::Copy(place) = arg else {
         return false;
     };
-    let is_word = |ty: Type| !body.is_counted(&ty.kind) && body.value_layout(&ty.kind).is_none();
+    let is_word = |ty: Type| !body.is_block(&ty.kind) && body.value_layout(&ty.kind).is_none();
     mode == ArgMode::Borrowed
         && !place.projection.is_empty()
         && PlaceTypes::of(body).declared(place).is_some_and(is_word)

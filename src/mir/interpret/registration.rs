@@ -263,7 +263,8 @@ impl<'p> Machine<'p> {
                 })?;
             self.hand_callback(site, rt::LIST_SET_ELEM_DROP_FN, Some(&drop), element)?;
         }
-        let clone = facts.element_clone_callback(&element.kind);
+        let clone = (facts.element_clone_callback(&element.kind, code_of(site.body)))
+            .map_err(|why| site.at.fault(why))?;
         self.hand_callback(site, rt::LIST_SET_ELEM_CLONE_FN, clone.as_ref(), element)?;
         let order = facts.element_order(&element.kind, code_of(site.body).open);
         if let Some(kind) = order.kind {
@@ -296,7 +297,8 @@ impl<'p> Machine<'p> {
         let drop = (facts.element_drop_callback(&value.kind, code_of(site.body)))
             .map_err(|why| site.at.fault(why))?;
         self.hand_callback(site, rt::MAP_SET_VAL_DROP_FN, drop.as_ref(), value)?;
-        let clone = facts.element_clone_callback(&value.kind);
+        let clone = (facts.element_clone_callback(&value.kind, code_of(site.body)))
+            .map_err(|why| site.at.fault(why))?;
         self.hand_callback(site, rt::MAP_SET_VAL_CLONE_FN, clone.as_ref(), value)
     }
 
@@ -331,7 +333,8 @@ impl<'p> Machine<'p> {
             return Ok(());
         }
         self.hand_callback(site, setters.drop, drop.as_ref(), element)?;
-        let clone = facts.element_clone_callback(&element.kind);
+        let clone = (facts.element_clone_callback(&element.kind, code_of(site.body)))
+            .map_err(|why| site.at.fault(why))?;
         self.hand_callback(site, setters.clone, clone.as_ref(), element)
     }
 

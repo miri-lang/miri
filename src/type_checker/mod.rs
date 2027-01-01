@@ -138,6 +138,7 @@ use hand_off_keeps::TypeBindings;
 pub use module_loader::ModuleSource;
 use module_loader::{ModuleLoader, PROGRAM_MODULE};
 use type_table::TypeTable;
+use value_class::{CountedAggregates, LayoutScope};
 pub use vtable_selectors::DispatchTable;
 
 pub use gpu_buffer_init::GpuBufferInit;
@@ -506,6 +507,9 @@ pub struct TypeChecker {
     /// The public type-set names each module file declares, read once per
     /// file by the signature shorthand (see [`type_set_shorthand`]).
     pub(crate) type_set_exports: HashMap<std::path::PathBuf, Vec<String>>,
+    /// How the program holds an aggregate with a counted member: the one
+    /// place the choice is made for every stage reading this check.
+    pub(crate) counted_aggregates: CountedAggregates,
     /// A shared copy of the global type definitions, taken the first time a
     /// later stage asks for one and dropped whenever a definition changes, so
     /// every body lowered from one finished check reads one table without
@@ -608,6 +612,7 @@ impl TypeChecker {
             synthesized_type_use_site: None,
             type_set_allowed: false,
             type_set_exports: HashMap::new(),
+            counted_aggregates: CountedAggregates::SHIPPED,
             shared_type_definitions: OnceCell::new(),
             resource_types: OnceCell::new(),
         }
@@ -1234,6 +1239,18 @@ impl TypeChecker {
     /// Returns the global type definitions.
     pub fn type_definitions(&self) -> &HashMap<String, TypeDefinition> {
         &self.type_table.global_type_definitions
+    }
+
+    /// Hold the program's counted aggregates as `aggregates` says. Set before
+    /// anything is checked: a layout read earlier would be another program's.
+    pub fn with_counted_aggregates(mut self, aggregates: CountedAggregates) -> Self {
+        self.counted_aggregates = aggregates;
+        self
+    }
+
+    /// What a type written where no parameter is open is laid out against.
+    pub fn layout_scope(&self) -> LayoutScope<'_> {
+        LayoutScope::closed(self.type_definitions(), self.counted_aggregates)
     }
 
     /// The global type definitions as one shared table, copied once per state

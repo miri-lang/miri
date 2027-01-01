@@ -3,7 +3,7 @@
 
 use crate::mir::utils::{mir_lower_code, mir_snapshot_contains_test, mir_snapshot_test};
 use miri::ast::types::TypeKind;
-use miri::mir::StatementKind;
+use miri::mir::{StatementKind, TerminatorKind};
 
 #[test]
 fn test_match_literal_patterns() {
@@ -103,7 +103,7 @@ fn main()
 "#,
         &[
             r#"let _1: int name "num" user"#,
-            "switch copy _2 to [] otherwise bb2",
+            "goto bb2",
             "_5 = bin gt(copy _4, const i8 10: int)",
         ],
     );
@@ -422,4 +422,30 @@ fn a_switch_with_a_catch_all_arm_sends_its_otherwise_edge_to_that_arm() {
                 .all(|kind| !matches!(kind, miri::mir::TerminatorKind::Unreachable)),
         "the catch-all arm takes the otherwise edge:\n{body}"
     );
+}
+
+/// A tuple has no switch value: its arms test its elements, so the match
+/// goes straight to the first arm and no branch reads the tuple itself.
+#[test]
+fn a_match_on_a_tuple_branches_on_its_elements_alone() {
+    let body = mir_lower_code(
+        r#"
+fn pick(t (bool, int)) int
+    match t
+        (true, n): n
+        (_, n): 0 - n
+"#,
+    );
+    let mut branches = 0;
+    for block in &body.basic_blocks {
+        let Some(terminator) = &block.terminator else {
+            continue;
+        };
+        if let TerminatorKind::SwitchInt { discr, .. } = &terminator.kind {
+            branches += 1;
+            let tested = &discr.ty(&body).kind;
+            assert!(!matches!(tested, TypeKind::Tuple(_)), "{tested:?}");
+        }
+    }
+    assert!(branches > 0, "the first element is tested");
 }

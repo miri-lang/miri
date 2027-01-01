@@ -17,6 +17,7 @@ use miri::error::syntax::Span;
 use miri::mir::rc::RcClassifier;
 use miri::mir::{Body, ExecutionModel, LocalDecl};
 use miri::type_checker::context::{StructDefinition, TypeDefinition};
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -98,7 +99,7 @@ fn body_of(result: TypeKind, params: &[TypeKind]) -> Body {
     for kind in params {
         body.new_local(LocalDecl::new(ty(kind.clone()), Span::default()));
     }
-    body.rc_classifier = RcClassifier::new(definitions());
+    body.rc_classifier = RcClassifier::new(definitions(), CountedAggregates::SHIPPED);
     body
 }
 

@@ -16,7 +16,7 @@ use crate::mir::terminator::{Discriminant, Terminator, TerminatorKind};
 use crate::mir::types::MirType;
 use crate::mir::Operand;
 use crate::type_checker::utils::ResourceTypes;
-use crate::type_checker::value_class::{LayoutScope, ValueLayout};
+use crate::type_checker::value_class::{CountedAggregates, LayoutScope, ValueLayout};
 use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
@@ -134,7 +134,7 @@ pub struct Generics {
     /// the body names this instance.
     pub instance: Option<Type>,
     /// Names of generic type parameters in scope for this function body.
-    /// Used by [`Body::is_counted`] to distinguish unresolved generic placeholders
+    /// Used by [`Body::holds_counted`] to distinguish unresolved generic placeholders
     /// (which are never counted) from concrete user-defined types.
     /// Populated from the function's explicit generics and from `TypeKind::Generic`
     /// names found in parameter/return types (captures class-level generics too).
@@ -192,7 +192,7 @@ impl Body {
             source: None,
             execution_model,
             backend_metadata: None,
-            rc_classifier: RcClassifier::default(),
+            rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
             resource_types: Rc::default(),
             signature: Signature::default(),
             generics: Generics::default(),
@@ -298,13 +298,24 @@ impl Body {
     /// What a type written in this body is laid out against: the program's
     /// type table and the type parameters this body leaves open.
     pub fn layout_scope(&self) -> LayoutScope<'_> {
-        LayoutScope::new(self.rc_classifier.definitions(), &self.generics.type_params)
+        self.rc_classifier.layout_scope(&self.generics.type_params)
     }
 
-    /// Whether a value of `kind`, written in this body, is reference counted.
-    pub fn is_counted(&self, kind: &TypeKind) -> bool {
+    /// Whether a value of `kind`, written in this body, is one word naming a
+    /// counted block: it has a header to read, a count to ask about and a
+    /// block to free.
+    pub fn is_block(&self, kind: &TypeKind) -> bool {
         self.rc_classifier
-            .is_counted(kind, &self.generics.type_params)
+            .is_block(kind, &self.generics.type_params)
+    }
+
+    /// Whether a value of `kind`, written in this body, holds a reference of
+    /// its own: its copy takes one or more and its end releases as many. A
+    /// counted block does, and so does an inline aggregate with a counted
+    /// member.
+    pub fn holds_counted(&self, kind: &TypeKind) -> bool {
+        self.rc_classifier
+            .holds_counted(kind, &self.generics.type_params)
     }
 
     /// Whether a value of `kind`, written in this body, holds no reference
@@ -329,9 +340,28 @@ impl Body {
             .value_layout(kind, &self.generics.type_params)
     }
 
-    /// Whether the value `local` holds is reference counted.
-    pub fn is_counted_local(&self, local: Local) -> bool {
-        self.is_counted(&self.local_decls[local.0].ty.kind)
+    /// The layout a value of `kind`, written in this body, is held in as bytes
+    /// none of which is a reference; `None` for every other value, and in a
+    /// GPU body, as [`Self::value_layout`] answers there.
+    pub fn bitwise_layout(&self, kind: &TypeKind) -> Option<ValueLayout> {
+        if self.is_gpu() {
+            return None;
+        }
+        self.rc_classifier
+            .holding(kind, &self.generics.type_params)
+            .into_bitwise_layout()
+    }
+
+    /// Whether the value `local` holds is one word naming a counted block
+    /// ([`Self::is_block`]).
+    pub fn is_block_local(&self, local: Local) -> bool {
+        self.is_block(&self.local_decls[local.0].ty.kind)
+    }
+
+    /// Whether the value `local` holds has a reference of its own
+    /// ([`Self::holds_counted`]).
+    pub fn holds_counted_local(&self, local: Local) -> bool {
+        self.holds_counted(&self.local_decls[local.0].ty.kind)
     }
 
     /// Whether `local` is a parameter holding a value its caller still holds:

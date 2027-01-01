@@ -19,6 +19,7 @@ use miri::mir::type_facts::{
 use miri::mir::{
     AggregateKind, BasicBlockData, Local, Operand, Place, Rvalue, Statement, StatementKind,
 };
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
@@ -85,7 +86,7 @@ fn definitions() -> HashMap<String, TypeDefinition> {
 /// The reach over [`definitions`] once a body holding `held` is recorded.
 fn reach_holding(held: Vec<Type>) -> SharedDropReach {
     let definitions = definitions();
-    let mut reach = SharedDropReach::new(&definitions);
+    let mut reach = SharedDropReach::new(&definitions, CountedAggregates::SHIPPED);
     reach.record_body(&definitions, &body_holding(held));
     reach
 }
@@ -130,7 +131,7 @@ fn the_shared_thunk_of_a_holder_runs_that_of_the_member_it_declares() {
 #[test]
 fn a_member_a_generic_type_declares_runs_nothing_until_a_value_of_it_is_released() {
     let definitions = definitions();
-    let reach = SharedDropReach::new(&definitions);
+    let reach = SharedDropReach::new(&definitions, CountedAggregates::SHIPPED);
 
     assert!(!reach.runs_shared_thunk("Box"));
     assert!(!reach.runs_shared_thunk("Outer"));
@@ -150,7 +151,7 @@ fn an_instance_at_named_arguments_releases_its_members_at_them() {
 #[test]
 fn an_instance_naming_no_hook_of_its_own_runs_the_shared_hook_without_the_shared_thunk() {
     let definitions = definitions();
-    let mut reach = SharedDropReach::new(&definitions);
+    let mut reach = SharedDropReach::new(&definitions, CountedAggregates::SHIPPED);
     reach.record_instantiation(&definitions, "Duo", &[string(), parameter("B")]);
 
     assert!(!reach.runs_shared_thunk("Duo"));
@@ -189,7 +190,7 @@ fn constructing(mut body: Body, variant: &str) -> Body {
 #[test]
 fn an_enum_held_at_open_arguments_reaches_no_payload_no_body_builds() {
     let definitions = definitions();
-    let mut reach = SharedDropReach::new(&definitions);
+    let mut reach = SharedDropReach::new(&definitions, CountedAggregates::SHIPPED);
     let body = constructing(body_holding(vec![unnamed_slot()]), "Empty");
     reach.record_body(&definitions, &body);
 
@@ -213,7 +214,7 @@ fn an_enum_held_at_open_arguments_reaches_the_payload_of_a_variant_built_at_them
     let holding = body_holding(vec![unnamed_slot()]);
     let building = constructing(body_holding(vec![unnamed_slot()]), "Full");
     for order in [[&holding, &building], [&building, &holding]] {
-        let mut reach = SharedDropReach::new(&definitions);
+        let mut reach = SharedDropReach::new(&definitions, CountedAggregates::SHIPPED);
         for body in order {
             reach.record_body(&definitions, body);
         }
@@ -231,7 +232,7 @@ fn an_enum_held_at_open_arguments_reaches_the_payload_of_a_variant_built_at_them
 #[test]
 fn an_enum_held_at_open_arguments_reaches_no_payload_built_at_named_ones() {
     let definitions = definitions();
-    let mut reach = SharedDropReach::new(&definitions);
+    let mut reach = SharedDropReach::new(&definitions, CountedAggregates::SHIPPED);
     reach.record_body(&definitions, &body_holding(vec![unnamed_slot()]));
     let building = constructing(body_holding(vec![instance("Slot", vec![string()])]), "Full");
     reach.record_body(&definitions, &building);
@@ -283,7 +284,7 @@ fn ordered_definitions() -> HashMap<String, TypeDefinition> {
 /// registered and a body holding `held` is recorded.
 fn ordered_reach(recorded: &[(&str, Vec<Type>)], held: Vec<Type>) -> SharedDropReach {
     let definitions = ordered_definitions();
-    let mut reach = SharedDropReach::new(&definitions);
+    let mut reach = SharedDropReach::new(&definitions, CountedAggregates::SHIPPED);
     for (name, args) in recorded {
         reach.record_instantiation(&definitions, name, args);
     }
@@ -339,7 +340,7 @@ fn a_class_held_at_a_partially_bound_instance_asks_the_shared_body() {
 #[test]
 fn a_member_a_generic_type_declares_asks_nothing_until_a_value_of_it_is_held() {
     let definitions = ordered_definitions();
-    let reach = SharedDropReach::new(&definitions);
+    let reach = SharedDropReach::new(&definitions, CountedAggregates::SHIPPED);
 
     assert!(!reach.runs_shared_body("Box", "compare"));
     assert!(!reach.runs_shared_body("List", "equals"));

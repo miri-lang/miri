@@ -25,6 +25,7 @@ pub mod run_interp;
 pub mod run_interp_callbacks;
 pub mod run_interp_closures;
 pub mod run_interp_collections;
+pub mod run_interp_inline_aggregates;
 pub mod skill;
 pub mod test_cmd;
 pub mod version;

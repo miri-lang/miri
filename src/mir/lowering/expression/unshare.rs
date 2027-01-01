@@ -195,6 +195,11 @@ fn store_entry_back(
 /// writes into — the place is the collection itself, never a copy of a map's
 /// inline value: a value held as its bytes holds nothing counted, so no
 /// collection is reached through one and no write-back arises.
+// TODO: once a value with counted members is held as its bytes, a collection
+// can lie inside a map's entry. The receivers that take only the place
+// (`PendingReceiver::make_own`, `ElementPath::make_own`) then have to store
+// the entry back after the write, and a path through two such entries has one
+// write-back per entry.
 pub(crate) fn lower_written_entry_place(
     ctx: &mut LoweringContext,
     obj: &Expression,
@@ -1114,6 +1119,7 @@ fn own_entry_place(
     };
     let entry = lookup(ctx);
     if ctx.body.value_layout(&value_ty.kind).is_some() {
+        let entry = owned_entry_copy(ctx, entry, value_ty, obj.span);
         return Ok(WrittenPlace {
             place: entry.clone(),
             write_back: Some(EntryWriteBack {
@@ -1160,6 +1166,24 @@ fn own_entry_place(
         write_back: None,
         temporary: None,
     })
+}
+
+/// The copy of a map's entry a write lands in: `entry`, the bytes the lookup
+/// handed back, or, when those bytes hold counted members, a temp that owns
+/// them, since the lookup only lends what the map still holds.
+// TODO: a string or collection member written through the copy is shared with
+// the entry still in the map, so the write copies it; writing in the entry's
+// own slot would not.
+fn owned_entry_copy(ctx: &mut LoweringContext, entry: Place, value_ty: &Type, span: Span) -> Place {
+    if !ctx.holds_counted(&value_ty.kind) {
+        return entry;
+    }
+    let copy = Place::new(ctx.push_temp(value_ty.clone(), span));
+    ctx.push_statement(Statement {
+        kind: StatementKind::Assign(copy.clone(), Rvalue::Use(Operand::Copy(entry))),
+        span,
+    });
+    copy
 }
 
 /// The index of an element step, lowered into a local: read on the spot when

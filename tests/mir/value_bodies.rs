@@ -17,6 +17,7 @@ use miri::mir::{
     ArgMode, Body, ExecutionModel, Local, LocalDecl, Operand, Place, Rvalue, Statement,
     StatementKind, Terminator, TerminatorKind,
 };
+use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -134,7 +135,7 @@ pub fn body_over(kinds: &[TypeKind], arg_count: usize, entry: BasicBlockData) ->
     body.basic_blocks.push(entry);
     body.basic_blocks
         .push(block(Vec::new(), TerminatorKind::Return));
-    body.rc_classifier = RcClassifier::new(Rc::new(HashMap::new()));
+    body.rc_classifier = RcClassifier::new(Rc::new(HashMap::new()), CountedAggregates::SHIPPED);
     body
 }
 

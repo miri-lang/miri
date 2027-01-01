@@ -27,6 +27,7 @@ use miri::mir::{
 use miri::runtime_fns::rt;
 use miri::type_checker::context::{ClassDefinition, FieldInfo, MethodInfo, TypeDefinition};
 use miri::type_checker::utils::{Instantiations, ResourceTypes};
+use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -158,7 +159,7 @@ pub fn body_of(kinds: &[TypeKind], arg_count: usize, blocks: Vec<BasicBlockData>
         body.new_local(LocalDecl::new(ty(kind.clone()), span()));
     }
     body.basic_blocks = blocks;
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions()));
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::SHIPPED);
     body
 }
 

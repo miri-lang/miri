@@ -55,7 +55,7 @@ impl<'c> RuntimeCall<'c> {
             .collect::<Result<Vec<_>, _>>()?;
         let result = (types.declared(destination))
             .ok_or_else(|| untyped(format!("the destination {destination}")))?;
-        let result_counted = body.is_counted(&result.kind);
+        let result_counted = body.is_block(&result.kind);
         let declared = (0..args.len()).map(Some).collect();
         Ok(RuntimeCall {
             name,
@@ -276,6 +276,11 @@ impl Machine<'_> {
                 return self.release_collection(body, &plan, address, at)
             }
             ReleasePlan::Closure => return self.release_closure(address, at),
+            ReleasePlan::Inline { .. } => {
+                return Err(at.fault(format!(
+                    "a `{kind}` is held as its bytes, which no block to free holds"
+                )))
+            }
         };
         self.invoke_words(entry, &[address], false, at)?;
         self.heap.freed(address);

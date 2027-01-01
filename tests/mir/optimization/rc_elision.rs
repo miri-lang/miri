@@ -7,6 +7,7 @@
 //! that flow linearly through a function, and that programs still produce
 //! correct results after elision.
 
+use crate::type_checker::utils::type_checker_result;
 use miri::ast::types::{Type, TypeKind};
 use miri::error::syntax::Span;
 use miri::mir::facts::OwnershipFacts;
@@ -17,10 +18,12 @@ use miri::mir::rc::RcClassifier;
 use miri::mir::statement::StatementKind;
 use miri::mir::symbol::Symbol;
 use miri::mir::terminator::TerminatorKind;
-use miri::mir::{Local, LocalDecl, Operand, Place, Statement};
+use miri::mir::{Local, LocalDecl, Operand, Place, PlaceElem, Rvalue, Statement};
 use miri::pipeline::Pipeline;
+use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Lower `source` to MIR, run RC insertion, run RC elision, and return all bodies.
 fn get_elided_bodies(source: &str) -> Vec<(String, miri::mir::Body)> {
@@ -461,7 +464,7 @@ fn test_elision_blocked_by_decref_in_range() {
         make_decref(src),
         make_decref(dest),
     ]);
-    let classifier = RcClassifier::default();
+    let classifier = RcClassifier::new(Default::default(), CountedAggregates::SHIPPED);
     let local_decls = make_local_decls_string(3);
 
     let changed = elide_block(&mut block, &classifier, &local_decls);
@@ -492,7 +495,7 @@ fn test_elision_fires_without_decref_in_range() {
         make_assign(dest, src),
         make_decref(dest),
     ]);
-    let classifier = RcClassifier::default();
+    let classifier = RcClassifier::new(Default::default(), CountedAggregates::SHIPPED);
     let local_decls = make_local_decls_string(3);
 
     let changed = elide_block(&mut block, &classifier, &local_decls);
@@ -503,6 +506,83 @@ fn test_elision_fires_without_decref_in_range() {
         1,
         "only the Assign should remain after elision"
     );
+}
+
+/// The statements left of a retain of the `Record` `_1`, its copy into `_2`,
+/// `between` and a release of `_2` once the pass ran, in a program holding a
+/// struct with a counted member as `aggregates` says.
+fn elided_around(between: StatementKind, aggregates: CountedAggregates) -> usize {
+    let source = "struct Record\n    name String\n    count int\n\nfn main()\n    return\n";
+    let checked = type_checker_result(source).type_checker;
+    let definitions = Rc::new(checked.type_definitions().clone());
+    let (src, dest) = (Local(1), Local(2));
+    let between = Statement {
+        kind: between,
+        span: span(),
+    };
+    let mut block = make_block(vec![
+        make_incref(src),
+        make_assign(dest, src),
+        between,
+        make_decref(dest),
+    ]);
+    let record = || TypeKind::Custom("Record".to_string(), None);
+    let local_decls: Vec<LocalDecl> = [TypeKind::String, record(), record(), TypeKind::String]
+        .into_iter()
+        .map(|kind| LocalDecl::new(Type::new(kind, span()), span()))
+        .collect();
+    let classifier = RcClassifier::new(definitions, aggregates);
+    elide_block(&mut block, &classifier, &local_decls);
+    block.statements.len()
+}
+
+/// The string among the bytes of the `Record` `local`.
+fn name_of(local: Local) -> Place {
+    Place {
+        local,
+        projection: vec![PlaceElem::Field(0)],
+    }
+}
+
+/// A copy of a value held as its bytes counts each member on its own, so a
+/// statement that lets go of a member of either holder, replaces one, moves
+/// one out or takes the address of one keeps the pair: without it, a member
+/// one holder dropped would be freed while the other still names it.
+#[test]
+fn a_member_changing_hands_keeps_the_pair_of_an_inline_copy() {
+    let (src, dest) = (Local(1), Local(2));
+    let other = || Place::new(Local(3));
+    let written = |to| StatementKind::Reassign(to, Rvalue::Use(Operand::Copy(other())));
+    let moved = |from| StatementKind::Assign(other(), Rvalue::Use(Operand::Move(from)));
+    let addressed = |place| StatementKind::Assign(other(), Rvalue::Ref(place));
+    let changes = [
+        (
+            "released in the source",
+            StatementKind::DecRef(name_of(src)),
+        ),
+        ("released in the copy", StatementKind::DecRef(name_of(dest))),
+        ("written in the source", written(name_of(src))),
+        ("written in the copy", written(name_of(dest))),
+        ("moved out of the source", moved(name_of(src))),
+        ("moved out of the copy", moved(name_of(dest))),
+        ("addressed in the source", addressed(name_of(src))),
+        ("addressed in the copy", addressed(name_of(dest))),
+    ];
+    for (what, change) in changes {
+        let left = elided_around(change, CountedAggregates::Inline);
+        assert_eq!(left, 4, "a member {what} keeps the pair");
+    }
+}
+
+/// A read of a member changes nothing either holder counts, so the pair
+/// goes, whether the value is held as its bytes or as a block.
+#[test]
+fn a_member_read_between_leaves_the_pair_redundant() {
+    for aggregates in [CountedAggregates::Blocks, CountedAggregates::Inline] {
+        let read = Rvalue::Use(Operand::Copy(name_of(Local(2))));
+        let between = StatementKind::Assign(Place::new(Local(3)), read);
+        assert_eq!(elided_around(between, aggregates), 2, "{aggregates:?}");
+    }
 }
 
 /// A local a borrowed local reads from keeps the retain that funds it: the

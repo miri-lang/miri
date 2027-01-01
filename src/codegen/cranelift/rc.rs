@@ -17,6 +17,7 @@ use crate::codegen::cranelift::translator::{
     empty_module_ctx, CallSite, ElementShape, FunctionTranslator, LayoutCtx, ModuleCtx,
 };
 use crate::codegen::cranelift::value_abi::{miri_signature, Passing, Returning};
+use crate::codegen::cranelift::value_locals::uncompiled_counted_member;
 use crate::error::CodegenError;
 use crate::mir::option_layout::resolve_alias;
 use crate::mir::symbol::{Symbol, ThunkKind};
@@ -165,10 +166,7 @@ impl<'a> FunctionTranslator<'a> {
         builder.seal_block(decref_block);
         let byte_offset = builder.ins().imul_imm_s(i, ptr_size);
         let val_addr = builder.ins().iadd(values, byte_offset);
-        let val_ptr = builder
-            .ins()
-            .load(ptr_type, MemFlagsData::new(), val_addr, 0);
-        Self::emit_decref_value(builder, ctx, val_kind, val_ptr, layout_ctx)?;
+        Self::emit_slot_release(builder, ctx, (val_addr, 0), val_kind, layout_ctx)?;
         builder.ins().jump(increment_block, &[]);
 
         // Increment i and loop back
@@ -229,10 +227,7 @@ impl<'a> FunctionTranslator<'a> {
 
         let byte_offset = builder.ins().imul_imm_s(i, ptr_size);
         let elem_addr = builder.ins().iadd(data, byte_offset);
-        let elem_ptr = builder
-            .ins()
-            .load(ptr_type, MemFlagsData::new(), elem_addr, 0);
-        Self::emit_decref_value(builder, ctx, inner_kind, elem_ptr, layout_ctx)?;
+        Self::emit_slot_release(builder, ctx, (elem_addr, 0), inner_kind, layout_ctx)?;
 
         let next_i = builder.ins().iadd_imm_s(i, 1);
         let next_i_arg = cranelift_codegen::ir::BlockArg::Value(next_i);
@@ -329,6 +324,7 @@ impl<'a> FunctionTranslator<'a> {
             ReleasePlan::Closure => {
                 Self::emit_drop_closure(builder, ctx, ptr, header_ptr, layout_ctx)
             }
+            ReleasePlan::Inline { .. } => Err(uncompiled_counted_member()),
             ReleasePlan::Block => Self::call_rt_block_free(builder, ctx, header_ptr),
         }
     }
@@ -430,10 +426,7 @@ impl<'a> FunctionTranslator<'a> {
                 ptr_type.bytes(),
             )
             .map_err(CodegenError::Internal)?;
-            let field_ptr = builder
-                .ins()
-                .load(ptr_type, MemFlagsData::new(), ptr, offset);
-            Self::emit_decref_value(builder, ctx, &slot.ty.kind, field_ptr, layout_ctx)?;
+            Self::emit_slot_release(builder, ctx, (ptr, offset), &slot.ty.kind, layout_ctx)?;
         }
         Self::call_rt_block_free(builder, ctx, header_ptr)
     }
@@ -450,11 +443,7 @@ impl<'a> FunctionTranslator<'a> {
         layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
         if let Some(inner) = counted_payload {
-            let ptr_type = layout_ctx.ptr_type;
-            let cl_inner_ty =
-                crate::codegen::cranelift::types::translate_type_kind(&inner.kind, ptr_type);
-            let inner_ptr = builder.ins().load(cl_inner_ty, MemFlagsData::new(), ptr, 0);
-            Self::emit_decref_value(builder, ctx, &inner.kind, inner_ptr, layout_ctx)?;
+            Self::emit_slot_release(builder, ctx, (ptr, 0), &inner.kind, layout_ctx)?;
         }
         Self::call_rt_block_free(builder, ctx, header_ptr)
     }
@@ -654,11 +643,8 @@ impl<'a> FunctionTranslator<'a> {
                         ptr_type.bytes(),
                     )
                     .map_err(CodegenError::Internal)?;
-                    let field_ptr =
-                        builder
-                            .ins()
-                            .load(ptr_type, MemFlagsData::new(), payload_ptr, offset);
-                    Self::emit_decref_value(builder, ctx, &slot.ty.kind, field_ptr, layout_ctx)?;
+                    let at = (payload_ptr, offset);
+                    Self::emit_slot_release(builder, ctx, at, &slot.ty.kind, layout_ctx)?;
                 }
                 Ok(())
             }
@@ -742,11 +728,8 @@ impl<'a> FunctionTranslator<'a> {
                     ))
                 })?
                 .offset;
-            let field_ptr =
-                builder
-                    .ins()
-                    .load(ptr_type, MemFlagsData::new(), payload_ptr, field_offset);
-            Self::emit_decref_value(builder, ctx, &slot.ty.kind, field_ptr, layout_ctx)?;
+            let at = (payload_ptr, field_offset);
+            Self::emit_slot_release(builder, ctx, at, &slot.ty.kind, layout_ctx)?;
         }
         builder.ins().jump(merge_block, &[]);
         builder.seal_block(drop_block);
@@ -792,11 +775,8 @@ impl<'a> FunctionTranslator<'a> {
         // function value) are heap-allocated with an RC header. Route through the inline
         // decref-and-drop emitter so nested managed payloads are released.
         match slot_release(elem_type_kind, layout_ctx.layout_scope()) {
-            SlotRelease::Word => {
-                let old_val = builder
-                    .ins()
-                    .load(ptr_type, MemFlagsData::new(), elem_addr, 0);
-                Self::emit_decref_value(builder, ctx, elem_type_kind, old_val, layout_ctx)
+            SlotRelease::Word | SlotRelease::Members => {
+                Self::emit_slot_release(builder, ctx, (elem_addr, 0), elem_type_kind, layout_ctx)
             }
             SlotRelease::Nothing => Ok(()),
         }
@@ -944,6 +924,28 @@ impl<'a> FunctionTranslator<'a> {
         let local_func = ctx.module.declare_func_in_func(func_id, builder.func);
         builder.ins().call(local_func, &[ptr]);
         Ok(())
+    }
+
+    /// Release what the counted slot `offset` bytes from `base` holds of a
+    /// value of `kind`. Every release plan names only counted slots, so one
+    /// whose bytes hold no reference never reaches here.
+    fn emit_slot_release(
+        builder: &mut FunctionBuilder,
+        ctx: &mut ModuleCtx,
+        (base, offset): (Value, i32),
+        kind: &TypeKind,
+        layout_ctx: LayoutCtx,
+    ) -> Result<(), CodegenError> {
+        match slot_release(kind, layout_ctx.layout_scope()) {
+            SlotRelease::Word | SlotRelease::Nothing => {
+                let word =
+                    builder
+                        .ins()
+                        .load(layout_ctx.ptr_type, MemFlagsData::new(), base, offset);
+                Self::emit_decref_value(builder, ctx, kind, word, layout_ctx)
+            }
+            SlotRelease::Members => Err(uncompiled_counted_member()),
+        }
     }
 
     /// Emits an inline DecRef sequence for a managed value.

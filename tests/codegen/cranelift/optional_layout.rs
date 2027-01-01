@@ -18,6 +18,7 @@ use miri::mir::{
     AggregateKind, BasicBlockData, Body, Constant, ExecutionModel, Local, LocalDecl, Operand,
     Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 fn ty(kind: TypeKind) -> Type {
@@ -55,8 +56,14 @@ fn facts(body: &Body) -> TypeFacts {
             has_equality: false,
         }),
     )]);
-    TypeFacts::new(definitions, HashMap::new(), Default::default(), [body])
-        .unwrap_or_else(|error| panic!("the facts settle: {error:?}"))
+    TypeFacts::new(
+        definitions,
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [body],
+    )
+    .unwrap_or_else(|error| panic!("the facts settle: {error:?}"))
 }
 
 /// A body with `_1` at `source` and `_2` at `target`, assigning `rvalue` to

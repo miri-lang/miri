@@ -101,7 +101,7 @@
 
 use super::drop_flags::{DropFlags, Partitioned};
 use super::{local_display_name, VerificationViolation};
-use crate::mir::option_layout::{filled_take, is_nullable_pointer_payload};
+use crate::mir::option_layout::{filled_take, is_whole_payload};
 use crate::mir::place::PlaceContext;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
@@ -416,13 +416,12 @@ fn statement_effect(body: &Body, kind: &StatementKind, here: BasicBlock) -> Effe
     effect
 }
 
-/// Counts each projected move in `effect` of the payload of an optional
-/// held as its payload's own pointer as a move of the optional: that
-/// payload is the optional's only reference, so moving it hands the
-/// optional's on, in an assignment or a call alike.
+/// Counts each projected move in `effect` of a payload holding every
+/// reference its optional does as a move of the optional: moving it hands
+/// all the optional held on, in an assignment or a call alike.
 fn credit_payload_moves(body: &Body, effect: &mut Effect) {
-    let (whole, projected) = (effect.projected_moves.drain(..))
-        .partition(|place| is_nullable_pointer_payload(place, body));
+    let (whole, projected) =
+        (effect.projected_moves.drain(..)).partition(|place| is_whole_payload(place, body));
     effect.projected_moves = projected;
     effect
         .moves

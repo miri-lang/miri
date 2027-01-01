@@ -116,7 +116,7 @@ impl<'p> Machine<'p> {
                     let kind = &body.local_decls[local.0].ty.kind;
                     // SAFETY: the slot holds a word of the capture's type in
                     // the live closure block.
-                    let value = unsafe { frame::load(address, kind, body.is_counted(kind)) };
+                    let value = unsafe { frame::load(address, kind, body.is_block(kind)) };
                     self.write_place(body, frame, &place, value, at)?;
                 }
             }

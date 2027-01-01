@@ -140,20 +140,7 @@ impl Machine<'_> {
         variant: usize,
         at: &At,
     ) -> Result<(), Trap> {
-        // An enum held as its bytes lays its tag out at its own width; a
-        // counted block's first column is its tag word, as a release reads it.
-        let tag_kind = match body.value_layout(&ty.kind) {
-            Some(_) => {
-                scalar_member(body, ty, 0)
-                    .ok_or_else(|| at.fault(format!("`{}` has no tag the body can read", ty.kind)))?
-                    .kind
-            }
-            None => TypeKind::Int,
-        };
-        let tag_address = self.field_address(body, (address, ty), 0, at)?;
-        // SAFETY: `field_address` placed the tag inside the value held at
-        // `address`, which the walk reached as readable storage.
-        let held = unsafe { frame::load(tag_address, &tag_kind, false) }.integer();
+        let held = self.held_tag(body, (address, ty), at)?;
         if held == i128::try_from(variant).ok() {
             return Ok(());
         }
@@ -169,6 +156,68 @@ impl Machine<'_> {
             name(Some(variant)),
             ty.kind
         )))
+    }
+
+    /// The discriminant of the enum of type `ty` held at `address`.
+    fn held_tag(
+        &self,
+        body: &Body,
+        (address, ty): (u64, &Type),
+        at: &At,
+    ) -> Result<Option<i128>, Trap> {
+        // An enum held as its bytes lays its tag out at its own width; a
+        // counted block's first column is its tag word, as a release reads it.
+        let tag_kind = match body.value_layout(&ty.kind) {
+            Some(_) => {
+                scalar_member(body, ty, 0)
+                    .ok_or_else(|| at.fault(format!("`{}` has no tag the body can read", ty.kind)))?
+                    .kind
+            }
+            None => TypeKind::Int,
+        };
+        let tag_address = self.field_address(body, (address, ty), 0, at)?;
+        // SAFETY: `field_address` placed the tag inside the value held at
+        // `address`, which the walk reached as readable storage.
+        Ok(unsafe { frame::load(tag_address, &tag_kind, false) }.integer())
+    }
+
+    /// Where `place`, whose count a statement changes, is held.
+    ///
+    /// The statement names no type, and an enum's payload field that names no
+    /// variant has none of its own: it is the payload of the variant the enum
+    /// holds. A place nothing types is one counted word.
+    pub(super) fn held_for_count(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        place: &Place,
+        at: &At,
+    ) -> Result<Held, Trap> {
+        let counted_word = Type::new(TypeKind::String, crate::error::syntax::Span::default());
+        let held = self.held_as(body, frame, place, Some(&counted_word), at)?;
+        let Some((PlaceElem::Field(index), reached)) = place.projection.split_last() else {
+            return Ok(held);
+        };
+        let types = PlaceTypes::of(body);
+        if types.declared(place).is_some() {
+            return Ok(held);
+        }
+        let owner = Place {
+            local: place.local,
+            projection: reached.to_vec(),
+        };
+        let owner = self.held(body, frame, &owner, at)?;
+        if variant_name(body, &owner.ty, 0).is_none() {
+            return Ok(held);
+        }
+        let tag = self.held_tag(body, (owner.address, &owner.ty), at)?;
+        let payload = (tag.and_then(|tag| usize::try_from(tag).ok()))
+            .zip(index.checked_sub(1))
+            .and_then(|(variant, field)| types.variant_payload(&owner.ty, variant, field));
+        Ok(match payload {
+            Some(ty) => Held { ty, ..held },
+            None => held,
+        })
     }
 
     /// Where field `index` of the value of type `ty` held at `address` is
@@ -259,7 +308,7 @@ impl Machine<'_> {
                 held.ty.kind
             )));
         }
-        let counted = body.is_counted(&held.ty.kind);
+        let counted = body.is_block(&held.ty.kind);
         // SAFETY: `held` names the bytes of a value of its type.
         Ok(unsafe { frame::load(held.address, &held.ty.kind, counted) })
     }

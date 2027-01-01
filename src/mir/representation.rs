@@ -137,12 +137,15 @@ fn held(kind: &TypeKind, scope: LayoutScope<'_>) -> Held {
     }
     let (bytes, is_float) = match value_class(kind, scope) {
         ValueClass::Scalar(scalar) => (scalar.size(), matches!(scalar, ScalarKind::Float(_))),
-        ValueClass::Bitwise(_) | ValueClass::Word(_) | ValueClass::Managed => (WORD_BYTES, false),
+        ValueClass::Bitwise(_)
+        | ValueClass::Inline(_)
+        | ValueClass::Word(_)
+        | ValueClass::Managed => (WORD_BYTES, false),
     };
     Held::Word {
         bytes,
         is_float,
-        is_counted: holding(kind, scope).is_counted(),
+        is_counted: holding(kind, scope).is_block(),
     }
 }
 

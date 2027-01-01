@@ -211,6 +211,7 @@ impl Creator<'_> {
 fn counted_word(release: SlotRelease) -> &'static str {
     match release {
         SlotRelease::Word => "a counted",
+        SlotRelease::Members => "a partly counted",
         SlotRelease::Nothing => "an uncounted",
     }
 }

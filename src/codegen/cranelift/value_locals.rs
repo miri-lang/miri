@@ -32,7 +32,7 @@ use crate::codegen::cranelift::translator::{FunctionTranslator, ModuleCtx, TypeC
 use crate::codegen::cranelift::value_abi::HeldResult;
 use crate::error::CodegenError;
 use crate::mir::analysis::copies_read_in_place::copies_read_in_place;
-use crate::mir::type_facts::{FieldRepr, ScalarKind, ValueField, ValueLayout};
+use crate::mir::type_facts::{FieldRepr, ScalarKind, ValueField, ValueLayout, WORD_BYTES};
 use crate::mir::{AggregateKind, Body, Local, Operand, Place, PlaceElem, Rvalue};
 use cranelift_codegen::ir::immediates::Ieee16;
 use cranelift_codegen::ir::{
@@ -115,6 +115,7 @@ impl<'a> FunctionTranslator<'a> {
                 match member_read_as(members, expected, type_ctx)? {
                     FieldRepr::Scalar(scalar) => *scalar,
                     FieldRepr::Value(_) => return Ok(address),
+                    FieldRepr::Counted => return Err(uncompiled_counted_member()),
                     FieldRepr::OptionTag | FieldRepr::Overlay(_) => {
                         return Err(CodegenError::Internal(
                             "an enum payload column holds a tag or a column".to_string(),
@@ -587,6 +588,7 @@ impl<'a> FunctionTranslator<'a> {
                 copy_value(builder, source, dest, inner);
                 Ok(())
             }
+            FieldRepr::Counted => Err(uncompiled_counted_member()),
             FieldRepr::OptionTag => Err(CodegenError::Internal(
                 "an aggregate stores into an optional's tag held as bytes".to_string(),
             )),
@@ -755,6 +757,7 @@ impl<'l> ValueSpot<'l> {
                 scalar: *scalar,
             }),
             FieldRepr::Value(layout) => Ok(ValueSpot::Value { offset, layout }),
+            FieldRepr::Counted => Err(uncompiled_counted_member()),
             FieldRepr::OptionTag => Err(projection_error(elem, "an optional's bytes")),
             FieldRepr::Overlay(members) => match members.as_slice() {
                 [sole] => Self::of(offset, sole, elem),
@@ -1000,6 +1003,17 @@ pub fn clear_value(builder: &mut FunctionBuilder, dest: Value, layout: &ValueLay
     }
 }
 
+/// The refusal of a value held as its bytes with a counted word among them.
+///
+/// TODO: compiled code retains, releases and reads no such member yet, so a
+/// program holding one is run by the interpreter alone and refused here. This
+/// goes once a count of an inline value is compiled from its release plan.
+pub(crate) fn uncompiled_counted_member() -> CodegenError {
+    CodegenError::Internal(
+        "compiled code does not hold a value's counted members inline yet".to_string(),
+    )
+}
+
 /// Each scalar member of a value laid out as `layout`, with its byte offset
 /// from the value's start, nested values flattened in layout order. An
 /// optional's tag is the one-byte unsigned scalar it is read and written as.
@@ -1033,6 +1047,7 @@ fn collect_scalar_members(layout: &ValueLayout, base: u32, members: &mut Vec<(u3
 fn collect_repr_members(repr: &FieldRepr, offset: u32, members: &mut Vec<(u32, ScalarKind)>) {
     match repr {
         FieldRepr::Scalar(scalar) => members.push((offset, *scalar)),
+        FieldRepr::Counted => members.push((offset, ScalarKind::Unsigned(WORD_BYTES))),
         FieldRepr::OptionTag => members.push((offset, ScalarKind::Unsigned(1))),
         FieldRepr::Value(inner) => collect_scalar_members(inner, offset, members),
         FieldRepr::Overlay(column) => {

@@ -39,8 +39,9 @@ pub use crate::type_checker::context::{
 };
 pub use crate::type_checker::copy_judgement::{CopiedCollection, ElementCopy};
 pub use crate::type_checker::value_class::{
-    held_value_layout, holding, slot_release, value_class, FieldRepr, Holding, LayoutShape,
-    ScalarKind, SlotRelease, ValueClass, ValueField, ValueLayout,
+    held_value_layout, holding, slot_release, value_class, CountedAggregates, FieldRepr, Holding,
+    LayoutScope, LayoutShape, ScalarKind, SlotRelease, ValueClass, ValueField, ValueLayout,
+    WORD_BYTES,
 };
 pub use closure_env::{CaptureHeld, CaptureSlot, ClosureEnv, EnvLayout};
 pub use drop_plan::{is_unresolved_element, CountedSlot, DropPlan, DroppedMembers, Release};
@@ -54,7 +55,7 @@ pub use element_registration::{
     CallbackBody, CallbackRole, ElementCallback, ElementCallbacks, ElementMatching, ElementOrder,
     ElementShape, RegisteringCode,
 };
-pub use release_plan::{release_plan, ReleasePlan, UnresolvedArgument};
+pub use release_plan::{release_plan, InlineMember, ReleasePlan, UnresolvedArgument};
 pub use shared_drop_reach::SharedDropReach;
 
 /// Why the drop thunks a program needs could not be settled: the
@@ -80,9 +81,10 @@ pub enum DropInstantiationRefusal {
 }
 
 /// Read-only view of the program's types, as settled before code generation.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct TypeFacts {
     definitions: HashMap<String, TypeDefinition>,
+    aggregates: CountedAggregates,
     generic_class_instantiations: HashMap<String, Vec<Vec<Type>>>,
     drop_instantiations: HashMap<String, Vec<Vec<Type>>>,
     drop_plans: HashMap<Symbol, DropPlan>,
@@ -96,7 +98,25 @@ pub struct TypeFacts {
 }
 
 impl TypeFacts {
-    /// Facts over `definitions`, where `generic_class_instantiations` lists the
+    /// The facts of a program declaring no type and holding no value, whose
+    /// counted aggregates are held as `aggregates` says.
+    pub fn empty(aggregates: CountedAggregates) -> Self {
+        Self {
+            definitions: HashMap::new(),
+            aggregates,
+            generic_class_instantiations: HashMap::new(),
+            drop_instantiations: HashMap::new(),
+            drop_plans: HashMap::new(),
+            shared_reach: SharedDropReach::new(&HashMap::new(), aggregates),
+            vtable_fills: VtableFills::default(),
+            withheld_methods: HashSet::new(),
+            tuple_orders: HashSet::new(),
+            closure_envs: HashMap::new(),
+        }
+    }
+
+    /// Facts over `definitions`, in a program holding its counted aggregates
+    /// as `aggregates` says, where `generic_class_instantiations` lists the
     /// instantiations whose method bodies were lowered, `vtable_fills` the
     /// slots each vtable a reached body builds is filled with, and `bodies`
     /// every body the backend compiles — whose held values decide the
@@ -107,6 +127,7 @@ impl TypeFacts {
     /// share one drop thunk.
     pub fn new<'b>(
         definitions: HashMap<String, TypeDefinition>,
+        aggregates: CountedAggregates,
         generic_class_instantiations: HashMap<String, Vec<Vec<Type>>>,
         vtable_fills: VtableFills,
         bodies: impl IntoIterator<Item = &'b Body>,
@@ -117,10 +138,12 @@ impl TypeFacts {
             &generic_class_instantiations,
             bodies.iter().copied(),
         )?;
-        let shared_reach = shared_drop_reach(&definitions, &generic_class_instantiations, &bodies);
-        let drop_plans = drop_plans(&definitions, &drop_instantiations, &shared_reach);
+        let scope = LayoutScope::closed(&definitions, aggregates);
+        let shared_reach = shared_drop_reach(scope, &generic_class_instantiations, &bodies);
+        let drop_plans = drop_plans(scope, &drop_instantiations, &shared_reach);
         Ok(Self {
             definitions,
+            aggregates,
             generic_class_instantiations,
             drop_instantiations,
             drop_plans,
@@ -180,6 +203,11 @@ impl TypeFacts {
         &self.definitions
     }
 
+    /// What a type written where no parameter is open is laid out against.
+    pub fn layout_scope(&self) -> LayoutScope<'_> {
+        LayoutScope::closed(&self.definitions, self.aggregates)
+    }
+
     /// The concrete type-argument tuples each generic class's method bodies
     /// were lowered at, keyed by class name.
     pub fn generic_class_instantiations(&self) -> &HashMap<String, Vec<Vec<Type>>> {
@@ -221,7 +249,7 @@ impl TypeFacts {
         args: Option<&[Type]>,
         open: &HashSet<String>,
     ) -> DroppedMembers {
-        drop_plan::dropped_members_in(&self.definitions, name, args, open)
+        drop_plan::dropped_members_in(self.layout_scope().opening(open), name, args)
     }
 
     /// The type parameters the drop thunk of `name` at `args` reads its
@@ -348,7 +376,7 @@ impl TypeFacts {
     ) -> Symbol {
         args.and_then(|args| {
             crate::mir::lowering::method_dispatch::instantiated_callee(
-                &self.definitions,
+                self.layout_scope(),
                 name,
                 args,
                 method_name,
@@ -369,11 +397,12 @@ impl TypeFacts {
 /// `bodies` hold and the drop thunk of every instantiation in `registry`
 /// releases.
 fn shared_drop_reach(
-    definitions: &HashMap<String, TypeDefinition>,
+    scope: LayoutScope<'_>,
     registry: &HashMap<String, Vec<Vec<Type>>>,
     bodies: &[&Body],
 ) -> SharedDropReach {
-    let mut reach = SharedDropReach::new(definitions);
+    let definitions = scope.definitions;
+    let mut reach = SharedDropReach::new(definitions, scope.aggregates);
     for (name, tuples) in registry {
         for args in tuples {
             reach.record_instantiation(definitions, name, args);
@@ -389,10 +418,11 @@ fn shared_drop_reach(
 /// struct, class and enum, and the thunk of every instantiation in the drop
 /// set. `shared_reach` says which shared thunks a value runs.
 fn drop_plans(
-    definitions: &HashMap<String, TypeDefinition>,
+    scope: LayoutScope<'_>,
     drop_instantiations: &HashMap<String, Vec<Vec<Type>>>,
     shared_reach: &SharedDropReach,
 ) -> HashMap<Symbol, DropPlan> {
+    let definitions = scope.definitions;
     let shared = (definitions.iter())
         .filter(|(_, definition)| {
             matches!(
@@ -411,29 +441,26 @@ fn drop_plans(
             let symbol = Symbol::type_thunk(ThunkKind::Drop, name, args.unwrap_or_default());
             (
                 symbol,
-                drop_plan::drop_plan(definitions, (&reach, shared_reach), name, args),
+                drop_plan::drop_plan(scope, (&reach, shared_reach), name, args),
             )
         })
         .collect()
 }
 
-/// What releasing a `name` value at `args` does, read from `definitions`
-/// alone, as the type's drop thunk does it: the `fn drop(self)` hook it runs
+/// What releasing a `name` value at `args` does, read from the program's
+/// types alone, as the type's drop thunk does it: the `fn drop(self)` hook it runs
 /// first, if the type has one, and the counted members it releases after.
 /// The bound a thunk keeps on nested releases is not part of the answer.
 pub fn release_steps(
-    definitions: &HashMap<String, TypeDefinition>,
+    scope: LayoutScope<'_>,
     name: &str,
     args: Option<&[Type]>,
 ) -> (Option<Symbol>, DroppedMembers) {
-    let open = drop_plan::thunk_open_parameters(definitions, name, args);
-    let hook = crate::mir::lowering::dispatch_symbols::instantiated_drop_hook_symbol(
-        name,
-        args,
-        definitions,
-    );
+    let open = drop_plan::thunk_open_parameters(scope.definitions, name, args);
+    let hook =
+        crate::mir::lowering::dispatch_symbols::instantiated_drop_hook_symbol(name, args, scope);
     (
         hook,
-        drop_plan::dropped_members_in(definitions, name, args, &open),
+        drop_plan::dropped_members_in(scope.opening(&open), name, args),
     )
 }
