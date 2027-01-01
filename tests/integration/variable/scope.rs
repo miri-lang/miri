@@ -379,7 +379,7 @@ gpu fn fill(src Array<int, 64>, dst out Array<int, 64>)
 fn main()
     gpu let src = Array<int, 64>()
     gpu var out = Array<int, 64>()
-    fill(src, out).launch(Dim3(2, 1, 1), Dim3(32, 1, 1))
+    fill(src, out out).launch(Dim3(2, 1, 1), Dim3(32, 1, 1))
 "
     )
 }

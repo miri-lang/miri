@@ -20,7 +20,7 @@ gpu fn shift(src Array<int, 32>, dst out Array<int, 32>)
 fn main()
     gpu let src = Array<int, 32>()
     gpu var dst = Array<int, 32>()
-    shift(src, dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    shift(src, out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
 ```
 
 ## After
@@ -35,7 +35,7 @@ gpu fn shift(src Array<int, 32>, dst out Array<int, 32>)
 fn main()
     gpu let src = Array<int, 32>()
     gpu var dst = Array<int, 32>()
-    shift(src, dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
+    shift(src, out dst).launch(Dim3(1, 1, 1), Dim3(32, 1, 1))
 ```
 
 ## Reference

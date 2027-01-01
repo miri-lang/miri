@@ -34,6 +34,7 @@ use super::dispatch_symbols::instantiation_substitution;
 use super::helpers::coerce_rvalue_in;
 use super::kept_parameters::{hand_over_kept_arguments, release_after_kept_call, KeptCall};
 use super::method_dispatch::{instantiated_callee, InstantiatedCallee};
+use super::out_places::{Restores, TakenArguments};
 use super::variable::canonical_declared_type;
 use super::wrapped_bindings::OwedWraps;
 use super::{
@@ -407,22 +408,8 @@ pub fn lower_class_constructor(
             .collect();
 
     let instance_ty = constructed_instance_type(class_name, resolved_ty, span);
-    if let Some(ClassInit {
-        owner: init_class,
-        symbol: init_symbol,
-        params: init_params,
-    }) = init_site
-    {
-        lower_class_with_init(
-            ctx,
-            span,
-            instance_ty,
-            (&init_class, init_symbol),
-            &all_fields,
-            &init_params,
-            args,
-            dest,
-        )
+    if let Some(init) = init_site {
+        lower_class_with_init(ctx, span, instance_ty, init, &all_fields, args, dest)
     } else {
         lower_class_without_init(ctx, span, instance_ty, &all_fields, args, dest)
     }
@@ -471,6 +458,8 @@ struct ClassInit {
     /// declares them: each argument is brought to that type before the call,
     /// as a plain function call does.
     params: Vec<(String, Type)>,
+    /// Which of its parameters are declared `out`, in parameter order.
+    outs: Vec<bool>,
 }
 
 /// The `init` a constructor of `class_name` at `resolved_ty` runs, resolved as
@@ -517,6 +506,9 @@ fn class_init(
             (shared_owner, symbol, subs)
         }
     };
+    let outs = (0..init.params.len())
+        .map(|position| init.is_param_out(position))
+        .collect();
     let params = (init.params.into_iter())
         .map(|(name, ty)| (name, apply_generic_sub(&ty, &subs)))
         .collect();
@@ -524,6 +516,7 @@ fn class_init(
         owner,
         symbol,
         params,
+        outs,
     })
 }
 
@@ -570,14 +563,17 @@ fn constructed_instance_place(
     (destination, result_op)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Builds an instance of a class that runs `init`: its fields at their
+/// declared starting values, then the call to `init` on it. A field or an
+/// element an `out` parameter of `init` takes is made the call's own after
+/// every other argument, as a method call's is, and what the call left in it
+/// is stored back once `init` returns.
 fn lower_class_with_init(
     ctx: &mut LoweringContext,
     span: &Span,
     instance_ty: Type,
-    (init_class, init_symbol): (&str, Symbol),
+    init: ClassInit,
     all_fields: &[(String, crate::type_checker::context::FieldInfo)],
-    init_params: &[(String, Type)],
     args: &[Expression],
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
@@ -600,13 +596,39 @@ fn lower_class_with_init(
     release_field_temps(ctx, &field_values, dest_local, field_watermark, *span);
 
     let init_arg_watermark = ctx.body.local_decls.len();
-    let names: Vec<&str> = init_params.iter().map(|(name, _)| name.as_str()).collect();
+    let (mut params, restores) = lower_init_arguments(ctx, &init, args, *span)?;
+    let call = InitCall {
+        init: &init,
+        instance: destination,
+        args,
+        arg_watermark: init_arg_watermark,
+    };
+    emit_init_call(ctx, call, &mut params, restores, *span)?;
+    Ok(result_op)
+}
+
+/// The operands of a constructor's `args` in the order `init` declares its
+/// parameters, each brought to its parameter's type, and what is stored back
+/// into the places an `out` parameter takes once the call returns.
+fn lower_init_arguments(
+    ctx: &mut LoweringContext,
+    init: &ClassInit,
+    args: &[Expression],
+    span: Span,
+) -> Result<(Vec<Operand>, Restores), LoweringError> {
+    let names: Vec<&str> = init.params.iter().map(|(name, _)| name.as_str()).collect();
     let mut slots = Vec::with_capacity(args.len());
+    let mut taken = TakenArguments::default();
     let mut owed = OwedWraps::default();
     for (position, value) in crate::ast::expression::bind_arguments_to_parameters(args, &names) {
+        let is_out = init.outs.get(position) == Some(&true);
+        if taken.take(ctx, (position, is_out), value)? {
+            continue;
+        }
         let watermark = ctx.body.local_decls.len();
         let op = super::sequencing::lower_operand(ctx, value)?;
-        let op = match init_params.get(position) {
+        let target = init.params.get(position).filter(|_| !is_out);
+        let op = match target {
             Some((_, target)) if owed.owe(ctx, (position, &op, value), target, watermark) => op,
             Some((_, target_ty)) => {
                 super::dispatch::coerce_arg_to_declared(ctx, op, value, target_ty, watermark)
@@ -616,28 +638,17 @@ fn lower_class_with_init(
         super::dispatch::place_at_parameter(&mut slots, position, op);
     }
     owed.settle(ctx, slots.iter_mut().map(Option::as_mut).collect());
-    let mut params = super::dispatch::operands_in_parameter_order(slots, *span)?;
-    let init = InitCall {
-        owner: init_class,
-        symbol: init_symbol,
-        instance: destination,
-        params: init_params,
-        args,
-        arg_watermark: init_arg_watermark,
-    };
-    emit_init_call(ctx, init, &mut params, *span)?;
-    Ok(result_op)
+    let restores = taken.make_own(ctx, &mut slots)?;
+    let params = super::dispatch::operands_in_parameter_order(slots, span)?;
+    Ok((params, restores))
 }
 
 /// The call a constructor makes to the `init` its class runs.
 struct InitCall<'a> {
-    /// The class declaring the `init`.
-    owner: &'a str,
-    symbol: Symbol,
+    /// The `init` it calls.
+    init: &'a ClassInit,
     /// The instance being built, which the call lends `init` as its receiver.
     instance: Place,
-    /// The parameters `init` declares, at the types the call passes them.
-    params: &'a [(String, Type)],
     /// The arguments as written.
     args: &'a [Expression],
     /// The first local lowering the arguments made.
@@ -649,15 +660,18 @@ struct InitCall<'a> {
 /// parameter it keeps, as any method does; the instance itself is the
 /// caller's and always lent. What the call takes over is handed it as a
 /// direct call hands it ([`hand_over_kept_arguments`]), and every argument
-/// temporary it does not take is released once it returns.
+/// temporary it does not take is released once it returns, after `restores`
+/// stores what `init` left in the places it took `out` back into them.
 fn emit_init_call(
     ctx: &mut LoweringContext,
-    init: InitCall<'_>,
+    call: InitCall<'_>,
     params: &mut [Operand],
+    restores: Restores,
     span: Span,
 ) -> Result<(), LoweringError> {
+    let init = call.init;
     let void_dest = ctx.push_temp(Type::new(TypeKind::Void, span), span);
-    let operand_types = std::iter::once(&ctx.body.local_decls[init.instance.local.0].ty)
+    let operand_types = std::iter::once(&ctx.body.local_decls[call.instance.local.0].ty)
         .chain(init.params.iter().map(|(_, ty)| ty))
         .cloned()
         .collect::<Vec<_>>();
@@ -666,24 +680,30 @@ fn emit_init_call(
         .map(|instance| declaring_class_bindings(instance, INIT_METHOD_NAME, definitions))
         .unwrap_or_default();
     let kept_all = (ctx.type_checker).kept_parameters_of_method_at(
-        (init.owner, INIT_METHOD_NAME),
+        (init.owner.as_str(), INIT_METHOD_NAME),
         operand_types.iter(),
         &bindings,
     );
     let kept = kept_all.get(1..).unwrap_or_default();
-    let call = KeptCall {
+    let kept_call = KeptCall {
         span,
         receiver: None,
         kept,
-        args: init.args,
-        arg_watermark: init.arg_watermark,
+        args: call.args,
+        arg_watermark: call.arg_watermark,
         destination: void_dest,
     };
-    let mut param_modes = Vec::new();
-    let handed = hand_over_kept_arguments(ctx, &call, params, &mut param_modes)?;
+    let mut param_modes = if init.outs.contains(&true) {
+        (init.outs.iter())
+            .map(|is_out| ArgMode::from_out_flag(*is_out))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let handed = hand_over_kept_arguments(ctx, &kept_call, params, &mut param_modes)?;
     let arg_locals = super::dispatch::operand_locals(params);
 
-    let mut call_args = vec![Operand::Copy(init.instance)];
+    let mut call_args = vec![Operand::Copy(call.instance)];
     call_args.extend(params.iter().cloned());
     if let Some(alloc_local) = ctx.allocator_local() {
         call_args.push(Operand::Copy(Place::new(alloc_local)));
@@ -698,7 +718,7 @@ fn emit_init_call(
     let target_bb = ctx.new_basic_block();
     ctx.set_terminator(crate::mir::Terminator::new(
         crate::mir::TerminatorKind::Call {
-            func: Operand::function(init.symbol, span),
+            func: Operand::function(init.symbol.clone(), span),
             args: call_args,
             arg_modes,
             arg_handles: Vec::new(),
@@ -709,7 +729,8 @@ fn emit_init_call(
         span,
     ));
     ctx.set_current_block(target_bb);
-    release_after_kept_call(ctx, &call, &arg_locals, &handed, span);
+    restores.store_back(ctx)?;
+    release_after_kept_call(ctx, &kept_call, &arg_locals, &handed, span);
     Ok(())
 }
 

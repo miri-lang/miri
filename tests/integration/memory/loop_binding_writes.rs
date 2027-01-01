@@ -53,7 +53,7 @@ fn reversing_growing_and_setting_each_row_lands_in_the_rows() {
 #[test]
 fn a_loop_over_an_out_parameter_writes_the_callers_rows() {
     assert_runs_with_output(
-        "use system.collections.list\nfn sort_rows(rows out [[int]])\n    for row in rows\n        row.sort()\nfn main()\n    var g = List([List([3, 1, 2]), List([9, 7, 8])])\n    sort_rows(g)\n    println(f\"{g[0][0]} {g[1][0]}\")\n",
+        "use system.collections.list\nfn sort_rows(rows out [[int]])\n    for row in rows\n        row.sort()\nfn main()\n    var g = List([List([3, 1, 2]), List([9, 7, 8])])\n    sort_rows(out g)\n    println(f\"{g[0][0]} {g[1][0]}\")\n",
         "1 7",
     );
 }
@@ -90,7 +90,7 @@ fn a_write_after_a_skipped_pass_and_before_a_break_lands() {
 #[test]
 fn a_return_from_inside_the_loop_keeps_the_writes_made_before_it() {
     assert_runs_with_output(
-        "use system.collections.list\nfn sort_until_empty(rows out [[int]]) int\n    var sorted = 0\n    for row in rows\n        if row.length() == 0\n            return sorted\n        row.sort()\n        sorted = sorted + 1\n    return sorted\nfn main()\n    var g = List([List([3, 1]), List([9, 7]), List<int>(), List([6, 5])])\n    let n = sort_until_empty(g)\n    println(f\"{n}: {g[0][0]} {g[1][0]} {g[3][0]}\")\n",
+        "use system.collections.list\nfn sort_until_empty(rows out [[int]]) int\n    var sorted = 0\n    for row in rows\n        if row.length() == 0\n            return sorted\n        row.sort()\n        sorted = sorted + 1\n    return sorted\nfn main()\n    var g = List([List([3, 1]), List([9, 7]), List<int>(), List([6, 5])])\n    let n = sort_until_empty(out g)\n    println(f\"{n}: {g[0][0]} {g[1][0]} {g[3][0]}\")\n",
         "2: 1 7 6",
     );
 }
@@ -186,7 +186,7 @@ fn a_loop_calling_a_method_nothing_shows_writes_walks_the_list_as_it_began() {
 #[test]
 fn a_generic_body_writes_through_a_binding_over_a_list_of_its_parameter() {
     assert_runs_with_output(
-        "use system.collections.list\ntrait Sortable\n    fn tidy()\nclass Pile implements Sortable\n    var n int\n    fn tidy()\n        self.n = self.n + 1\nfn tidy_all<T extends Sortable>(xs out [T])\n    for x in xs\n        x.tidy()\nfn sort_all<T>(xs out [[T]])\n    for x in xs\n        x.reverse()\nfn main()\n    var ps = List([Pile(n: 0), Pile(n: 1)])\n    tidy_all(ps)\n    var a = List([List([1, 2])])\n    var b = List([List([\"x\", \"y\"])])\n    sort_all(a)\n    sort_all(b)\n    println(f\"{ps[0].n} {a[0][0]} {b[0][0]}\")\n",
+        "use system.collections.list\ntrait Sortable\n    fn tidy()\nclass Pile implements Sortable\n    var n int\n    fn tidy()\n        self.n = self.n + 1\nfn tidy_all<T extends Sortable>(xs out [T])\n    for x in xs\n        x.tidy()\nfn sort_all<T>(xs out [[T]])\n    for x in xs\n        x.reverse()\nfn main()\n    var ps = List([Pile(n: 0), Pile(n: 1)])\n    tidy_all(out ps)\n    var a = List([List([1, 2])])\n    var b = List([List([\"x\", \"y\"])])\n    sort_all(out a)\n    sort_all(out b)\n    println(f\"{ps[0].n} {a[0][0]} {b[0][0]}\")\n",
         "1 2 y",
     );
 }
@@ -231,13 +231,13 @@ fn another_object_emptying_the_walked_list_ends_the_loop() {
 
 /// The element taken `out` goes back into the list the callee emptied
 /// through a second name of the instance, which has no such element left:
-/// the same bounds trap as the written-out `wipe(a.items[0], b)`.
+/// the same bounds trap as the written-out `wipe(out a.items[0], b)`.
 #[test]
 fn restoring_an_out_element_into_a_list_a_second_name_emptied_traps() {
     crate::integration::utils::assert_runtime_error(
         &bag_program(
             "[[int]]",
-            "fn wipe(l out [int], b Bag)\n    b.items.clear()\n    l.push(1)\nfn main()\n    var a = Bag(items: List([List([5]), List([6])]))\n    var b = a\n    for row in a.items\n        row.push(0)\n        wipe(row, b)\n    println(f\"{a.items.length()}\")\n",
+            "fn wipe(l out [int], b Bag)\n    b.items.clear()\n    l.push(1)\nfn main()\n    var a = Bag(items: List([List([5]), List([6])]))\n    var b = a\n    for row in a.items\n        row.push(0)\n        wipe(out row, b)\n    println(f\"{a.items.length()}\")\n",
         ),
         "the len is 0 but the index is 0",
     );

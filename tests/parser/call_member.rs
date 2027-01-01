@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-use super::utils::{parser_error_test, parser_test};
+use super::utils::{parse, parse_program, parser_error_test, parser_test};
+use miri::ast::call_arguments::CallArguments;
 use miri::ast::factory::{
-    binary, call, expression_statement, identifier, index, int_literal_expression, member,
+    binary, call, call_with_span, expression_statement, identifier, index, int_literal_expression,
+    member,
 };
-use miri::ast::{BinaryOp, ExpressionKind, StatementKind};
-use miri::error::syntax::SyntaxErrorKind;
+use miri::ast::{BinaryOp, Expression, ExpressionKind, Statement, StatementKind};
+use miri::error::syntax::{Span, SyntaxErrorKind};
 
 #[test]
 fn test_member_access_simple() {
@@ -176,4 +178,87 @@ fn test_call_member_dangling_less_than_reports_missing_expression() {
             found: "}".to_string(),
         },
     );
+}
+
+/// A call to `f` handed each of `args`, those with `true` written after `out`.
+fn call_to_f(args: Vec<(Expression, bool)>) -> Vec<Statement> {
+    let mut written = CallArguments::default();
+    for (arg, is_out) in args {
+        written.push(arg, is_out.then(Span::default));
+    }
+    vec![expression_statement(call_with_span(
+        identifier("f"),
+        written,
+        Span::default(),
+    ))]
+}
+
+#[test]
+fn test_an_argument_written_after_out_is_marked_and_its_value_is_the_place() {
+    parser_test("f(out k)", call_to_f(vec![(identifier("k"), true)]));
+    parser_test(
+        "f(out k, 1, out g[0].n)",
+        call_to_f(vec![
+            (identifier("k"), true),
+            (int_literal_expression(1), false),
+            (
+                member(
+                    index(identifier("g"), int_literal_expression(0)),
+                    identifier("n"),
+                ),
+                true,
+            ),
+        ]),
+    );
+}
+
+#[test]
+fn test_out_marks_the_argument_written_on_the_next_line() {
+    parser_test(
+        "f(\n    1,\n    out k\n)",
+        call_to_f(vec![
+            (int_literal_expression(1), false),
+            (identifier("k"), true),
+        ]),
+    );
+}
+
+#[test]
+fn test_out_marks_an_argument_named_out() {
+    parser_test("f(out out)", call_to_f(vec![(identifier("out"), true)]));
+}
+
+/// `out` is a word only in front of an argument, so a binding may carry it,
+/// and a call handing that binding over marks nothing.
+#[test]
+fn test_a_binding_named_out_is_an_ordinary_argument() {
+    let out = || identifier("out");
+    for (source, value) in [
+        ("f(out)", out()),
+        ("f(out[0])", index(out(), int_literal_expression(0))),
+        ("f(out.x)", member(out(), identifier("x"))),
+        (
+            "f(out + 1)",
+            binary(out(), BinaryOp::Add, int_literal_expression(1)),
+        ),
+        ("f(out(k))", call(out(), vec![identifier("k")])),
+    ] {
+        parser_test(source, call_to_f(vec![(value, false)]));
+    }
+}
+
+#[test]
+fn test_two_calls_differ_when_only_one_marks_its_argument() {
+    assert_ne!(
+        parse_program("f(out k)").body,
+        parse_program("f(k)").body,
+        "the mark is part of what a call says"
+    );
+}
+
+/// A named argument has no place for the mark yet, on either side of its name.
+#[test]
+fn test_a_named_argument_takes_no_mark() {
+    assert!(parse("f(out count: k)").is_err());
+    assert!(parse("f(count: out k)").is_err());
 }

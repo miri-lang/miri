@@ -1210,7 +1210,7 @@ fn m(f out fn(Conn) bool, c Conn)
 
 fn main()
     var h fn(Conn) bool = ok
-    m(h, Conn(id: 1))"
+    m(out h, Conn(id: 1))"
     ))
 }
 

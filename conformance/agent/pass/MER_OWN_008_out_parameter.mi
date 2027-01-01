@@ -15,9 +15,9 @@ fn keep(c Conn) Conn?
     return Some(c)
 
 fn swap(c out Conn) Conn?
-    return keep(replace(c, Conn(2)))
+    return keep(replace(out c, Conn(2)))
 
 fn main()
     var c = Conn(1)
-    let kept = swap(c)
+    let kept = swap(out c)
     println(f"{kept.is_some()} {c.id}")

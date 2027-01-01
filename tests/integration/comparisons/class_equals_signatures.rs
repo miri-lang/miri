@@ -260,8 +260,8 @@ fn main()
     var y = P(5)
     let s P = S(7, 1)
     var t P = S(3, 2)
-    let first = x.equals(y)
-    let second = s.equals(t)
+    let first = x.equals(out y)
+    let second = s.equals(out t)
     println(f"{first},{y.a},{second},{t.a}")
 "#,
         ),

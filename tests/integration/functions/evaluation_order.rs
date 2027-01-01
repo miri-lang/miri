@@ -40,7 +40,7 @@ fn an_argument_keeps_its_value_when_a_later_argument_writes_it_through_out() {
             r#"
 fn main()
     var n = 1
-    showi(n, bumpi(n))
+    showi(n, bumpi(out n))
 "#,
         ),
         "<1>",
@@ -59,7 +59,7 @@ fn g(a List<int>, b out List<int>) int
 fn main()
     var n = List([1])
     let before = n
-    println(f"<{g(before, n)}>")
+    println(f"<{g(before, out n)}>")
 "#,
         ),
         "<1>",
@@ -73,7 +73,7 @@ fn an_operators_left_side_keeps_its_value_when_the_right_side_writes_it() {
             r#"
 fn main()
     var n = 1
-    println(f"<{n + bumpi(n)}>")
+    println(f"<{n + bumpi(out n)}>")
 "#,
         ),
         "<1>",
@@ -91,7 +91,7 @@ fn news(s out String) String
 
 fn main()
     var s = "a"
-    println(f"<{s + news(s)}>")
+    println(f"<{s + news(out s)}>")
 "#,
         ),
         "<ab>",
@@ -109,7 +109,7 @@ fn news(s out String) String
 
 fn main()
     var s = "a"
-    println(f"<{s < news(s)}>")
+    println(f"<{s < news(out s)}>")
 "#,
         ),
         "<true>",
@@ -125,7 +125,7 @@ use system.collections.set
 
 fn main()
     var k = 1
-    println(f"<{k in Set({1, bumpi(k)})}>")
+    println(f"<{k in Set({1, bumpi(out k)})}>")
 "#,
         ),
         "<true>",
@@ -150,7 +150,7 @@ fn show(c float, _b int)
 
 fn main()
     var s = Sphere(center: 1.5, radius: 1.0)
-    show(s.center, bump(s))
+    show(s.center, bump(out s))
 "#,
         ),
         "<1.5>",
@@ -164,7 +164,7 @@ fn a_receiver_keeps_its_value_when_an_argument_writes_it_through_out() {
             r#"
 fn main()
     var zs = List([1, 2])
-    println(f"<{zs.contains(refill(zs))}>")
+    println(f"<{zs.contains(refill(out zs))}>")
 "#,
         ),
         "<false>",
@@ -243,7 +243,7 @@ fn a_tuple_element_keeps_its_value() {
             r#"
 fn main()
     var k = 1
-    let t = (k, bumpi(k))
+    let t = (k, bumpi(out k))
     println(f"<{t.0}>")
 "#,
         ),
@@ -258,7 +258,7 @@ fn a_tuple_element_list_keeps_its_value() {
             r#"
 fn main()
     var xs = List([1])
-    let t = (xs, refill(xs))
+    let t = (xs, refill(out xs))
     println(f"<{t.0.length()}>")
 "#,
         ),
@@ -273,7 +273,7 @@ fn an_array_element_keeps_its_value() {
             r#"
 fn main()
     var q = 1
-    let a = [q, bumpi(q)]
+    let a = [q, bumpi(out q)]
     println(f"<{a[0]}>")
 "#,
         ),
@@ -288,7 +288,7 @@ fn a_list_element_keeps_its_value() {
             r#"
 fn main()
     var d = 1
-    let l = List([d, bumpi(d)])
+    let l = List([d, bumpi(out d)])
     println(f"<{l[0]}>")
 "#,
         ),
@@ -307,7 +307,7 @@ struct P
 
 fn main()
     var a = 1
-    let p = P(x: a, y: bumpi(a))
+    let p = P(x: a, y: bumpi(out a))
     println(f"<{p.x}>")
 "#,
         ),
@@ -326,7 +326,7 @@ class C
 
 fn main()
     var b = 1
-    let c = C(a: b, b: bumpi(b))
+    let c = C(a: b, b: bumpi(out b))
     println(f"<{c.a}>")
 "#,
         ),
@@ -344,7 +344,7 @@ enum Pair
 
 fn main()
     var n = 1
-    let p = Pair.Two(n, bumpi(n))
+    let p = Pair.Two(n, bumpi(out n))
     match p
         Pair.Two(a, _): println(f"<{a}>")
 "#,
@@ -363,7 +363,7 @@ fn len2(a List<int>, _b int) int
 
 fn main()
     var xs = List([1])
-    println(f"<{len2(xs, refill(xs))}>")
+    println(f"<{len2(xs, refill(out xs))}>")
 "#,
         ),
         "<1>",
@@ -381,7 +381,7 @@ fn idx(xs out List<int>) int
 
 fn main()
     var zs = List([10, 20, 30])
-    println(f"<{zs[idx(zs)]}>")
+    println(f"<{zs[idx(out zs)]}>")
 "#,
         ),
         "<20>",
@@ -413,7 +413,7 @@ fn an_element_argument_keeps_its_value_when_a_later_argument_writes_its_index() 
 fn main()
     var xs = List([10, 20, 30])
     var i = 0
-    showi(xs[i], bumpi(i))
+    showi(xs[i], bumpi(out i))
 "#,
         ),
         "<10>",
@@ -427,7 +427,7 @@ fn a_range_start_keeps_its_value_when_its_end_writes_it() {
             r#"
 fn main()
     var k = 1
-    for x in k..bumpi(k) + 3
+    for x in k..bumpi(out k) + 3
         println(f"<{x}>")
 "#,
         ),
@@ -442,7 +442,7 @@ fn a_range_value_start_keeps_its_value_when_its_end_writes_it() {
             r#"
 fn main()
     var k = 1
-    let r = k..bumpi(k) + 3
+    let r = k..bumpi(out k) + 3
     for x in r
         println(f"<{x}>")
 "#,
@@ -459,7 +459,7 @@ fn an_argument_keeps_its_value_when_a_match_arm_of_a_later_argument_assigns_it()
 fn main()
     var n = 1
     let k = 2
-    showi(n, (match k: 2: bumpi(n), _: 0))
+    showi(n, (match k: 2: bumpi(out n), _: 0))
 "#,
         ),
         "<1>",
@@ -475,7 +475,7 @@ use system.math
 
 fn main()
     var a = 1
-    println(f"<{max(a, bumpi(a))}>")
+    println(f"<{max(a, bumpi(out a))}>")
 "#,
         ),
         "<1>",
@@ -491,7 +491,7 @@ use system.testing
 
 fn main()
     var a = 1
-    assert_eq(a, bumpi(a) + 1)
+    assert_eq(a, bumpi(out a) + 1)
     println(f"<{a}>")
 "#,
         ),
@@ -513,7 +513,7 @@ fn shows(a String, b String)
 
 fn main()
     var s = "a"
-    shows(s, news(s))
+    shows(s, news(out s))
 "#,
         ),
         "<ab>",
@@ -534,7 +534,7 @@ fn news(s out String) String
 
 fn main()
     var s = "a"
-    let p = Pair.Two(s, news(s))
+    let p = Pair.Two(s, news(out s))
     match p
         Pair.Two(a, b): println(f"<{a}{b}>")
 "#,
@@ -578,7 +578,7 @@ fn news(s out String) String
 
 fn main()
     var s = "a"
-    let t = (s, news(s))
+    let t = (s, news(out s))
     println(f"<{t.0}{t.1}>")
 "#,
         ),
@@ -594,7 +594,7 @@ fn a_list_sets_index_keeps_its_value_when_the_stored_value_writes_it() {
 fn main()
     var xs = List([10, 20, 30])
     var j = 1
-    xs.set(j, bumpi(j))
+    xs.set(j, bumpi(out j))
     println(f"<{xs[1]} {j}>")
 "#,
         ),
@@ -610,7 +610,7 @@ fn a_list_inserts_index_keeps_its_value_when_the_inserted_value_writes_it() {
 fn main()
     var ys = List([10, 20, 30])
     var k = 1
-    ys.insert(k, bumpi(k))
+    ys.insert(k, bumpi(out k))
     println(f"<{ys.length()} {ys[1]} {k}>")
 "#,
         ),
@@ -626,7 +626,7 @@ fn a_list_sets_index_out_of_range_is_reported_at_the_value_it_was_evaluated_at()
 fn main()
     var xs = List([10, 20, 30])
     var j = 7
-    xs.set(j, bumpi(j))
+    xs.set(j, bumpi(out j))
 "#,
         ),
         "index is 7",
@@ -726,7 +726,7 @@ fn a_list_membership_tests_left_side_is_evaluated_before_the_list() {
             r#"
 fn main()
     var k = 1
-    println(f"<{k in List([1, bumpi(k)])}>")
+    println(f"<{k in List([1, bumpi(out k)])}>")
 "#,
         ),
         "<true>",
@@ -742,7 +742,7 @@ use system.collections.array
 
 fn main()
     var k = 1
-    println(f"<{k in [1, bumpi(k)]}>")
+    println(f"<{k in [1, bumpi(out k)]}>")
 "#,
         ),
         "<true>",
@@ -760,7 +760,7 @@ fn nstr(s out String) String
 
 fn main()
     var u = "needle"
-    println(f"<{u in 'zzz' + nstr(u)}>")
+    println(f"<{u in 'zzz' + nstr(out u)}>")
 "#,
         ),
         "<false>",
@@ -797,9 +797,9 @@ fn reset(m out Map<int, String>) int
 
 fn main()
     var m = {1: "old" + "a", 2: "old" + "b"}
-    let v = m[reset(m)]
+    let v = m[reset(out m)]
     println(f"<{v}> <{m[1]}>")
-    println(f"<{m[reset(m)]}>")
+    println(f"<{m[reset(out m)]}>")
 "#,
         ),
         "<olda> <newa>\n<newa>",
@@ -819,7 +819,7 @@ fn reset(m out Map<int, int>) int
 
 fn main()
     var m = {1: 10, 2: 20}
-    println(f"<{m[reset(m)]}>")
+    println(f"<{m[reset(out m)]}>")
 "#,
         ),
         "<10>",
@@ -836,7 +836,7 @@ fn second(a int, b int)
 
 fn main()
     var n = 1
-    second(b: n, a: bumpi(n))
+    second(b: n, a: bumpi(out n))
 "#,
         ),
         "<0 1>",
@@ -854,7 +854,7 @@ class K
 
 fn main()
     var n = 1
-    K.show(n, bumpi(n))
+    K.show(n, bumpi(out n))
 "#,
         ),
         "<1>",
@@ -874,7 +874,7 @@ class Base
 class Child extends Base
     fn show(a int, b int)
         var n = a
-        super.show(n, bumpi(n))
+        super.show(n, bumpi(out n))
 
 fn main()
     let c = Child(v: 0)
@@ -900,7 +900,7 @@ class Shower implements Shows
 
 fn run(s Shows)
     var n = 1
-    s.show(n, bumpi(n))
+    s.show(n, bumpi(out n))
 
 fn main()
     run(Shower(v: 0))
@@ -926,7 +926,7 @@ fn swap<T>(x out T, y T) int
 
 fn first<T>(x T, y T) T
     var t = x
-    return keep(t, swap(t, y))
+    return keep(t, swap(out t, y))
 
 fn main()
     let r = first(Box(v: 1), Box(v: 2))
@@ -946,7 +946,7 @@ fn id(x int) int: x
 
 fn main()
     var n = 1
-    showi(n, id(bumpi(n)))
+    showi(n, id(bumpi(out n)))
 "#,
         ),
         "<1>",
@@ -966,7 +966,7 @@ fn reset(m out Map<int, String>) int
 
 fn first_long(m out Map<int, String>) String
     for i in 0..3
-        let s = f"{m[reset(m)]}"
+        let s = f"{m[reset(out m)]}"
         if i == 1
             return s
     return "none"
@@ -974,8 +974,8 @@ fn first_long(m out Map<int, String>) String
 fn main()
     var m = {1: "old" + "a", 2: "old" + "b"}
     for _ in 0..2
-        println(f"<{m[reset(m)]}>")
-    println(first_long(m))
+        println(f"<{m[reset(out m)]}>")
+    println(first_long(out m))
 "#,
         ),
         "<olda>\n<newa>\nnewa",
@@ -999,7 +999,7 @@ fn reset(m out Map<int, String>) int
 fn count(m out Map<int, String>, stop int) int
     var total = 0
     for i in 0..10000
-        let s = f"{m[reset(m)]}"
+        let s = f"{m[reset(out m)]}"
         if i % 3 == 0
             continue
         if i == stop
@@ -1011,7 +1011,7 @@ fn count(m out Map<int, String>, stop int) int
 
 fn main()
     var m = {1: "old" + "a", 2: "old" + "b"}
-    println(f"<{count(m, 5000)}> <{count(m, 20000)}>")
+    println(f"<{count(out m, 5000)}> <{count(out m, 20000)}>")
 "#,
         ),
         "<13332> <24004>",
@@ -1064,11 +1064,11 @@ fn boxes(b out Box) List<Box>
 
 fn main()
     var s = "a" + "b"
-    let a = s in pick(s)
+    let a = s in pick(out s)
     var t = "a" + "b"
-    let c = t in grow(t)
+    let c = t in grow(out t)
     var b = Box(v: 1)
-    let d = b in boxes(b)
+    let d = b in boxes(out b)
     var h = Holder(name: "a" + "b", who: Box(v: 1))
     let e = h.name in h.rename()
     h.name = "a" + "b"

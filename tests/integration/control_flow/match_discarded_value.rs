@@ -282,9 +282,9 @@ fn unlink(newest out Map<int, int>, next int?, previous int?, count int)
 
 fn main()
     var newest = Map({1: 10, 2: 20})
-    unlink(newest, None, None, 1)
-    unlink(newest, None, Some(7), 2)
-    unlink(newest, Some(3), None, 2)
+    unlink(out newest, None, None, 1)
+    unlink(out newest, None, Some(7), 2)
+    unlink(out newest, Some(3), None, 2)
     println(f"{newest.length()} {newest[2]}")
 "#;
     assert_runs_with_output(code, "next 3\n1 7");

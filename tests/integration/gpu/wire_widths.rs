@@ -28,7 +28,7 @@ gpu fn k(a out Array<{element}, 4>)
 
 fn main()
     gpu var a = Array<{element}, 4>()
-    k(a).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    k(out a).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let host = a
     println(f\"{{host[0]}} {{host[1]}} {{host[2]}} {{host[3]}}\")
 "

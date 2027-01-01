@@ -79,6 +79,15 @@ struct WritingCall<'b> {
     fields: WrittenFields,
 }
 
+/// An argument place holding what a call writes.
+struct Held<'e> {
+    place: &'e Expression,
+    overlap: Overlap,
+    /// Whether the argument is handed to an `out` parameter, so the call
+    /// writes it too and a copy of it would not do.
+    is_out: bool,
+}
+
 /// What a lent argument names of the place a call writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Overlap {
@@ -106,13 +115,19 @@ impl LentHolders {
             };
             let held = (call.arguments.iter().enumerate()).find_map(|(index, argument)| {
                 let is_out = binds_out_parameter(checker, call.callee, call.arguments, index);
-                lent_places(argument, checker).into_iter().find_map(|lent| {
-                    let overlap = call.overlap(lent, bound, checker)?;
-                    // An `out` argument at or below the receiver is refused
-                    // where the call's arguments are checked.
-                    let is_reported = is_out && overlap != Overlap::Encloses;
-                    (!is_reported).then_some((lent, overlap))
-                })
+                lent_places(argument, checker)
+                    .into_iter()
+                    .find_map(|place| {
+                        let overlap = call.overlap(place, bound, checker)?;
+                        // An `out` argument at or below the receiver is refused
+                        // where the call's arguments are checked.
+                        let is_reported = is_out && overlap != Overlap::Encloses;
+                        (!is_reported).then_some(Held {
+                            place,
+                            overlap,
+                            is_out,
+                        })
+                    })
             });
             if let Some(held) = held {
                 let source = checker.statement_source(statement);
@@ -178,30 +193,33 @@ impl<'b> WritingCall<'b> {
             KeyStep::Field(field) => self.fields.covers(field),
             KeyStep::Element => false,
         };
-        let is_resource = || {
-            (checker.get_type(lent.id)).is_some_and(|ty| checker.resource_types().holds(&ty.kind))
-        };
-        (is_written && is_resource()).then_some(Overlap::WrittenResource)
+        (is_written && is_resource_place(lent, checker)).then_some(Overlap::WrittenResource)
     }
 
-    /// The refusal of the call, which lends `lent`.
+    /// The refusal of the call, which lends `held`.
     fn refusal(
         &self,
-        (lent, overlap): (&Expression, Overlap),
+        held: Held<'_>,
         checker: &TypeChecker,
         source: Option<SourceOverride>,
     ) -> LentHolder {
+        let Held {
+            place: lent,
+            overlap,
+            is_out,
+        } = held;
         let method = self.method;
         let receiver = spelled(self.object);
         let holder = spelled(lent);
-        let is_resource =
-            (checker.get_type(lent.id)).is_some_and(|ty| checker.resource_types().holds(&ty.kind));
+        let is_resource = is_resource_place(lent, checker);
         let (message, help) = match overlap {
             Overlap::Encloses => (
                 format!(
                     "'{method}' writes '{receiver}', and the call also lends '{holder}', a value holding that place: a call may not lend a value containing a place it writes, since '{method}' would read '{receiver}' through '{holder}' as it was before the call"
                 ),
-                if is_resource {
+                if is_out {
+                    self.out_holder_help((&receiver, &holder), checker)
+                } else if is_resource {
                     format!("read what '{method}' needs from '{holder}' before the call and pass that; '{holder}' is a resource, so no second name keeps its old value")
                 } else {
                     format!("pass the part of '{holder}' that '{method}' reads, or read it before the call: 'let before = {holder}', then pass 'before'")
@@ -234,6 +252,23 @@ impl<'b> WritingCall<'b> {
             source,
         }
     }
+
+    /// The repair of a call on `receiver` whose `out` argument `holder` holds
+    /// it. The call writes both, so a copy of `holder` would lose what it
+    /// writes there: the receiver is the one copied and stored back, or, when
+    /// it is a resource and has no copy, the method takes a smaller place.
+    fn out_holder_help(&self, (receiver, holder): (&str, &str), checker: &TypeChecker) -> String {
+        let method = self.method;
+        if is_resource_place(self.object, checker) {
+            return format!("declare the 'out' parameter of '{method}' for the part of '{holder}' it writes, and pass that part; '{receiver}' is a resource, so it cannot be copied out of '{holder}' for the call");
+        }
+        format!("call '{method}' on a copy and store it back: 'var value = {receiver}', call '{method}' on 'value', then '{receiver} = value'")
+    }
+}
+
+/// Whether the value at `place` is a resource.
+fn is_resource_place(place: &Expression, checker: &TypeChecker) -> bool {
+    (checker.get_type(place.id)).is_some_and(|ty| checker.resource_types().holds(&ty.kind))
 }
 
 /// The places `argument` lends: the place it names, looked at through its

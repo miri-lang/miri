@@ -158,11 +158,11 @@ fn add(on bool, r out f32)
 
 fn main()
     var got f32 = 0.0
-    put(true, 3.0, got)
+    put(true, 3.0, out got)
     print(f"{got} ")
-    put(false, 3.0, got)
+    put(false, 3.0, out got)
     print(f"{got} ")
-    add(true, got)
+    add(true, out got)
     println(f"{got}")
 "#,
         "3.0 1.5 1.75",
@@ -262,7 +262,7 @@ fn main()
     gpu var r = Array<f32, 2>()
     gpu forall i in 0..2
         var got f32 = 0.0
-        put(2.0, i < 1, got)
+        put(2.0, i < 1, out got)
         r[i] = got
 ",
     );
@@ -314,7 +314,7 @@ fn main()
         let a f32 = 2.0
         let t = SLOW if i < 2 else GONE
         var got f32 = 0.0
-        put(a, i < 3, got)
+        put(a, i < 3, out got)
         r[i] = a + (0.25 if i < 1 else GONE) + a * t + got
     let host = r
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')

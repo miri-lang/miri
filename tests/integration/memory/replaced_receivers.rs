@@ -211,7 +211,7 @@ enum Res
             Res.Shut: println("closed shut")
 
     fn take() Res
-        return replace(self, Res.Shut)
+        return replace(out self, Res.Shut)
 
 fn main()
     var r = Res.Open(1)
@@ -236,7 +236,7 @@ enum Res
         println("closed")
 
     fn take() Res
-        return replace(self, Res.Shut)
+        return replace(out self, Res.Shut)
 
     fn is_open() bool
         match self

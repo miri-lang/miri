@@ -60,7 +60,8 @@ fn main()
 ## Where Miri Differs
 
 - Bindings are `let` (immutable) and `var` (mutable); there is no `let mut`.
-  Parameters are immutable too; mutate a collection argument with `.set(i, v)`.
+  Parameters are immutable too. One the function writes is declared `out`, and
+  the call spells it: `fn bump(n out int)`, `bump(out n)` (MER_TYP_108).
 - A value binding (parameter, loop variable, local, pattern name) starts lower
   case: `let n = 10`, never `let N` (MER_NAM_004); upper case is a type or `const`.
 - Types follow the name with a space: `let x int = 5`, `fn f(a int) int`. No `:`
@@ -201,6 +202,7 @@ The auto-applicable repairs are:
 - `concat-to-formatted-string`: Rewrite a `+` chain joining text to values as one f-string.
 - `drop-extra-arguments`: Drop positional arguments a call does not declare.
 - `drop-iterator-accessor`: Drop a `keys` accessor on a keyed collection and iterate it directly.
+- `drop-out-argument`: Drop `out` from an argument whose parameter is not declared `out`.
 - `if-colon`: Write `:` in place of `then`, or after an inline `else`.
 - `interpolation-quotes`: Write the string literals inside an f-string's braces with the other quote.
 - `let-mut-to-var`: Rewrite a `let mut` binding as `var`.
@@ -213,5 +215,6 @@ The auto-applicable repairs are:
 - `qualify-variant-pattern`: Prefix a bare variant pattern with the enum that declares it.
 - `remove-unused-import`: Delete a `use` line nothing reads, or the unread names in a selection.
 - `rename-to-suggestion`: Rewrite a name as the one spelling the help offers in its place.
+- `spell-out-argument`: Write `out` before an argument whose parameter is declared `out`.
 - `underscore-unread-binding`: Prefix a binding nothing reads with `_` to say the value is not meant to be read.
 - `word-operator`: Rewrite `!`, `&&` or `||` as `not`, `and` or `or`.

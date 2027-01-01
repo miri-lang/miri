@@ -137,8 +137,11 @@ impl MatchWalk<'_> {
                 self.expression(start);
                 self.optional(end.as_deref_mut());
             }
-            ExpressionKind::Call(callee, arguments)
-            | ExpressionKind::EnumValue(callee, arguments) => {
+            ExpressionKind::Call(callee, arguments) => {
+                self.expression(callee);
+                self.expressions(arguments);
+            }
+            ExpressionKind::EnumValue(callee, arguments) => {
                 self.expression(callee);
                 self.expressions(arguments);
             }

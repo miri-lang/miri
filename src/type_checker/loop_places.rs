@@ -919,7 +919,7 @@ fn walk(lent [[int]], written out [[int]]) int
 
 fn main()
     var w = List([List([1])])
-    walk(List([List([1])]), w)
+    walk(List([List([1])]), out w)
     Holder(rows: List([List([1])])).walk()
 "#;
         assert_eq!(

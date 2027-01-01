@@ -89,8 +89,8 @@ gpu fn fill(dst out Array<int, 4>)
     dst[i] = i
 
 fn main()
-    gpu var out = Array<int, 4>()
-    fill(out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    gpu var values = Array<int, 4>()
+    fill(out values).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
 ```
 
 The `.launch()` method takes grid and block dimensions. The block size must be
@@ -284,7 +284,7 @@ gpu fn init(data out Array<int, 16>)
 
 fn main()
     gpu var result = Array<int, 16>()
-    init(result).launch(Dim3(16, 1, 1), Dim3(1, 1, 1))
+    init(out result).launch(Dim3(16, 1, 1), Dim3(1, 1, 1))
 ```
 
 Run with `miri check` to verify syntax and types. No simulator or device is required; only the actual `miri run` command with GPU support needs hardware.

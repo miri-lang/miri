@@ -17,7 +17,7 @@ gpu fn fill(c out Array<f32, 4>)
 
 fn main()
     gpu var c = Array<f32, 4>()
-    fill(c).launch(Dim3(100000, 1, 1), Dim3(1, 1, 1))
+    fill(out c).launch(Dim3(100000, 1, 1), Dim3(1, 1, 1))
 ```
 
 ## After
@@ -31,7 +31,7 @@ gpu fn fill(c out Array<f32, 4>)
 
 fn main()
     gpu var c = Array<f32, 4>()
-    fill(c).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    fill(out c).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
 ```
 
 ## Reference

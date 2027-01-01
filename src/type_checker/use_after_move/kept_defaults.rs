@@ -5,12 +5,12 @@
 //! earlier `out` parameter passes the value that parameter is handed a
 //! second time.
 //!
-//! `fn store(r out Conn, keep Conn = r)` called as `store(c)` hands `c` to
+//! `fn store(r out Conn, keep Conn = r)` called as `store(out c)` hands `c` to
 //! `r` and, through the default, to `keep`; so does a default that hands `r`
 //! on inside an expression, `keep Conn = handed(r)` when `handed` keeps its
 //! argument, as the escape analysis classifies the default's value. When `c` is a resource and
 //! `store` keeps `keep`, the call keeps a second owner of `c` while `c` still
-//! holds it, which `store(c, c)` spelled out is refused for
+//! holds it, which `store(out c, c)` spelled out is refused for
 //! ([`super::passed_again_error`]). The default is judged at each call, as
 //! the spelled-out argument is: whether the value is a resource is the
 //! argument's type at the call, and a call passing `keep` explicitly never

@@ -241,7 +241,11 @@ fn visit_expression(expression: &Expression, furthest: &mut Reach) {
             visit_expression(start, furthest);
             visit_optional_expression(end.as_deref(), furthest);
         }
-        ExpressionKind::Call(callee, arguments) | ExpressionKind::EnumValue(callee, arguments) => {
+        ExpressionKind::Call(callee, arguments) => {
+            visit_expression(callee, furthest);
+            visit_expressions(arguments, furthest);
+        }
+        ExpressionKind::EnumValue(callee, arguments) => {
             visit_expression(callee, furthest);
             visit_expressions(arguments, furthest);
         }

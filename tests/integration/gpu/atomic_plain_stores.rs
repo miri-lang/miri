@@ -81,7 +81,7 @@ gpu fn bump(iv out Array<Atomic<u32>, 4>)
 
 fn main()
     gpu var iv = Array<Atomic<u32>, 4>()
-    bump(iv).launch(Dim3(4, 1, 1), Dim3(256, 1, 1))
+    bump(out iv).launch(Dim3(4, 1, 1), Dim3(256, 1, 1))
 ";
     assert_plain_store_refused(source, "iv[k] = 5");
 }
@@ -102,7 +102,7 @@ gpu fn bump(dst out Array<u32, 4>)
 
 fn main()
     gpu var dst = Array<u32, 4>()
-    bump(dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    bump(out dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 "
     )
 }
@@ -141,7 +141,7 @@ gpu fn bump(dst out Array<u32, 4>)
 
 fn main()
     gpu var dst = Array<u32, 4>()
-    bump(dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    bump(out dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ";
     assert_plain_store_refused(source, "iv[k] = 5");
 }

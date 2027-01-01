@@ -128,19 +128,19 @@ fn held_in_main(main: &str) -> Vec<bool> {
 
 #[test]
 fn an_operand_a_later_out_argument_writes_is_held() {
-    let main = "    var n = 1\n    let r = showi(n, bumpi(n))\n";
+    let main = "    var n = 1\n    let r = showi(n, bumpi(out n))\n";
     assert_eq!(held_in_main(main), [true, false]);
 }
 
 #[test]
 fn an_operand_a_later_out_argument_of_another_binding_writes_is_not_held() {
-    let main = "    var n = 1\n    var m = 2\n    let r = showi(n, bumpi(m))\n";
+    let main = "    var n = 1\n    var m = 2\n    let r = showi(n, bumpi(out m))\n";
     assert_eq!(held_in_main(main), [false, false]);
 }
 
 #[test]
 fn an_operand_an_out_argument_nested_in_a_later_call_writes_is_held() {
-    let main = "    var n = 1\n    let r = showi(n, id(bumpi(n)))\n";
+    let main = "    var n = 1\n    let r = showi(n, id(bumpi(out n)))\n";
     assert_eq!(held_in_main(main), [true, false]);
 }
 
@@ -152,7 +152,7 @@ fn an_operand_whose_collection_a_later_writing_method_changes_is_held() {
 
 #[test]
 fn an_element_whose_index_binding_a_later_operand_writes_is_held() {
-    let main = "    let xs = List([1, 2])\n    var i = 0\n    let r = showi(xs[i], bumpi(i))\n";
+    let main = "    let xs = List([1, 2])\n    var i = 0\n    let r = showi(xs[i], bumpi(out i))\n";
     assert_eq!(held_in_main(main), [true, false]);
 }
 
@@ -188,25 +188,25 @@ fn a_field_of_a_call_result_is_held_when_a_later_operand_runs_a_call() {
 
 #[test]
 fn an_out_argument_itself_is_never_held() {
-    let main = "    var v = List([1, 2])\n    let r = give(v[0], v[1])\n";
+    let main = "    var v = List([1, 2])\n    let r = give(v[0], out v[1])\n";
     assert_eq!(held_in_main(main), [true, false]);
 }
 
 #[test]
 fn a_receiver_no_later_operand_writes_is_not_held() {
-    let main = "    let b = Box(v: 1)\n    var n = 1\n    let r = b.show(bumpi(n))\n";
+    let main = "    let b = Box(v: 1)\n    var n = 1\n    let r = b.show(bumpi(out n))\n";
     assert_eq!(held_in_main(main), [false, false]);
 }
 
 #[test]
 fn an_operators_left_side_the_right_side_writes_is_held() {
-    let main = "    var n = 1\n    let r = n + bumpi(n)\n";
+    let main = "    var n = 1\n    let r = n + bumpi(out n)\n";
     assert_eq!(held_in_main(main), [true, false]);
 }
 
 #[test]
 fn a_step_of_a_path_a_writing_method_writes_holds_nothing() {
-    let main = "    var xss = List([List([1])])\n    xss[regrow(xss)].push(5)\n";
+    let main = "    var xss = List([List([1])])\n    xss[regrow(out xss)].push(5)\n";
     let result = checked(main);
     let ExpressionKind::Call(callee, _) = &last_expression(&result).node else {
         panic!("main should end in a call");
@@ -225,7 +225,7 @@ fn a_value_indexed_by_the_assigned_variable_is_held() {
 
 #[test]
 fn a_value_a_target_index_writes_the_binding_of_is_held() {
-    let main = "    var xs = List([1, 2])\n    var n = 1\n    xs[bumpi(n)] = n\n";
+    let main = "    var xs = List([1, 2])\n    var n = 1\n    xs[bumpi(out n)] = n\n";
     assert_eq!(held_in_main(main), [true]);
 }
 
@@ -290,6 +290,6 @@ fn a_compound_value_indexed_by_the_assigned_variable_is_not_held() {
 /// of its target, so one a target index writes is held.
 #[test]
 fn a_compound_value_a_target_index_writes_the_binding_of_is_held() {
-    let main = "    var xs = List([1, 2])\n    var n = 1\n    xs[bumpi(n)] += n\n";
+    let main = "    var xs = List([1, 2])\n    var n = 1\n    xs[bumpi(out n)] += n\n";
     assert_eq!(held_in_main(main), [true]);
 }

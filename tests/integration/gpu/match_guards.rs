@@ -195,7 +195,7 @@ gpu fn fill(dst out Array<int, 8>)
 
 fn main()
     gpu var out = Array<int, 8>()
-    fill(out).launch(Dim3(1, 1, 1), Dim3(8, 1, 1))
+    fill(out out).launch(Dim3(1, 1, 1), Dim3(8, 1, 1))
     let host = out
     println(f\"{host[0]} {host[1]} {host[2]} {host[3]} {host[4]} {host[5]} {host[6]} {host[7]}\")
 ";

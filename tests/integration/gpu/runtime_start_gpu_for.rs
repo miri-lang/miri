@@ -471,7 +471,7 @@ fn run(result out Array<int, 4>)
 
 fn main()
     gpu var result = Array<int, 4>()
-    run(result)
+    run(out result)
     let host = result
     println(f'<{host[1]} {host[2]} {host[3]}>')
 ",

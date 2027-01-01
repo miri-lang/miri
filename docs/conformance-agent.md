@@ -7,7 +7,7 @@ Fixtures are executed by `tests/conformance/mod.rs` against the shipped binary. 
 Each fixture carries `// summary:` describing it, plus `// expect: <CODE>` (fail, warn) or `// expect-stdout: <text>` (pass). A live diagnostic code must have a fixture here or an entry in the harness exclusion table with a reason; a code covered by neither fails the completeness gate.
 
 
-## Error fixtures (`fail/`) — 145
+## Error fixtures (`fail/`) — 147
 
 Each program must be rejected with the named code. A fixture whose diagnostic is only raised while the program runs declares `// command: run`.
 
@@ -160,6 +160,8 @@ Each program must be rejected with the named code. A fixture whose diagnostic is
 | MER_TYP_103 | Triggers MER_TYP_103: the value of a compound assignment is bound by let. |
 | MER_TYP_105 | Triggers MER_TYP_105: a literal past the largest f32 is stored in an f32. |
 | MER_TYP_106 | Triggers MER_TYP_106: a subclass declares its own compare below the class implementing Comparable. |
+| MER_TYP_108 | Triggers MER_TYP_108: a call does not spell out before the argument its callee writes. |
+| MER_TYP_109 | Triggers MER_TYP_109: a call spells out before an argument its callee only reads. |
 
 ## Warning fixtures (`warn/`) — 16
 
@@ -184,7 +186,7 @@ Each program must emit the named code at warning severity and still compile (`ok
 | MER_TYP_104 | Triggers MER_TYP_104: the result of a function marked @must_use is ignored. |
 | MER_TYP_107 | Triggers MER_TYP_107: an arm follows one whose binding matches every value. |
 
-## Accepted fixtures (`pass/`) — 156
+## Accepted fixtures (`pass/`) — 158
 
 Near-miss twins of the rejected programs, plus representative end-to-end programs. Each must compile, run, and exit zero.
 
@@ -341,6 +343,8 @@ Near-miss twins of the rejected programs, plus representative end-to-end program
 | MER_TYP_105 | Accepted counterpart of MER_TYP_105: a float holds the number, and an explicit narrowing gives infinity. |
 | MER_TYP_106 | Accepted counterpart of MER_TYP_106: the base writes the order once over a key the subclass overrides. |
 | MER_TYP_107 | Accepted counterpart of MER_TYP_107: an arm naming a constant compares, so the arms after it run. |
+| MER_TYP_108 | Accepted counterpart of MER_TYP_108: the call spells out before the argument its callee writes. |
+| MER_TYP_109 | Accepted counterpart of MER_TYP_109: an argument its callee only reads carries no mark. |
 | e2e_enum | End-to-end enum match expression |
 | e2e_generic_identity | End-to-end identity function without generic |
 | e2e_hello | End-to-end hello world program |

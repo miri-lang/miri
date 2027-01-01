@@ -82,6 +82,7 @@ mod argument_literals;
 mod componentwise_math;
 mod device_callees;
 mod out_arguments;
+mod out_marks;
 mod struct_type_arguments;
 
 pub(in crate::type_checker::expressions) use argument_literals::leaves_its_elements_to_the_declaration;
@@ -103,7 +104,7 @@ impl TypeChecker {
     pub(crate) fn infer_call(
         &mut self,
         func: &Expression,
-        args: &[Expression],
+        args: &CallArguments,
         span: Span,
         context: &mut Context,
         call_id: usize,
@@ -111,6 +112,9 @@ impl TypeChecker {
         self.note_launched_kernel_call(func, context);
         let result = self.infer_call_and_arguments(func, args, span, context, call_id);
         self.out_arguments.mark_checked(call_id);
+        if !matches!(result.kind, TypeKind::Error) {
+            self.refuse_undeclared_out_marks(func, args, call_id);
+        }
         result
     }
 
@@ -121,7 +125,7 @@ impl TypeChecker {
     fn infer_call_and_arguments(
         &mut self,
         func: &Expression,
-        args: &[Expression],
+        args: &CallArguments,
         span: Span,
         context: &mut Context,
         call_id: usize,
@@ -206,6 +210,7 @@ impl TypeChecker {
         let result_type = self.infer_call_dispatch(
             &func_type,
             callee,
+            args,
             &positional_args,
             named_args,
             span,
@@ -645,6 +650,7 @@ impl TypeChecker {
         &mut self,
         func_type: &Type,
         callee: CalledFunction<'e>,
+        written: &'e CallArguments,
         positional_args: &[(&'e Expression, Type)],
         named_args: HashMap<String, (&Expression, Type, Span)>,
         span: Span,
@@ -652,55 +658,37 @@ impl TypeChecker {
         call_id: usize,
     ) -> Type {
         let func = callee.expression;
-        if let Some(return_type) =
-            self.try_infer_componentwise_math_call(func, positional_args, span)
+        if let Some(return_type) = self.try_infer_builtin_call(func, positional_args, span, context)
         {
-            return return_type;
-        }
-
-        // Check for math intrinsics with numeric polymorphism (abs, min, max).
-        // These accept both int and float arguments, with return type matching the first arg.
-        if let Some(return_type) =
-            self.try_infer_polymorphic_math_call(func, positional_args, span, context)
-        {
-            return return_type;
-        }
-
-        // Validate warp shuffle_down compile-time offset BEFORE type inference.
-        // This ensures the offset guard is not bypassed by an early return.
-        if self.try_validate_warp_shuffle_down(func, positional_args, span) {
-            // Validation errors already reported; continue to type inference.
-        }
-
-        // Check for warp shuffle_down polymorphism: return type matches first argument.
-        if let Some(return_type) = self.try_infer_warp_shuffle_down_call(func, positional_args) {
-            return return_type;
-        }
-
-        // Check for vector builtin functions (dot, length, normalize, cross, reflect, mix).
-        if let Some(return_type) = self.try_infer_vector_builtin_call(func, positional_args, span) {
-            return return_type;
-        }
-
-        // Check for GPU atomic operations (atomic_add, atomic_sub, etc.).
-        if let Some(return_type) = self.try_infer_atomic_builtin_call(func, positional_args, span) {
             return return_type;
         }
 
         match &func_type.kind {
             TypeKind::Function(func_data) => {
                 let site = CallSite {
+                    written,
                     positional_args,
                     named_args,
                     span,
                     call_id,
                     out_taker: self.out_taker(func),
+                    callee: func,
                     receiver: called_receiver(func),
                 };
                 self.infer_function_type_call(func_data, callee, site, context)
             }
             TypeKind::Meta(inner_type) => {
-                self.infer_constructor_call(inner_type, positional_args, named_args, span, context)
+                let site = CallSite {
+                    written,
+                    positional_args,
+                    named_args,
+                    span,
+                    call_id,
+                    out_taker: OutTaker::Lowered,
+                    callee: func,
+                    receiver: None,
+                };
+                self.infer_constructor_call(inner_type, site, context)
             }
             _ if matches!(func_type.kind, TypeKind::Error) => make_type(TypeKind::Error),
             _ => {
@@ -712,6 +700,49 @@ impl TypeChecker {
                 make_type(TypeKind::Error)
             }
         }
+    }
+
+    /// The result type of a call to a builtin whose type depends on its
+    /// arguments: a math, warp, vector or atomic one. `None` for any other.
+    fn try_infer_builtin_call(
+        &mut self,
+        func: &Expression,
+        positional_args: &[(&Expression, Type)],
+        span: Span,
+        context: &mut Context,
+    ) -> Option<Type> {
+        if let Some(return_type) =
+            self.try_infer_componentwise_math_call(func, positional_args, span)
+        {
+            return Some(return_type);
+        }
+
+        // Check for math intrinsics with numeric polymorphism (abs, min, max).
+        // These accept both int and float arguments, with return type matching the first arg.
+        if let Some(return_type) =
+            self.try_infer_polymorphic_math_call(func, positional_args, span, context)
+        {
+            return Some(return_type);
+        }
+
+        // Validate warp shuffle_down compile-time offset BEFORE type inference.
+        // This ensures the offset guard is not bypassed by an early return.
+        if self.try_validate_warp_shuffle_down(func, positional_args, span) {
+            // Validation errors already reported; continue to type inference.
+        }
+
+        // Check for warp shuffle_down polymorphism: return type matches first argument.
+        if let Some(return_type) = self.try_infer_warp_shuffle_down_call(func, positional_args) {
+            return Some(return_type);
+        }
+
+        // Check for vector builtin functions (dot, length, normalize, cross, reflect, mix).
+        if let Some(return_type) = self.try_infer_vector_builtin_call(func, positional_args, span) {
+            return Some(return_type);
+        }
+
+        // Check for GPU atomic operations (atomic_add, atomic_sub, etc.).
+        self.try_infer_atomic_builtin_call(func, positional_args, span)
     }
 
     /// Infer a call to a value of function type: bind the callee's type
@@ -2238,13 +2269,8 @@ impl TypeChecker {
                 checker.define_generics(gens, context)
             });
         }
+        let parameters_site = site.out_site();
         let mut named_args = site.named_args;
-        let parameters_site = OutSite {
-            span: site.span,
-            call_id: site.call_id,
-            taker: site.out_taker,
-            receiver: site.receiver,
-        };
         self.validate_function_parameters(
             func_data,
             site.positional_args,
@@ -2341,12 +2367,13 @@ impl TypeChecker {
                 checker.resolve_type_expression(&param.typ, context)
             });
 
-            let (arg_expr, arg_type) = if let Some((expr, ty)) = pos_iter.next() {
-                (Some(*expr), Some(ty.clone()))
+            let written_at = Some(positional_args.len() - pos_iter.len());
+            let (arg_expr, arg_type, written_at) = if let Some((expr, ty)) = pos_iter.next() {
+                (Some(*expr), Some(ty.clone()), written_at)
             } else if let Some((expr, ty, _)) = named_args.remove(&param.name) {
-                (Some(expr), Some(ty))
+                (Some(expr), Some(ty), None)
             } else {
-                (None, None)
+                (None, None, None)
             };
 
             if let Some(arg_type) = arg_type {
@@ -2376,7 +2403,7 @@ impl TypeChecker {
                 if param.is_out {
                     self.validate_out_parameter(
                         &param.name,
-                        arg_expr,
+                        arg_expr.map(|value| OutArgument { value, written_at }),
                         (&concrete_param_type, &arg_type),
                         site,
                         &mut places,
@@ -2719,28 +2746,32 @@ impl TypeChecker {
     fn validate_out_parameter<'e>(
         &mut self,
         param_name: &str,
-        arg_expr: Option<&'e Expression>,
+        argument: Option<OutArgument<'e>>,
         (param_type, arg_type): (&Type, &Type),
         site: OutSite<'e>,
         places: &mut CallPlaces<'e>,
         context: &Context,
     ) {
-        let span = site.span;
-        if let Some(arg) = arg_expr {
+        if let Some(argument) = argument {
+            let arg = argument.value;
             self.out_arguments.record(site.call_id, arg.id);
             let out_site = OutSite {
                 span: arg.span,
                 ..site
             };
-            self.validate_out_argument_place(param_name, arg, places, out_site, context);
+            let is_kept =
+                self.validate_out_argument_place(param_name, arg, places, out_site, context);
+            if is_kept {
+                self.require_out_mark(param_name, argument, site);
+            }
         }
         let agrees = self.out_types_agree(param_type, arg_type, context);
         self.validate_out_parameter_type(
             param_name,
             (param_type, arg_type),
             agrees,
-            arg_expr,
-            span,
+            argument.map(|argument| argument.value),
+            site.span,
         );
     }
 
@@ -2814,11 +2845,16 @@ impl TypeChecker {
     fn infer_constructor_call(
         &mut self,
         inner_type: &Type,
-        positional_args: &[(&Expression, Type)],
-        mut named_args: HashMap<String, (&Expression, Type, Span)>,
-        span: Span,
+        site: CallSite<'_, '_>,
         context: &mut Context,
     ) -> Type {
+        let out_site = site.out_site();
+        let CallSite {
+            positional_args,
+            mut named_args,
+            span,
+            ..
+        } = site;
         if let TypeKind::Custom(name, type_args) = &inner_type.kind {
             let type_def = self.resolve_visible_type(name, context).cloned();
 
@@ -2881,7 +2917,8 @@ impl TypeChecker {
                 }
                 self.record_construction_sites(name, type_args.as_deref(), span, context);
 
-                let init_method = self.find_init_method(def);
+                let init_method = (self.find_init_method(def))
+                    .map(|(declaring, init)| (declaring.to_string(), init.clone()));
 
                 if let Some(init_method) = init_method {
                     self.validate_class_init_args(
@@ -2890,7 +2927,7 @@ impl TypeChecker {
                         positional_args,
                         &mut named_args,
                         type_args,
-                        span,
+                        out_site,
                         context,
                     );
                 } else {
@@ -3474,15 +3511,28 @@ impl TypeChecker {
 
     /// The `init` this class declares, or the nearest one it inherits, with
     /// the name of the class that declares it.
-    fn find_init_method(
-        &self,
-        def: &crate::type_checker::context::ClassDefinition,
-    ) -> Option<(String, crate::type_checker::context::MethodInfo)> {
+    fn find_init_method<'d>(
+        &'d self,
+        def: &'d crate::type_checker::context::ClassDefinition,
+    ) -> Option<(&'d str, &'d crate::type_checker::context::MethodInfo)> {
         self.constructed_ancestry(def)
-            .find_map(|(declaring, class)| {
-                let init = class.methods.get("init")?;
-                Some((declaring.to_string(), init.clone()))
-            })
+            .find_map(|(declaring, class)| Some((declaring, class.methods.get("init")?)))
+    }
+
+    /// The `init` constructing a value of `constructed` runs; `None` when
+    /// that is no class, or a class no `init` is declared for.
+    pub(crate) fn init_of(
+        &self,
+        constructed: &Type,
+    ) -> Option<&crate::type_checker::context::MethodInfo> {
+        let TypeKind::Custom(name, _) = &constructed.kind else {
+            return None;
+        };
+        let definition = self.type_table.global_type_definitions.get(name)?;
+        let TypeDefinition::Class(def) = definition else {
+            return None;
+        };
+        self.find_init_method(def).map(|(_, init)| init)
     }
 
     /// `def` followed by every class it extends, nearest first, each with the
@@ -3651,14 +3701,14 @@ impl TypeChecker {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn validate_class_init_args(
+    fn validate_class_init_args<'e>(
         &mut self,
         def: &crate::type_checker::context::ClassDefinition,
         (declaring, init_method): &(String, crate::type_checker::context::MethodInfo),
-        positional_args: &[(&Expression, Type)],
-        named_args: &mut HashMap<String, (&Expression, Type, Span)>,
+        positional_args: &[(&'e Expression, Type)],
+        named_args: &mut HashMap<String, (&'e Expression, Type, Span)>,
         type_args: &Option<Vec<TypeArgument>>,
-        span: Span,
+        site: OutSite<'e>,
         context: &mut Context,
     ) {
         // The parameters are written in the declaring class's own, which the
@@ -3666,48 +3716,42 @@ impl TypeChecker {
         let substitution = self.constructor_substitution(def, type_args, context);
         let substitution = self.inherited_body_substitution(&def.name, declaring, &substitution);
         let mut pos_iter = positional_args.iter();
+        let mut places = CallPlaces::default();
+        let span = site.span;
 
-        for (param_name, param_type) in &init_method.params {
+        for (position, (param_name, param_type)) in init_method.params.iter().enumerate() {
             let concrete_param_type = self.substitute_type(param_type, &substitution);
 
-            let (arg_expr, arg_type) = if let Some((expr, ty)) = pos_iter.next() {
-                (Some(*expr), Some(ty.clone()))
-            } else if let Some((expr, ty, _)) = named_args.remove(param_name) {
-                (Some(expr), Some(ty))
-            } else {
-                (None, None)
+            let argument = match pos_iter.next() {
+                Some((value, ty)) => Some((*value, ty.clone(), Some(position))),
+                None => (named_args.remove(param_name)).map(|(value, ty, _)| (value, ty, None)),
             };
-
-            if let Some(arg_type) = arg_type {
-                // A field's declared width narrows its literal initializer, the
-                // same way a function parameter's does.
-                let arg_type = arg_expr
-                    .and_then(|e| {
-                        self.build_at_declared(e, &arg_type, &concrete_param_type, context)
-                    })
-                    .unwrap_or(arg_type);
-                if !self.accepts_value_at(&concrete_param_type, &arg_type, arg_expr, context) {
-                    let help = self.conversion_help(&concrete_param_type, &arg_type);
-                    self.report_type_mismatch(
-                        DiagnosticCode::TypTypeMismatch,
-                        format!(
-                            "Type mismatch for argument '{}': expected {}, got {}",
-                            param_name,
-                            spelled(&concrete_param_type),
-                            spelled(&arg_type)
-                        ),
-                        arg_expr.map(|e| e.span).unwrap_or(span),
-                        TypeSides::of(&concrete_param_type, &arg_type),
-                        help,
-                    );
-                }
-            } else {
+            let Some((value, arg_type, written_at)) = argument else {
                 self.report_error(
                     DiagnosticCode::TypArgumentCountMismatch,
                     format!("Missing argument for parameter '{}'", param_name),
                     span,
                 );
+                continue;
+            };
+            if init_method.is_param_out(position) {
+                self.validate_out_parameter(
+                    param_name,
+                    Some(OutArgument { value, written_at }),
+                    (&concrete_param_type, &arg_type),
+                    site,
+                    &mut places,
+                    context,
+                );
+                continue;
             }
+            places.lend(value);
+            self.validate_lent_init_argument(
+                param_name,
+                (value, arg_type),
+                &concrete_param_type,
+                context,
+            );
         }
 
         if pos_iter.next().is_some() {
@@ -3731,6 +3775,39 @@ impl TypeChecker {
                 arg_span,
             );
         }
+        self.refuse_lent_holders(&places, None);
+    }
+
+    /// Refuses `value`, of type `arg_type`, lent to the parameter
+    /// `param_name` of an `init`, when it is no value of `declared`.
+    fn validate_lent_init_argument(
+        &mut self,
+        param_name: &str,
+        (value, arg_type): (&Expression, Type),
+        declared: &Type,
+        context: &mut Context,
+    ) {
+        // A field's declared width narrows its literal initializer, the same
+        // way a function parameter's does.
+        let arg_type = self
+            .build_at_declared(value, &arg_type, declared, context)
+            .unwrap_or(arg_type);
+        if self.accepts_value_at(declared, &arg_type, Some(value), context) {
+            return;
+        }
+        let help = self.conversion_help(declared, &arg_type);
+        self.report_type_mismatch(
+            DiagnosticCode::TypTypeMismatch,
+            format!(
+                "Type mismatch for argument '{}': expected {}, got {}",
+                param_name,
+                spelled(declared),
+                spelled(&arg_type)
+            ),
+            value.span,
+            TypeSides::of(declared, &arg_type),
+            help,
+        );
     }
 
     /// Refuses a construction of the struct `name`, defined `def`, written
@@ -4100,14 +4177,32 @@ struct CalledFunction<'e> {
 
 /// The arguments of one call, as the call site checks them.
 struct CallSite<'a, 'e> {
+    /// The arguments as the call writes them, with its `out` marks.
+    written: &'e CallArguments,
     positional_args: &'a [(&'e Expression, Type)],
     named_args: HashMap<String, (&'e Expression, Type, Span)>,
     span: Span,
     call_id: usize,
     out_taker: OutTaker,
+    /// What the call calls.
+    callee: &'e Expression,
     /// The value a method call is made on, which the call lends beside its
     /// arguments.
     receiver: Option<&'e Expression>,
+}
+
+impl<'e> CallSite<'_, 'e> {
+    /// Where the call's `out` arguments are written and who takes them.
+    fn out_site(&self) -> OutSite<'e> {
+        OutSite {
+            span: self.span,
+            call_id: self.call_id,
+            taker: self.out_taker,
+            callee: self.callee,
+            written: self.written,
+            receiver: self.receiver,
+        }
+    }
 }
 
 /// The value the method `func` names is called on: `h` in `h.update(…)`;
@@ -4128,7 +4223,20 @@ struct OutSite<'e> {
     /// The id of the call expression the arguments are written in.
     call_id: usize,
     taker: OutTaker,
+    /// What the call calls.
+    callee: &'e Expression,
+    /// The call's arguments as written, with its `out` marks.
+    written: &'e CallArguments,
     receiver: Option<&'e Expression>,
+}
+
+/// An argument handed to an `out` parameter.
+#[derive(Clone, Copy)]
+struct OutArgument<'e> {
+    /// The value handed over; for a named argument, the one it names.
+    value: &'e Expression,
+    /// The position it is written at, `None` for a named argument.
+    written_at: Option<usize>,
 }
 
 /// Who a call hands its `out` arguments to, as far as which places it may

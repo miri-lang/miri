@@ -47,13 +47,13 @@ fn f(a out Array<f32,4>, b Array<f32,4>)
 
 fn main()
     gpu var g = [1.0, 2.0, 3.0, 4.0]
-    f(g, g)
+    f(out g, g)
 ",
         "MER_TYP_066",
         &[
             "'out' parameter 'a' is handed 'g', and the call also lends 'g', the same place: \
              a call may not lend a value containing a place it writes",
-            "pass 'g' once, and read what the other argument needs from it before the call",
+            "pass 'out g' once, and read what the other argument needs from it before the call",
         ],
     );
 }
@@ -70,13 +70,13 @@ gpu fn k(a Array<f32,4>, c out Array<f32,4>)
 
 fn main()
     gpu var g = [1.0, 2.0, 3.0, 4.0]
-    k(g, g).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    k(g, out g).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ",
         "MER_TYP_066",
         &[
             "'out' parameter 'c' is handed 'g', and the call also lends 'g', the same place: \
              a call may not lend a value containing a place it writes",
-            "pass 'g' once, and read what the other argument needs from it before the call",
+            "pass 'out g' once, and read what the other argument needs from it before the call",
         ],
     );
 }
@@ -93,7 +93,7 @@ gpu fn k(a out Array<f32,4>, c out Array<f32,4>)
 
 fn main()
     gpu var g = [1.0, 2.0, 3.0, 4.0]
-    k(g, g).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    k(out g, out g).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ",
         "MER_TYP_066",
         &[
@@ -116,7 +116,7 @@ fn f(a out Array<f32,4>, b Array<f32,4>)
 fn main()
     gpu var g = [1.0, 2.0, 3.0, 4.0]
     gpu let h = g
-    f(g, h)
+    f(out g, h)
 ",
         "MER_OWN_003",
         &["'g' was consumed by 'move to gpu binding 'h'' and cannot be used again"],
@@ -140,7 +140,7 @@ fn f(a out Array<f32,4>, b Array<f32,4>)
 fn main()
     gpu var g = [1.0, 2.0, 3.0, 4.0]
     gpu let h = [10.0, 20.0, 30.0, 40.0]
-    f(g, h)
+    f(out g, h)
     let host = g
     println(f\"{host[0]} {host[1]} {host[2]} {host[3]}\")
 ",
@@ -165,7 +165,7 @@ fn f(a out Array<f32,4>, b Array<f32,4>, c Array<f32,4>)
 fn main()
     gpu let g = [1.0, 2.0, 3.0, 4.0]
     gpu var h = Array<f32,4>()
-    f(h, g, g)
+    f(out h, g, g)
     let host = h
     println(f\"{host[0]} {host[1]} {host[2]} {host[3]}\")
 ",
@@ -190,7 +190,7 @@ gpu fn k(a Array<f32,4>, b Array<f32,4>, c out Array<f32,4>)
 fn main()
     gpu let g = [1.0, 2.0, 3.0, 4.0]
     gpu var h = Array<f32,4>()
-    k(g, g, h).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    k(g, g, out h).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let host = h
     println(f\"{host[0]} {host[1]} {host[2]} {host[3]}\")
 ",

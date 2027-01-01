@@ -454,7 +454,7 @@ gpu fn count(dst out Array<i32, 4>)
 {body}
 fn main()
     gpu var out = Array<i32, 4>()
-    count(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    count(out out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let host = out
     println(f'{{host[0]}} {{host[3]}}')
 "

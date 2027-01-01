@@ -204,7 +204,7 @@ gpu fn halve(d Array<int, 2>, r out Array<int, 2>)
 fn main()
     gpu let d = [1, 0]
     gpu var r = Array<int, 2>()
-    halve(d, r).launch(Dim3(1, 1, 1), Dim3(2, 1, 1))
+    halve(d, out r).launch(Dim3(1, 1, 1), Dim3(2, 1, 1))
 "#;
     let (wgsl, map) = compile(source);
     let wgsl_lines: Vec<&str> = wgsl.lines().collect();

@@ -19,7 +19,7 @@ gpu fn blur(data out Array<f32, 64>)
 
 fn main()
     gpu var data = Array<f32, 64>()
-    blur(data).launch(Dim3(1, 1, 1), Dim3(64, 1, 1))
+    blur(out data).launch(Dim3(1, 1, 1), Dim3(64, 1, 1))
 ```
 
 ## After
@@ -34,7 +34,7 @@ gpu fn blur(data out Array<f32, 64>)
 
 fn main()
     gpu var data = Array<f32, 64>()
-    blur(data).launch(Dim3(1, 1, 1), Dim3(64, 1, 1))
+    blur(out data).launch(Dim3(1, 1, 1), Dim3(64, 1, 1))
 ```
 
 ## Reference

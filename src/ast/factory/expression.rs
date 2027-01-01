@@ -3,6 +3,7 @@
 
 use super::expr;
 use super::expr_with_span;
+use crate::ast::call_arguments::CallArguments;
 use crate::ast::expression::{Expression, ExpressionKind, ImportPathKind, RangeExpressionType};
 use crate::ast::format_spec::FormatSpec;
 use crate::ast::operator::{AssignmentOp, BinaryOp, GuardOp, UnaryOp};
@@ -43,8 +44,12 @@ pub fn logical_with_span(
 }
 
 /// Creates a function call expression with a specific span.
-pub fn call_with_span(callee: Expression, args: Vec<Expression>, span: Span) -> Expression {
-    expr_with_span(ExpressionKind::Call(Box::new(callee), args), span)
+pub fn call_with_span(
+    callee: Expression,
+    args: impl Into<CallArguments>,
+    span: Span,
+) -> Expression {
+    expr_with_span(ExpressionKind::Call(Box::new(callee), args.into()), span)
 }
 
 /// Creates a member access expression with a specific span.
@@ -322,7 +327,7 @@ pub fn index(object: Expression, index: Expression) -> Expression {
 
 /// Creates a function call expression.
 pub fn call(callee: Expression, args: Vec<Expression>) -> Expression {
-    expr(ExpressionKind::Call(Box::new(callee), args))
+    expr(ExpressionKind::Call(Box::new(callee), args.into()))
 }
 
 /// Creates a guard expression.

@@ -4,7 +4,7 @@
 //! The payload of a `match` on a writable place, bound `Some(var cur)`, is
 //! itself a writable place: an assignment, a store and an `out` argument
 //! through `cur` write the matched optional's payload, so a recursive
-//! insert writes through optionals (`insert(cur.left, v)`) and builds a
+//! insert writes through optionals (`insert(out cur.left, v)`) and builds a
 //! tree with one allocation per node and no copy. A value another name
 //! shares is copied before the write and that name keeps what it held.
 //! Over a `let`, a lent parameter or a value that is no place there is no
@@ -35,9 +35,9 @@ fn insert(root out Node?, v int)
     match root
         Some(var cur)
             if v < cur.value
-                insert(cur.left, v)
+                insert(out cur.left, v)
             else
-                insert(cur.right, v)
+                insert(out cur.right, v)
         None
             root = Node(value: v, left: None, right: None)
 
@@ -54,12 +54,12 @@ fn total(n Node?) int
 fn ordered(n Node?, last out int) bool
     match n
         Some(x)
-            if not ordered(x.left, last)
+            if not ordered(x.left, out last)
                 return false
             if x.value < last
                 return false
             last = x.value
-            return ordered(x.right, last)
+            return ordered(x.right, out last)
         None: return true
 "#;
 
@@ -75,9 +75,9 @@ fn a_recursive_insert_through_the_payload_builds_a_sorted_tree() {
 fn main()
     var root Node? = None
     for v in [50, 30, 70, 20, 40, 60, 80, 35, 65]
-        insert(root, v)
+        insert(out root, v)
     var last = 0
-    println(f"{count(root)} {total(root)} {ordered(root, last)} {last}")
+    println(f"{count(root)} {total(root)} {ordered(root, out last)} {last}")
 "#,
         ),
         "9 450 true 80",
@@ -93,10 +93,10 @@ fn main()
     var i = 0
     while i < 1000000
         seed = (seed * 1103515245 + 12345) % 2147483648
-        insert(root, seed)
+        insert(out root, seed)
         i += 1
     var last = 0
-    let sorted = ordered(root, last)
+    let sorted = ordered(root, out last)
     if count(root) == 1000000 and sorted
         println("ok")
 "#;
@@ -148,9 +148,9 @@ fn insert(root out Node?, v int)
     match root
         Some(var cur)
             if v < cur.value
-                insert(cur.left, v)
+                insert(out cur.left, v)
             else
-                insert(cur.right, v)
+                insert(out cur.right, v)
         None
             root = Node(value: v, left: None, right: None)
 
@@ -162,7 +162,7 @@ fn walk(n Node?) String
 fn main()
     var root Node? = None
     for v in [5, 3, 8, 1, 4, 9]
-        insert(root, v)
+        insert(out root, v)
     println(walk(root))
 "#,
         "1 3 4 5 8 9",
@@ -242,13 +242,13 @@ fn main()
     trees.push(Node(value: 1, left: None, right: None))
     match trees[0]
         Some(var cur)
-            insert(cur.right, 5)
+            insert(out cur.right, 5)
         None
             println("absent")
     var forest = Forest(first: Node(value: 2, left: None, right: None))
     match forest.first
         Some(var cur)
-            insert(cur.left, 1)
+            insert(out cur.left, 1)
         None
             println("absent")
     println(f"{count(trees[0])} {total(trees[0])} {count(forest.first)} {total(forest.first)}")
@@ -266,7 +266,7 @@ fn an_if_let_binds_the_payload_place_too() {
 fn main()
     var root Node? = Node(value: 1, left: None, right: None)
     if let Some(var cur) = root
-        insert(cur.left, 0)
+        insert(out cur.left, 0)
     println(f"{count(root)}")
 "#,
         ),
@@ -309,7 +309,7 @@ fn bump(root Node?)
 
 fn main()
     var root Node? = None
-    bump(root)
+    bump(out root)
 "#,
     );
     let diagnostic = assert_refused_at(&program, IMMUTABILITY, "Some(var top)");
@@ -388,12 +388,12 @@ fn main()
     match root
         Some(var cur)
             root = None
-            insert(cur.left, 3)
+            insert(out cur.left, 3)
         None
             println("absent")
 "#,
     );
-    assert_refused_at(&program, ENDED_BY_WRITE, "insert(cur.left, 3)");
+    assert_refused_at(&program, ENDED_BY_WRITE, "insert(out cur.left, 3)");
 }
 
 #[test]
@@ -441,7 +441,7 @@ fn main()
 #[test]
 fn a_payload_binding_is_reported_nowhere_else() {
     let envelope = miri_check_json(&with_tree(
-        "\nfn main()\n    var root Node? = None\n    insert(root, 1)\n    println(f\"{count(root)}\")\n",
+        "\nfn main()\n    var root Node? = None\n    insert(out root, 1)\n    println(f\"{count(root)}\")\n",
     ));
     assert!(
         envelope.diagnostics.is_empty(),
@@ -815,7 +815,7 @@ fn bump(t out Tree)
 
 fn main()
     var t = tree()
-    bump(t)
+    bump(out t)
 "
     );
     assert_walked_place_replaced(

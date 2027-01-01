@@ -224,7 +224,11 @@ fn normalize_expr(expr: &mut Expression) {
         ExpressionKind::Member(obj, prop) | ExpressionKind::Index(obj, prop) => {
             normalize_expr_pair(obj, prop)
         }
-        ExpressionKind::Call(callee, args) | ExpressionKind::EnumValue(callee, args) => {
+        ExpressionKind::Call(callee, args) => {
+            normalize_expr(callee);
+            normalize_expr_list(args);
+        }
+        ExpressionKind::EnumValue(callee, args) => {
             normalize_expr(callee);
             normalize_expr_list(args);
         }

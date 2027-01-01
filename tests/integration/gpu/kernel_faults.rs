@@ -147,7 +147,7 @@ gpu fn halve(d Array<int, 2>, r out Array<int, 2>)
 fn main()
     gpu let d = [1, 0]
     gpu var r = Array<int, 2>()
-    halve(d, r).launch(Dim3(1, 1, 1), Dim3(2, 1, 1))
+    halve(d, out r).launch(Dim3(1, 1, 1), Dim3(2, 1, 1))
     let host = r
     println(f\"{host[0]}\")
 ";
@@ -445,7 +445,7 @@ fn bump(x out int)
 fn main()
     gpu var dst = [10, 20, 30, 40]
     gpu forall i in 0..4
-        bump(dst[i + 1])
+        bump(out dst[i + 1])
     let host = dst
     println(f\"{host[0]}\")
 ";

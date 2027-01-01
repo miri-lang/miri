@@ -1876,7 +1876,7 @@ fn fill(h Handle, n out int)
 
 fn main()
     var n = 0
-    fill(Handle(1), n)
+    fill(Handle(1), out n)
     println(f"back {n}")
 "#,
         ),

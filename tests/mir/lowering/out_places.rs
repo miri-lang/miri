@@ -29,9 +29,9 @@ fn main()
     var a = [1, 2, 3]
     var k = 4
     var i = 1
-    bump(p.x)
-    bump(a[i])
-    bump(k)
+    bump(out p.x)
+    bump(out a[i])
+    bump(out k)
 ";
 
 #[test]
@@ -96,7 +96,7 @@ fn grow(xs out List<int>)
 fn main()
     var all = List([List([1]), List([2])])
     var i = 1
-    grow(all[i])
+    grow(out all[i])
 ";
     let body = mir_lower_code(source);
     let found = out_handovers(&body);

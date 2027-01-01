@@ -113,7 +113,13 @@ impl TypeChecker {
                 self.walk_expr_for_div_mod(base);
                 self.walk_expr_for_div_mod(index);
             }
-            ExpressionKind::Call(func, args) | ExpressionKind::EnumValue(func, args) => {
+            ExpressionKind::Call(func, args) => {
+                self.walk_expr_for_div_mod(func);
+                for arg in args {
+                    self.walk_expr_for_div_mod(arg);
+                }
+            }
+            ExpressionKind::EnumValue(func, args) => {
                 self.walk_expr_for_div_mod(func);
                 for arg in args {
                     self.walk_expr_for_div_mod(arg);

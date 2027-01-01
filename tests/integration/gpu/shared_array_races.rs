@@ -29,7 +29,7 @@ gpu fn stage(input Array<f32, {n}>, dst out Array<f32, {n}>)
 fn main()
     gpu var input = Array<f32, {n}>()
     gpu var out = Array<f32, {n}>()
-    stage(input, out).launch({grid}, {block})
+    stage(input, out out).launch({grid}, {block})
     let host = out
     println(f'{}')
 ",
@@ -43,7 +43,7 @@ fn main()
 fn every_thread_of_a_workgroup_writing_one_shared_element_is_refused() {
     let body = "    tile[0] = tx as f32\n    kernel.barrier()\n    dst[tx] = tile[0]\n";
     let program = launched(body, 4, ("Dim3(1, 1, 1)", "Dim3(4, 1, 1)"), &[0]);
-    let refusal = assert_refused_at(&program, RACE_CODE, "stage(input, out).launch");
+    let refusal = assert_refused_at(&program, RACE_CODE, "stage(input, out out).launch");
     let message = &refusal.message;
     assert!(
         message.contains("shared array 'tile'") && message.contains("'tile[0]'"),
@@ -66,7 +66,7 @@ fn every_thread_of_a_workgroup_writing_one_shared_element_is_refused() {
 fn a_shared_write_indexed_by_the_block_alone_is_refused() {
     let body = "    tile[kernel.block_idx.x] = tx as f32\n    dst[kernel.global_idx.x] = 1.0\n";
     let program = launched(body, 16, ("Dim3(4, 1, 1)", "Dim3(4, 1, 1)"), &[0]);
-    let refusal = assert_refused_at(&program, RACE_CODE, "stage(input, out).launch");
+    let refusal = assert_refused_at(&program, RACE_CODE, "stage(input, out out).launch");
     assert!(
         refusal.message.contains("'tile[kernel.block_idx.x]'"),
         "the refusal names the place: {}",
@@ -79,7 +79,7 @@ fn a_shared_write_indexed_by_the_block_alone_is_refused() {
 fn a_shared_write_that_leaves_out_a_block_axis_is_refused() {
     let body = "    tile[tx] = 1.0\n    dst[kernel.thread_idx.y * 2 + tx] = 1.0\n";
     let program = launched(body, 4, ("Dim3(1, 1, 1)", "Dim3(2, 2, 1)"), &[0]);
-    let refusal = assert_refused_at(&program, RACE_CODE, "stage(input, out).launch");
+    let refusal = assert_refused_at(&program, RACE_CODE, "stage(input, out out).launch");
     assert!(
         refusal.message.contains("kernel.thread_idx.y"),
         "the refusal names the axis the index leaves out: {}",
@@ -123,7 +123,7 @@ gpu fn stage(dst out Array<i32, 4>)
 
 fn main()
     gpu var out = Array<i32, 4>()
-    stage(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    stage(out out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let host = out
     println(f'{host[0]} {host[3]}')
 ";
@@ -192,7 +192,7 @@ gpu fn total(input Array<f32, 4>, dst out Array<f32, 4>)
 fn main()
     gpu let input = [1.0, 2.0, 3.0, 4.0]
     gpu var out = Array<f32, 4>()
-    total(input, out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    total(input, out out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let host = out
     println(f'{host[0]} {host[3]}')
 ";

@@ -64,7 +64,7 @@ fn an_element_store_through_a_part_writes_the_element() {
 #[test]
 fn an_out_argument_through_a_part_writes_the_element() {
     assert_heap_guard_output(
-        "use system.collections.list\nfn grow(xs out [int])\n    xs.push(4)\nfn main()\n    var pairs = List([(List([1, 2]), 0)])\n    for (a, _) in pairs\n        grow(a)\n    println(f\"{pairs[0].0.length()} {pairs[0].0[2]}\")\n",
+        "use system.collections.list\nfn grow(xs out [int])\n    xs.push(4)\nfn main()\n    var pairs = List([(List([1, 2]), 0)])\n    for (a, _) in pairs\n        grow(out a)\n    println(f\"{pairs[0].0.length()} {pairs[0].0[2]}\")\n",
         "3 4",
     );
 }
@@ -159,9 +159,9 @@ fn the_parts_of_a_map_value_write_the_entry() {
 #[test]
 fn handing_a_part_of_a_map_value_to_an_out_parameter_is_refused_as_an_entry() {
     let diagnostic = assert_refused_at(
-        "fn bump(x out int)\n    x = x + 1\nfn main()\n    var m = {\"a\": (1, 2)}\n    for k, (s, e) in m\n        bump(e)\n    println(f\"{m['a'].1}\")\n",
+        "fn bump(x out int)\n    x = x + 1\nfn main()\n    var m = {\"a\": (1, 2)}\n    for k, (s, e) in m\n        bump(out e)\n    println(f\"{m['a'].1}\")\n",
         OUT_ENTRY,
-        "bump(e)",
+        "bump(out e)",
     );
     assert!(
         diagnostic

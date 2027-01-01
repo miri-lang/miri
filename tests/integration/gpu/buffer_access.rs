@@ -47,7 +47,7 @@ fn main()
     gpu let src Array<i32, 4> = [1, 2, 3, 4]
     gpu var hits = Array<Atomic<i32>, 1>()
     gpu var dst = Array<i32, 4>()
-    tally(src, hits, dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    tally(src, hits, out dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let total = hits
     let host = dst
     println(f'{total[0]} {host[0]} {host[3]}')
@@ -63,7 +63,7 @@ gpu fn count(hits out Array<Atomic<u32>, 1>)
 
 fn main()
     gpu var hits = Array<Atomic<u32>, 1>()
-    count(hits).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    count(out hits).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let host = hits
     println(f'{host[0]}')
 ";
@@ -82,7 +82,7 @@ gpu fn scale(src Array<f32, 4>, dst out Array<f32, 4>)
 fn main()
     gpu let src Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
     gpu var dst = Array<f32, 4>()
-    scale(src, dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    scale(src, out dst).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let host = dst
     println(f'{host[0]} {host[3]}')
 ";

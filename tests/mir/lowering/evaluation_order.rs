@@ -163,7 +163,7 @@ fn showi(a int, b int) int: a + b
 
 fn main()
     var n = 1
-    let r = showi(n, bumpi(n))
+    let r = showi(n, bumpi(out n))
 "#,
     );
     assert!(
@@ -239,7 +239,7 @@ fn an_argument_is_read_where_the_call_runs_when_a_later_out_argument_is_another_
 fn main()
     var n = 1
     var m = 2
-    let r = showi(n, bumpi(m))
+    let r = showi(n, bumpi(out m))
 "#,
     );
     assert!(
@@ -271,7 +271,7 @@ fn a_receiver_no_later_argument_writes_is_read_where_its_method_is_called() {
 fn main()
     let b = Box(v: 1)
     var n = 1
-    let r = b.show(bumpi(n))
+    let r = b.show(bumpi(out n))
 "#,
     );
     assert!(
@@ -349,7 +349,7 @@ fn main()
     var m = {1: "old" + "a", 2: "old" + "b"}
     var total = 0
     for _ in 0..10000
-        total = total + f"{m[reset(m)]}".length()
+        total = total + f"{m[reset(out m)]}".length()
 "#,
     );
     let (taking, snapshot) = runtime_call(&body, "miri_rt_map_get_checked");

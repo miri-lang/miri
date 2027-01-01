@@ -28,8 +28,8 @@ fn scale(a out Array<int,8>) int
 fn main()
     gpu var device = [1, 2, 3, 4, 5, 6, 7, 8]
     var host = [1, 2, 3, 4, 5, 6, 7, 8]
-    let a = scale(device)
-    let b = scale(host)
+    let a = scale(out device)
+    let b = scale(out host)
     println(f"{a} {b}")
 "#,
     );
@@ -53,8 +53,8 @@ fn scale(a out Array<int,8>) int
 fn main()
     gpu var first = [1, 2, 3, 4, 5, 6, 7, 8]
     gpu var second = [9, 9, 9, 9, 9, 9, 9, 10]
-    let a = scale(first)
-    let b = scale(second)
+    let a = scale(out first)
+    let b = scale(out second)
     let one = first
     let two = second
     println(f"{a} {b} {one[0]} {one[7]} {two[0]} {two[7]}")
@@ -81,8 +81,8 @@ fn scale(a out Array<int,8>) int
 fn main()
     gpu var device = [1, 2, 3, 4, 5, 6, 7, 8]
     var host = [1, 2, 3, 4, 5, 6, 7, 8]
-    let a = scale(device)
-    let b = scale(host)
+    let a = scale(out device)
+    let b = scale(out host)
     println(f"{a} {b}")
 "#,
     );
@@ -107,8 +107,8 @@ fn scale(a out Array<int,8>) int
 fn main()
     gpu var device = [1, 2, 3, 4, 5, 6, 7, 8]
     var host = [1, 2, 3, 4, 5, 6, 7, 8]
-    let a = scale(device)
-    let b = scale(host)
+    let a = scale(out device)
+    let b = scale(out host)
     let back = device
     println(f"{a} {b} {back[0]} {back[7]} {host[0]} {host[7]}")
 "#,
@@ -131,8 +131,8 @@ fn scale<T>(a out Array<T,4>, k T)
 fn main()
     gpu var ints = [1, 2, 3, 4]
     gpu var floats [f32; 4] = [1.5, 2.5, 3.5, 4.5]
-    scale(ints, 2)
-    scale(floats, 2.0)
+    scale(out ints, 2)
+    scale(out floats, 2.0)
     let i = ints
     let f = floats
     println(f"{i[0]} {i[3]} {f[0]} {f[3]}")
@@ -157,8 +157,8 @@ fn scale<T>(a out Array<T,4>, k T)
 fn main()
     gpu var ints = [1, 2, 3, 4]
     gpu var floats [f32; 4] = [1.5, 2.5, 3.5, 4.5]
-    scale(ints, 2)
-    scale(floats, 2.0)
+    scale(out ints, 2)
+    scale(out floats, 2.0)
     let i = ints
     let f = floats
     println(f"{i[0]} {i[3]} {f[0]} {f[3]}")

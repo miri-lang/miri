@@ -2,7 +2,7 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! A `gpu fn` runs on the device, so host code calls it only to launch it:
-//! `fill(out).launch(grid, block)`. A call host code makes as a statement, as
+//! `fill(out out).launch(grid, block)`. A call host code makes as a statement, as
 //! an argument or inside another value, in a function, a method or a lambda,
 //! is refused where it is written, under `MER_TAR_006`, with the launch form
 //! as the help. Device code calling a `gpu fn` is not this rule's.
@@ -19,11 +19,11 @@ gpu fn fill(dst out Array<i32, 4>)
 
 const CODE: &str = "MER_TAR_006";
 
-/// What every refusal of `fill(out)` says.
-const MESSAGE: &str = "`fill(out)` is not launched: the gpu fn `fill` runs on the device, \
+/// What every refusal of `fill(out out)` says.
+const MESSAGE: &str = "`fill(out out)` is not launched: the gpu fn `fill` runs on the device, \
      and host code runs it only through `.launch(grid, block)`";
 const HELP: &str = "launch it where it is called, with the grid's blocks and then each \
-     block's threads: `fill(out).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))`";
+     block's threads: `fill(out out).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))`";
 
 /// `KERNEL` followed by `rest`.
 fn program(rest: &str) -> String {
@@ -31,7 +31,7 @@ fn program(rest: &str) -> String {
 }
 
 /// Asserts `source` is refused at the line holding `marker` with the
-/// message and help of an unlaunched `fill(out)`.
+/// message and help of an unlaunched `fill(out out)`.
 fn assert_unlaunched_at(source: &str, marker: &str) {
     let refusal = assert_refused_at(source, CODE, marker);
     assert_eq!(refusal.message, MESSAGE, "{refusal:#?}");
@@ -44,10 +44,10 @@ fn a_kernel_called_as_a_host_statement_is_refused_with_the_launch_form() {
         "
 fn main()
     var out = Array<i32, 4>()
-    fill(out)
+    fill(out out)
 ",
     );
-    assert_unlaunched_at(&source, "    fill(out)");
+    assert_unlaunched_at(&source, "    fill(out out)");
 }
 
 #[test]
@@ -57,10 +57,10 @@ fn a_kernel_called_in_a_branch_is_refused() {
 fn main()
     gpu var out = Array<i32, 4>()
     if out.length() == 4
-        fill(out)
+        fill(out out)
 ",
     );
-    assert_unlaunched_at(&source, "        fill(out)");
+    assert_unlaunched_at(&source, "        fill(out out)");
 }
 
 #[test]
@@ -72,10 +72,10 @@ fn hand(k Kernel)
 
 fn main()
     gpu var out = Array<i32, 4>()
-    hand(fill(out))
+    hand(fill(out out))
 ",
     );
-    assert_unlaunched_at(&source, "hand(fill(out))");
+    assert_unlaunched_at(&source, "hand(fill(out out))");
 }
 
 #[test]
@@ -84,11 +84,11 @@ fn a_kernel_stored_in_a_list_is_refused() {
         "
 fn main()
     gpu var out = Array<i32, 4>()
-    let kernels = [fill(out)]
+    let kernels = [fill(out out)]
     println(f\"{kernels.length()}\")
 ",
     );
-    assert_unlaunched_at(&source, "[fill(out)]");
+    assert_unlaunched_at(&source, "[fill(out out)]");
 }
 
 #[test]
@@ -97,12 +97,12 @@ fn a_kernel_assigned_over_a_binding_is_refused() {
         "
 fn main()
     gpu var out = Array<i32, 4>()
-    var k = fill(out)
-    k = fill(out)
+    var k = fill(out out)
+    k = fill(out out)
     k.launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ",
     );
-    assert_unlaunched_at(&source, "    k = fill(out)");
+    assert_unlaunched_at(&source, "    k = fill(out out)");
 }
 
 #[test]
@@ -114,14 +114,14 @@ class Runner
 
     fn go(self)
         gpu var out = Array<i32, 4>()
-        fill(out)
+        fill(out out)
 
 fn main()
     let r = Runner(n: 1)
     r.go()
 ",
     );
-    assert_unlaunched_at(&source, "        fill(out)");
+    assert_unlaunched_at(&source, "        fill(out out)");
 }
 
 #[test]
@@ -131,11 +131,11 @@ fn a_kernel_called_in_a_lambda_is_refused() {
 fn main()
     let f = fn()
         gpu var out = Array<i32, 4>()
-        fill(out)
+        fill(out out)
     f()
 ",
     );
-    assert_unlaunched_at(&source, "        fill(out)");
+    assert_unlaunched_at(&source, "        fill(out out)");
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn a_kernel_launched_where_it_is_called_builds() {
         "
 fn main()
     gpu var out = Array<i32, 4>()
-    fill(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    fill(out out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ",
     ));
 }
@@ -155,7 +155,7 @@ fn a_kernel_launched_and_awaited_is_not_refused_as_unlaunched() {
         "
 async fn main()
     gpu var out = Array<i32, 4>()
-    await fill(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    await fill(out out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ",
     );
     assert_no_diagnostic(&source, "is not launched");
@@ -175,7 +175,7 @@ gpu fn outer(dst out Array<i32, 4>)
 
 fn main()
     gpu var out = Array<i32, 4>()
-    outer(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    outer(out out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ";
     assert_compiler_error(source, "[MER_TAR_008]");
     assert_no_diagnostic(source, "is not launched");

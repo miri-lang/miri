@@ -252,17 +252,17 @@ fn keep_both<T>(r out T, keep T = r) List<T>
     List([keep])
 
 fn relay<T>(v out T, other T) List<T>
-    return keep_both(v, other)
+    return keep_both(out v, other)
 
 fn main()
     var c = Res(id: 3)
-    let kept = relay(c, Res(id: 9))
+    let kept = relay(out c, Res(id: 9))
     println(f"{c.id} {kept[0].id}")
     var n = 3
-    let ints = relay(n, 9)
+    let ints = relay(out n, 9)
     println(f"{n} {ints[0]}")
     var s = "a"
-    let strs = relay(s, "b")
+    let strs = relay(out s, "b")
     println(f"{s} {strs[0]}")
 "#,
         ),

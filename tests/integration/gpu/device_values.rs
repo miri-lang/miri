@@ -167,7 +167,7 @@ gpu fn spread(ys out Array<int, 3>)
 
 fn main()
     gpu var ys = Array<int, 3>()
-    spread(ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
+    spread(out ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
 "
     );
     assert_value_refused(&in_gpu_fn, compared, "B");
@@ -331,7 +331,7 @@ gpu fn spread(ys out Array<int, 3>)
 
 fn main()
     gpu var ys = Array<int, 3>()
-    spread(ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
+    spread(out ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
 ";
     let diagnostic = assert_value_refused(source, "let p = (\"a\", i)", "(String, int)");
     let notes: Vec<&str> = (diagnostic.related.iter())

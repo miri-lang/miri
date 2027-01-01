@@ -134,14 +134,14 @@ fn set(x out int) int
     return 0
 
 fn pass(n out int) int
-    return set(n)
+    return set(out n)
 
 fn reads(n int) int
     return n + 1
 
 fn main()
     var k = 1
-    let r = pass(k) + reads(k)
+    let r = pass(out k) + reads(k)
 "#;
     assert_eq!(written(source), ["set.x", "pass.n"]);
 }

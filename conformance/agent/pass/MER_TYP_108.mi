@@ -1,0 +1,9 @@
+// summary: Accepted counterpart of MER_TYP_108: the call spells out before the argument its callee writes.
+// expect-stdout: 2
+fn bump(count out int)
+    count += 1
+
+fn main()
+    var visits = 1
+    bump(out visits)
+    println(f"{visits}")

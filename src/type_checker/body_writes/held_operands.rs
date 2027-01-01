@@ -31,7 +31,7 @@
 //!
 //! A call writes the operands it is handed to write when it runs, after
 //! every operand is evaluated, so such a write reaches each other operand of
-//! the same call, written before it or after it: `bump(a, a)` with
+//! the same call, written before it or after it: `bump(out a, a)` with
 //! `bump(xs out [int], ys [int])` holds the second `a`.
 //!
 //! An assignment evaluates its value first, then the indexes its target names,
@@ -352,7 +352,7 @@ impl<'b> Later<'b> {
 /// The bindings a call writes through the operands it is handed to write.
 /// The call writes them when it runs, after every operand is evaluated, so
 /// they are written after each operand of the call, before or after them in
-/// the order written: `bump(a, a)` with `bump(xs out [int], ys [int])` must
+/// the order written: `bump(out a, a)` with `bump(xs out [int], ys [int])` must
 /// still hand `ys` the list `a` held before the call.
 fn bindings_the_call_writes<'e>(operands: &[SequenceOperand<'e>]) -> HashSet<&'e str> {
     (operands.iter())

@@ -111,11 +111,11 @@ fn main()
     var p = Pack.Two(Token(id: 1), Token(id: 2))
     match p
         Pack.Two(a, _)
-            empty(p)
+            empty(out p)
             println(f"{a.id}") // USE
         Pack.Empty: println("none")
 "#,
-        "empty(p)",
+        "empty(out p)",
     );
 }
 
@@ -166,13 +166,13 @@ fn main()
     var p = Pack.Two(Token(id: 1), Token(id: 2))
     match p
         Pack.Two(a, _)
-            refill(p, a) // USE
+            refill(out p, a) // USE
         Pack.Empty: println("none")
 "#,
     );
     let diagnostic = assert_refused_at(&code, CODE, "USE");
     assert!(
-        diagnostic.message.contains("handed to `refill(p)`"),
+        diagnostic.message.contains("handed to `refill(out p)`"),
         "the refusal names the call writing the matched value: {diagnostic:#?}"
     );
 }
@@ -730,7 +730,7 @@ fn a_hook_free_payload_used_after_a_method_replaces_the_hooked_value_runs_the_ho
 #[test]
 fn a_hook_free_payload_used_after_the_hooked_value_is_passed_out_runs_the_hook_at_the_write() {
     assert_one_holder_output(
-        &matching_local_bag("empty(p)"),
+        &matching_local_bag("empty(out p)"),
         "bag dropped\n1\nend\nbag dropped",
     );
 }

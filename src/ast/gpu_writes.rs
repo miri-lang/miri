@@ -48,8 +48,8 @@ pub enum BufferWrite<'e> {
     /// The name is the first argument of a call to an atomic builtin
     /// (`atomic_add(buf, i, 1)`).
     Atomic,
-    /// The name roots a place handed to an `out` parameter (`bump(buf[i])`,
-    /// `bump(pts[i].x)`, `bump(x)`), which the call writes whatever its
+    /// The name roots a place handed to an `out` parameter (`bump(out buf[i])`,
+    /// `bump(out pts[i].x)`, `bump(out x)`), which the call writes whatever its
     /// callee does. `index` is the subscript taken on the name itself, the
     /// element every thread of a parallel pass writes; `None` when the place
     /// is the whole binding or starts with a field of it.

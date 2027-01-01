@@ -33,7 +33,7 @@ gpu fn my_kernel(data Array<f32,10>, dst out Array<f32,10>)
 fn main()
     gpu let buf = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
     gpu var dst = Array<f32,10>()
-    my_kernel(buf, dst).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
+    my_kernel(buf, out dst).launch(Dim3(1, 1, 1), Dim3(1, 1, 1))
     println("done")
 ```
 

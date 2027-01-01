@@ -73,7 +73,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
         var t = i
-        bump(t)
+        bump(out t)
         dst[i] = t
 "
         ),
@@ -89,7 +89,7 @@ fn a_buffer_element_handed_out_in_a_pass_verifies() {
 fn main()
     gpu var dst = [10, 20, 30, 40]
     gpu forall i in 0..4
-        bump(dst[i])
+        bump(out dst[i])
 "
         ),
         1,
@@ -105,8 +105,8 @@ fn main()
     gpu var pts = [Vec2<f32>(1.0, 2.0), Vec2<f32>(3.0, 4.0)]
     gpu forall i in 0..2
         var v = Vec2<f32>(1.0, 2.0)
-        bumpf(v.x)
-        bumpf(pts[i].x)
+        bumpf(out v.x)
+        bumpf(out pts[i].x)
         pts[i].y = v.x
 "
         ),
@@ -121,7 +121,7 @@ fn a_helper_handing_out_an_element_of_its_own_array_verifies() {
             "{HELPERS}
 fn helper(k int) int
     var a = [k, k]
-    bump(a[0])
+    bump(out a[0])
     a[0]
 
 fn main()

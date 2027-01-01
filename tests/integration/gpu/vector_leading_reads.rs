@@ -347,10 +347,10 @@ fn reset(p out Vec2<f32>)
 
 fn main()
     var v = Vec4<f32>(1.0, 2.0, 3.0, 4.0)
-    reset(v.xy)
+    reset(out v.xy)
     println(f'{v.x}')
 ";
-    let refusal = assert_refused_at(source, "MER_TYP_042", "reset(v.xy)");
+    let refusal = assert_refused_at(source, "MER_TYP_042", "reset(out v.xy)");
     assert_eq!(
         refusal.message,
         "'out' parameter 'p' is handed 'v.xy': it reads 'x' and 'y' of 'v' into a new Vec2, which no write lands in"

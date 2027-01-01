@@ -631,9 +631,9 @@ fn main()
     m = flip(m)
     println(show(m))
     var g = make_big(2)
-    grow(g)
+    grow(out g)
     var h = make_big(-1)
-    grow(h)
+    grow(out h)
     println(f\"{total(g)} {total(h)} {g == Big.A(20, 0, 0, 0, 6)} {h == Big.B(0.5, 0.5, 0.5)}\")
 ",
         "15.0 4.5\nF 0.25 3\nI 6 0.5\n26.0 1.5 true true",

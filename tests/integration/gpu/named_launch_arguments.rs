@@ -112,7 +112,7 @@ fn shift_bindings() -> (Vec<(String, bool)>, Vec<String>) {
 
 #[test]
 fn a_launch_binds_named_arguments_written_out_of_order_by_parameter() {
-    let positional = mir_lower_main(&scale_program("src, dst"));
+    let positional = mir_lower_main(&scale_program("src, out dst"));
     let reversed = mir_lower_main(&scale_program("dst: dst, src: src"));
     assert_eq!(launch_bindings(&positional.body), scale_bindings());
     assert_eq!(launch_bindings(&reversed.body), scale_bindings());
@@ -126,7 +126,7 @@ fn a_launch_binds_named_arguments_in_declared_order_as_positional_ones() {
 
 #[test]
 fn a_launch_binds_a_positional_argument_then_named_ones_by_parameter() {
-    let positional = mir_lower_main(&shift_program("2.0, dst, offset"));
+    let positional = mir_lower_main(&shift_program("2.0, out dst, offset"));
     let mixed = mir_lower_main(&shift_program("2.0, offset: offset, dst: dst"));
     assert_eq!(launch_bindings(&positional.body), shift_bindings());
     assert_eq!(launch_bindings(&mixed.body), shift_bindings());

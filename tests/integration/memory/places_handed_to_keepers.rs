@@ -281,11 +281,11 @@ fn swap(c out Res)
 
 fn main()
     var c = Res(1)
-    swap(c)
+    swap(out c)
 "#,
         "    keep(c)",
         "'c'",
-        "`replace(c, <new value>)` (use system.memory)",
+        "`replace(out c, <new value>)` (use system.memory)",
     );
 }
 
@@ -298,11 +298,11 @@ fn swap(c out Res)
 
 fn main()
     var c = Res(1)
-    swap(c)
+    swap(out c)
 "#,
         "c.shelve()",
         "'c'",
-        "`replace(c, <new value>)` (use system.memory)",
+        "`replace(out c, <new value>)` (use system.memory)",
     );
 }
 
@@ -316,11 +316,11 @@ fn swap(c out Res)
 
 fn main()
     var c = Res(1)
-    swap(c)
+    swap(out c)
 "#,
         "f(c)",
         "'c'",
-        "`replace(c, <new value>)` (use system.memory)",
+        "`replace(out c, <new value>)` (use system.memory)",
     );
 }
 
@@ -333,11 +333,11 @@ fn give(t Taker, c out Res)
 
 fn main()
     var c = Res(1)
-    give(Keeper(), c)
+    give(Keeper(), out c)
 "#,
         "t.hold(c)",
         "'c'",
-        "`replace(c, <new value>)` (use system.memory)",
+        "`replace(out c, <new value>)` (use system.memory)",
     );
 }
 
@@ -351,11 +351,11 @@ fn swap(c out Res)
 
 fn main()
     var c = Res(1)
-    swap(c)
+    swap(out c)
 "#,
         "let old = c",
         "'c'",
-        "`replace(c, <new value>)` (use system.memory)",
+        "`replace(out c, <new value>)` (use system.memory)",
     );
 }
 
@@ -368,11 +368,11 @@ fn swap(c out Res?)
 
 fn main()
     var c Res? = Some(Res(1))
-    swap(c)
+    swap(out c)
 "#,
         "keep_opt(c)",
         "'c'",
-        "`replace(c, <new value>)` (use system.memory)",
+        "`replace(out c, <new value>)` (use system.memory)",
     );
 }
 
@@ -387,11 +387,11 @@ fn swap(c out Res?)
 
 fn main()
     var c Res? = Some(Res(1))
-    swap(c)
+    swap(out c)
 "#,
         "Some(x): keep(x)",
         "'c'",
-        "`replace(c, <new value>)` (use system.memory)",
+        "`replace(out c, <new value>)` (use system.memory)",
     );
 }
 
@@ -422,7 +422,7 @@ fn main()
         ),
         "let old = self",
         "'self'",
-        "`return replace(self, <new value>)` (use system.memory)",
+        "`return replace(out self, <new value>)` (use system.memory)",
     );
 }
 
@@ -449,7 +449,7 @@ fn main()
         ),
         "        let old = self",
         "'self'",
-        "`return replace(self, <new value>)` (use system.memory)",
+        "`return replace(out self, <new value>)` (use system.memory)",
     );
 }
 
@@ -459,11 +459,11 @@ fn replacing_an_out_parameter_hands_its_old_value_to_the_keeper() {
         &program(
             r#"
 fn swap(c out Res)
-    keep(replace(c, Res(9)))
+    keep(replace(out c, Res(9)))
 
 fn main()
     var c = Res(1)
-    swap(c)
+    swap(out c)
     println(f"now {c.id}")
 "#,
         ),
@@ -478,7 +478,7 @@ fn replacing_a_restored_receiver_hands_its_old_value_back() {
             "{SLOT}{}",
             r#"
     fn take_out() Slot
-        return replace(self, Slot.Empty)
+        return replace(out self, Slot.Empty)
 
 fn main()
     var s = Slot.Full(Res(1))
@@ -760,7 +760,7 @@ fn main()
         ),
         "        let old = self",
         "'self'",
-        "`return replace(self, <new value>)` (use system.memory)",
+        "`return replace(out self, <new value>)` (use system.memory)",
     );
 }
 
@@ -815,12 +815,12 @@ fn a_generic_out_parameter_kept_is_refused_at_a_resource_instantiation() {
 fn main()
     var b = Crate<Res>()
     var c = Res(1)
-    b.swap(c, Res(2))
+    b.swap(out c, Res(2))
 "#
         ),
         "        self.items.push(c)",
         "'c'",
-        "`replace(c, <new value>)` (use system.memory)",
+        "`replace(out c, <new value>)` (use system.memory)",
     );
 }
 
@@ -832,13 +832,13 @@ fn replacing_a_generic_out_parameter_runs_at_a_resource_instantiation() {
         &program(&format!(
             "{}{}",
             crate_keeping(
-                "    fn trade(c out T, fresh T)\n        self.items.push(replace(c, fresh))"
+                "    fn trade(c out T, fresh T)\n        self.items.push(replace(out c, fresh))"
             ),
             r#"
 fn main()
     var b = Crate<Res>()
     var c = Res(1)
-    b.trade(c, Res(2))
+    b.trade(out c, Res(2))
     println(f"now {c.id}, {b.count()} kept")
 "#
         )),
@@ -1196,7 +1196,7 @@ fn the_out_parameter_repair_names_the_declared_replacing_function() {
 runtime "core" fn miri_rt_replace<T>(place out T, new T) T
 
 public fn put_back<T>(place out T, new T) T
-    return miri_rt_replace(place, new)
+    return miri_rt_replace(out place, new)
 
 class Res
     public var id int
@@ -1214,12 +1214,12 @@ fn swap(c out Res)
 
 fn main()
     var c = Res(1)
-    swap(c)
+    swap(out c)
 "#;
     let diagnostic = assert_refused_at(source, CODE, "    keep(c)");
     let help = diagnostic.help.as_deref().unwrap_or_default();
     assert!(
-        help.contains("`put_back(c, <new value>)`") && !help.contains("(use "),
+        help.contains("`put_back(out c, <new value>)`") && !help.contains("(use "),
         "the repair names the program's own replacing function: {diagnostic:#?}"
     );
 }

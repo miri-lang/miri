@@ -163,7 +163,7 @@ fn reset(x out int) int
 
 fn main()
     var x = 4
-    println(f"{reset(x)}")
+    println(f"{reset(out x)}")
 "#,
         "x",
     );
@@ -386,7 +386,7 @@ fn main()
         var seen = 0
         seen = n
     note(4)
-    set(k, 9)
+    set(out k, 9)
     println(f"{a} {k}")
 "#,
         "121 9",

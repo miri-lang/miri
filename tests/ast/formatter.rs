@@ -234,9 +234,26 @@ fn test_a_payload_place_pattern_renders_as_written() {
 fn insert(root out Node?, v int)
     match root
         Some(var cur)
-            insert(cur.left, v)
+            insert(out cur.left, v)
         None
             return
+";
+    assert_renders_as_written(source);
+    assert_render_is_a_fixed_point(source);
+    assert_ast_survives(source);
+}
+
+/// The mark a call writes before an argument stays where it is written, and a
+/// binding named `out` handed over unmarked gains none.
+#[test]
+fn test_an_out_argument_renders_as_written() {
+    let source = "\
+fn main()
+    var out = [1, 2]
+    step(out out[0], 1)
+    step(out, k)
+    fill(out out).launch(grid, block)
+    println(f\"{bump(out k)}\")
 ";
     assert_renders_as_written(source);
     assert_render_is_a_fixed_point(source);

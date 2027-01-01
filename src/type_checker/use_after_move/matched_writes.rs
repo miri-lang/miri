@@ -350,7 +350,11 @@ impl<'a> UseAfterMoveChecker<'a> {
                 .and_then(|outs| outs.recorded_binding(call.id, value.id))
                 .unwrap_or(false);
             if let Some(place) = PlaceKey::of(value, no_scope).filter(|_| binds_out) {
-                let spelled = format!("`{}({})`", callee_spelling(callee), value_spelling(value));
+                let spelled = format!(
+                    "`{}(out {})`",
+                    callee_spelling(callee),
+                    value_spelling(value)
+                );
                 writes.push((place, None, None, spelled));
             }
         }

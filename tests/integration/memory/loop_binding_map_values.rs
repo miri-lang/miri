@@ -24,7 +24,7 @@ const ITERATED_PLACE_CHANGED: &str = "MER_TYP_100";
 /// each result. `m` starts as `initial`, of type `ty`.
 fn over_every_root(ty: &str, initial: &str, statement: &str, show: &str) -> String {
     format!(
-        "use system.collections.list\nstruct P\n    x int\nclass Holder\n    var m {ty}\n    fn write_all()\n        for k, v in self.m\n            {statement}\nfn write_out(m out {ty})\n    for k, v in m\n        {statement}\nfn show(m {ty}) String\n    return {show}\nfn main()\n    var m = {initial}\n    for k, v in m\n        {statement}\n    var n = {initial}\n    write_out(n)\n    var h = Holder(m: {initial})\n    h.write_all()\n    println(f\"{{show(m)}} | {{show(n)}} | {{show(h.m)}}\")\n"
+        "use system.collections.list\nstruct P\n    x int\nclass Holder\n    var m {ty}\n    fn write_all()\n        for k, v in self.m\n            {statement}\nfn write_out(m out {ty})\n    for k, v in m\n        {statement}\nfn show(m {ty}) String\n    return {show}\nfn main()\n    var m = {initial}\n    for k, v in m\n        {statement}\n    var n = {initial}\n    write_out(out n)\n    var h = Holder(m: {initial})\n    h.write_all()\n    println(f\"{{show(m)}} | {{show(n)}} | {{show(h.m)}}\")\n"
     )
 }
 
@@ -171,9 +171,9 @@ fn assigning_a_value_binding_over_a_lent_map_is_refused_with_the_out_repair() {
 #[test]
 fn handing_the_value_binding_to_an_out_parameter_is_refused_as_an_entry() {
     let diagnostic = assert_refused_at(
-        "fn bump(x out int)\n    x = x + 1\nfn main()\n    var m = {\"a\": 1}\n    for k, v in m\n        bump(v)\n    println(f\"{m['a']}\")\n",
+        "fn bump(x out int)\n    x = x + 1\nfn main()\n    var m = {\"a\": 1}\n    for k, v in m\n        bump(out v)\n    println(f\"{m['a']}\")\n",
         OUT_ENTRY,
-        "bump(v)",
+        "bump(out v)",
     );
     assert!(
         diagnostic.message.contains("an entry of the map 'm'"),
@@ -263,9 +263,9 @@ fn a_nested_binding_over_a_let_map_is_refused_with_the_var_repair() {
 #[test]
 fn handing_a_binding_nested_through_the_value_binding_to_an_out_parameter_is_refused() {
     let diagnostic = assert_refused_at(
-        "fn bump(x out int)\n    x = x + 1\nfn main()\n    var m = {\"a\": [1]}\n    for k, v in m\n        for x in v\n            bump(x)\n    println(f\"{m['a'][0]}\")\n",
+        "fn bump(x out int)\n    x = x + 1\nfn main()\n    var m = {\"a\": [1]}\n    for k, v in m\n        for x in v\n            bump(out x)\n    println(f\"{m['a'][0]}\")\n",
         OUT_ENTRY,
-        "bump(x)",
+        "bump(out x)",
     );
     assert!(
         diagnostic

@@ -399,7 +399,7 @@ gpu fn fill(dst out Array<int, {THREADS}>)
 
 fn main()
     gpu var out = Array<int, {THREADS}>()
-    fill(out).launch(Dim3(1, 1, 1), Dim3({THREADS}, 1, 1))
+    fill(out out).launch(Dim3(1, 1, 1), Dim3({THREADS}, 1, 1))
     let host = out
     println(f\"{host}\")
 ",

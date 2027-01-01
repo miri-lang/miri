@@ -50,7 +50,7 @@ public trait Cloneable
 /// Example:
 ///     use system.memory
 ///     var name = "old"
-///     let previous = replace(name, "new")
+///     let previous = replace(out name, "new")
 ///     println(f"{previous} {name}")   // old new
 public fn replace<T>(place out T, new T) T
-    return miri_rt_replace(place, new)
+    return miri_rt_replace(out place, new)

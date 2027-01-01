@@ -50,7 +50,7 @@ fn put(x out int, step int)
 fn main()
     var v = [1, 2, 3]
     let step = 2
-    put(v[1], step)
+    put(out v[1], step)
 ",
     );
     let mut calls = Vec::new();
@@ -111,7 +111,7 @@ fn an_out_element_at_an_index_shared_by_threads_is_a_concurrent_write() {
 fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
-        bump(dst[i / 2])
+        bump(out dst[i / 2])
 "
     ));
     assert!(
@@ -128,7 +128,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu var seen = [0, 0, 0, 0]
     gpu forall i in 0..4
-        seen[i] = bump(dst[i / 2])
+        seen[i] = bump(out dst[i / 2])
 "
     ));
     assert!(
@@ -144,7 +144,7 @@ fn an_out_element_at_the_thread_index_is_no_concurrent_write() {
 fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
-        bump(dst[i])
+        bump(out dst[i])
 "
     ));
 }
@@ -158,7 +158,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
         let k = src[i]
-        bump(dst[k])
+        bump(out dst[k])
 "
     ));
     assert!(
@@ -181,7 +181,7 @@ fn fill(xs out Array<int, 4>) int
 fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
-        fill(dst)
+        fill(out dst)
 ",
     );
     assert!(
@@ -195,7 +195,7 @@ fn an_out_element_in_a_kernel_at_a_folded_index_is_a_concurrent_write() {
     let errors = type_checker_errors(&format!(
         "{BUMP}
 gpu fn step(dst out Array<int, 4>)
-    bump(dst[kernel.global_idx.x / 2])
+    bump(out dst[kernel.global_idx.x / 2])
 "
     ));
     assert!(
@@ -225,7 +225,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
         dst[i] = i
-        bump(total)
+        bump(out total)
 "
     ));
     assert!(error.contains(ACCUMULATOR), "{error}");
@@ -241,7 +241,7 @@ fn main()
     gpu forall i in 0..4
         dst[i] = i
         total = total + 1
-        bump(total)
+        bump(out total)
 "
     ));
     assert!(error.contains(ACCUMULATOR), "{error}");
@@ -259,7 +259,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu frame
         gpu forall i in 0..4
-            bump(dst[i])
+            bump(out dst[i])
 "
     ));
 }
@@ -274,7 +274,7 @@ fn main()
     gpu frame
         gpu forall i in 0..4
             dst[i] = i
-            bump(src[i])
+            bump(out src[i])
             src[i] = 1
 "
     ));
@@ -290,7 +290,7 @@ fn main()
     gpu frame
         gpu forall i in 0..4
             dst[i] = i
-            bump(src[i + 1])
+            bump(out src[i + 1])
             src[i] = 1
 "
     ));
@@ -311,7 +311,7 @@ fn put(x out int, step int)
 
 fn main()
     var v = [1, 2, 3]
-    put(v[1], 2)
+    put(out v[1], 2)
 ",
     );
     let mut calls = Vec::new();
@@ -366,7 +366,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu var o = [0, 0, 0, 0]
     gpu forall i in 0..4
-        if bump(dst[i / 2]) > 0: o[i] = 1
+        if bump(out dst[i / 2]) > 0: o[i] = 1
 "
         ),
         "dst",
@@ -382,7 +382,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu var o = [0, 0, 0, 0]
     gpu forall i in 0..4
-        while bump(dst[i / 2]) < 3
+        while bump(out dst[i / 2]) < 3
             o[i] = 1
 "
         ),
@@ -399,7 +399,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu var o = [0, 0, 0, 0]
     gpu forall i in 0..4
-        for j in 0..bump(dst[i / 2])
+        for j in 0..bump(out dst[i / 2])
             o[i] = j
 "
         ),
@@ -413,7 +413,7 @@ fn an_out_element_in_a_kernel_if_condition_at_a_shared_index_is_a_concurrent_wri
         &format!(
             "{OUT_HELPERS}
 gpu fn step(dst out Array<int, 4>, o out Array<int, 4>)
-    if bump(dst[kernel.global_idx.x / 2]) > 0: o[kernel.global_idx.x] = 1
+    if bump(out dst[kernel.global_idx.x / 2]) > 0: o[kernel.global_idx.x] = 1
 "
         ),
         "dst",
@@ -425,7 +425,7 @@ fn an_out_element_in_a_returned_value_at_a_shared_index_is_a_concurrent_write() 
     let errors = type_checker_errors(&format!(
         "{OUT_HELPERS}
 gpu fn step(dst out Array<int, 4>)
-    return bump(dst[kernel.global_idx.x / 2])
+    return bump(out dst[kernel.global_idx.x / 2])
 "
     ));
     assert!(
@@ -443,7 +443,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
         var j = i
-        zero(j)
+        zero(out j)
         dst[j] = i
 "
         ),
@@ -461,7 +461,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
         var j = i
-        cp(j, src[i])
+        cp(out j, src[i])
         dst[j] = 1
 "
         ),
@@ -476,7 +476,7 @@ fn an_index_local_handed_out_in_a_kernel_is_no_longer_one_per_thread() {
             "{OUT_HELPERS}
 gpu fn step(src Array<int, 4>, dst out Array<int, 4>)
     var j = kernel.global_idx.x
-    cp(j, src[j])
+    cp(out j, src[j])
     dst[j] = 1
 "
         ),
@@ -495,7 +495,7 @@ fn main()
         var j = i
         for k in 0..2
             dst[j] = k
-            zero(j)
+            zero(out j)
 "
         ),
         "dst",
@@ -510,7 +510,7 @@ fn main()
     gpu var dst = [0, 0, 0, 0]
     gpu forall i in 0..4
         var j = i
-        zero(j)
+        zero(out j)
         j = i
         dst[j] = i
 "

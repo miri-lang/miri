@@ -387,7 +387,7 @@ gpu fn spread(ys out Array<int, 3>)
 
 fn main()
     gpu var ys = Array<int, 3>()
-    spread(ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
+    spread(out ys).launch(Dim3(1, 1, 1), Dim3(3, 1, 1))
 ";
     let diagnostic = assert_refused_at(source, "MER_TAR_009", "ys[i] = TABLE");
     assert!(

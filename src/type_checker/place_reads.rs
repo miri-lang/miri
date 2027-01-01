@@ -284,11 +284,11 @@ impl PlaceRepairs {
         Some(match name {
             Some(name) => format!(
                 "give the caller a new value and hand on the old one: \
-                 `{function}({name}, <new value>)`{note}"
+                 `{function}(out {name}, <new value>)`{note}"
             ),
             None => format!(
                 "hand back the old value and leave a new one in self: \
-                 `return {function}(self, <new value>)`{note}"
+                 `return {function}(out self, <new value>)`{note}"
             ),
         })
     }
@@ -489,7 +489,9 @@ pub(crate) fn value_spelling(expr: &Expression) -> String {
     let ExpressionKind::Identifier(method, _) = &method.node else {
         return "value".to_string();
     };
-    let args: Vec<String> = args.iter().map(index_spelling).collect();
+    let args: Vec<String> = (args.iter().enumerate())
+        .map(|(position, arg)| args.spelled(position, index_spelling(arg)))
+        .collect();
     format!("{}.{method}({})", value_spelling(receiver), args.join(", "))
 }
 

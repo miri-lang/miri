@@ -4,7 +4,7 @@ A GPU operation requires GPU-resident buffers but none are present. GPU kernels 
 
 A kernel reads and writes a buffer in place, one element at a time. It cannot copy a whole buffer into a local of its own, and it cannot assign a whole array to a buffer: write `g[i] = a[i]` instead of `g = a`.
 
-A `gpu fn` runs on the device, so host code calls it only to launch it: `fill(out).launch(grid, block)`, a grid of blocks and the threads of each block. A call host code makes as a statement, as an argument, or inside another value, in a function, a method or a lambda, is refused where it is written: the host has no body of a `gpu fn` to run. A `gpu fn` called from device code is held to the device's rules instead (`MER_TAR_008`).
+A `gpu fn` runs on the device, so host code calls it only to launch it: `fill(out dst).launch(grid, block)`, a grid of blocks and the threads of each block. A call host code makes as a statement, as an argument, or inside another value, in a function, a method or a lambda, is refused where it is written: the host has no body of a `gpu fn` to run. A `gpu fn` called from device code is held to the device's rules instead (`MER_TAR_008`).
 
 ## Messages
 
@@ -34,8 +34,8 @@ gpu fn fill(dst out Array<i32, 4>)
     dst[kernel.thread_idx.x] = 1
 
 fn main()
-    gpu var out = Array<i32, 4>()
-    fill(out)
+    gpu var values = Array<i32, 4>()
+    fill(out values)
 ```
 
 ## After
@@ -47,8 +47,8 @@ gpu fn fill(dst out Array<i32, 4>)
     dst[kernel.thread_idx.x] = 1
 
 fn main()
-    gpu var out = Array<i32, 4>()
-    fill(out).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    gpu var values = Array<i32, 4>()
+    fill(out values).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ```
 
 ## Reference

@@ -272,8 +272,11 @@ impl<'a> Contents<'a> {
                 self.expression(start);
                 self.optional(end.as_deref());
             }
-            ExpressionKind::Call(target, arguments)
-            | ExpressionKind::EnumValue(target, arguments) => {
+            ExpressionKind::Call(target, arguments) => {
+                self.expression(target);
+                self.expressions(arguments);
+            }
+            ExpressionKind::EnumValue(target, arguments) => {
                 self.expression(target);
                 self.expressions(arguments);
             }

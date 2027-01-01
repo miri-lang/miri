@@ -138,7 +138,7 @@ gpu fn fill(src Array<int, 4>, dst out Array<int, 4>)
 fn main()
     gpu var s = [1, 2, 3, 4]
     gpu var d = Array<int, 4>()
-    fill(s, d).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    fill(s, out d).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
     let host = d
     println(f\"{host[0]} {host[3]}\")
 ";

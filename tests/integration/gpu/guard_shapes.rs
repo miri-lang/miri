@@ -284,7 +284,7 @@ gpu fn fill(dst out Array<int, 256>)
 
 fn run(n int)
     gpu var out = Array<int, 256>()
-    fill(out).launch({grid}, Dim3(32, 1, 1))
+    fill(out out).launch({grid}, Dim3(32, 1, 1))
 
 fn main()
     run(2)
@@ -299,7 +299,10 @@ fn a_kernel_returning_early_from_all_but_its_first_thread_is_accepted() {
 
 #[test]
 fn a_kernel_returning_early_along_x_only_is_refused_over_two_rows() {
-    let (_, help) = refusal(&kernel_returning_early("Dim3(1, 2, 1)"), "fill(out).launch");
+    let (_, help) = refusal(
+        &kernel_returning_early("Dim3(1, 2, 1)"),
+        "fill(out out).launch",
+    );
     assert!(
         help.contains("guard by 'kernel.global_idx.y == 0' too"),
         "{help}"

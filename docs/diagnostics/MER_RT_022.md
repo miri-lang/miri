@@ -19,7 +19,7 @@ gpu fn reduce(dst out Array<int, 48>)
 
 fn main()
     gpu var dst = Array<int, 48>()
-    reduce(dst).launch(Dim3(1, 1, 1), Dim3(48, 1, 1))
+    reduce(out dst).launch(Dim3(1, 1, 1), Dim3(48, 1, 1))
     let result = dst
     println(f"{result[0]}")
 ```
@@ -37,7 +37,7 @@ gpu fn reduce(dst out Array<int, 64>)
 
 fn main()
     gpu var dst = Array<int, 64>()
-    reduce(dst).launch(Dim3(1, 1, 1), Dim3(64, 1, 1))
+    reduce(out dst).launch(Dim3(1, 1, 1), Dim3(64, 1, 1))
     let result = dst
     println(f"{result[0]}")
 ```

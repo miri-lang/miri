@@ -413,7 +413,7 @@ class Test
 
 fn main()
     var x = 0
-    Test.copy(42, x)
+    Test.copy(42, out x)
     println(f"{x}")
     "#,
         "42",
@@ -432,7 +432,7 @@ class Pair
 fn main()
     var x = 10
     var y = 20
-    Pair.swap(1, 2, x, y)
+    Pair.swap(1, 2, out x, out y)
     println(f"{x}")
     println(f"{y}")
     "#,
@@ -450,7 +450,7 @@ class Calc
 
 fn main()
     var sum = 0
-    Calc.add_and_store(5, 7, sum)
+    Calc.add_and_store(5, 7, out sum)
     println(f"{sum}")
     "#,
         "12",
@@ -469,10 +469,29 @@ class Derived extends Base
 
 fn main()
     var output = 0
-    Derived.set_value(21, output)
+    Derived.set_value(21, out output)
     println(f"{output}")
     "#,
         "42",
+    );
+}
+
+/// A static method's parameters keep their guards at the call, so a number
+/// one refuses is refused before the program runs.
+#[test]
+fn test_static_method_call_breaking_a_parameter_guard_is_refused() {
+    assert_refused_at(
+        r#"
+class Maths
+    public static fn half(n int > 0) int
+        return n / 2
+
+fn main()
+    println(f"{Maths.half(4)}")
+    println(f"{Maths.half(0)}")
+"#,
+        "MER_TYP_094",
+        "Maths.half(0)",
     );
 }
 

@@ -8,9 +8,9 @@ A constant is built anew wherever it is read, so a write to one would land in a 
 
 A field its class declares with `let` is fixed once the instance is built: only the class's own `init` sets it, on `self`. Assigning it anywhere else, through any binding and in a subclass too, is refused; declare the field with `var` if it must change.
 
-Handing a place to an `out` parameter is a write too, so a field or an element of a `let` (`step(grid[0])`) is refused the same way and gets the same repair. A place reached from a parameter the caller lends is repaired by declaring that parameter `out`, which writes the caller's value, or by copying it into a `var`, writing the copy and returning it.
+Handing a place to an `out` parameter is a write too, so a field or an element of a `let` (`step(out grid[0])`) is refused the same way and gets the same repair. A place reached from a parameter the caller lends is repaired by declaring that parameter `out`, which writes the caller's value, or by copying it into a `var`, writing the copy and returning it.
 
-A payload bound `Some(var cur)` is the payload of the optional the `match` reads, not a copy of it, so an assignment through `cur` (`cur.value = 2`, `cur = node`) or an `out` argument (`insert(cur.left, v)`) writes that payload in place. That is how a tree grows by insertion: `insert(root out Node?, v int)` matches `root`, binds `Some(var cur)`, and hands `cur.left` or `cur.right` to itself, so every node is built once, where it stays, and nothing is copied. The same holds for an element of a tuple the payload holds, bound `Some((var a, b))`. The matched value must be writable: a `var`, an `out` parameter, a field of `self`, or the element a `for` loop's binding names, or a field or an element of one; a write through `cur` then writes that receiver or that element. Over a `let` it is refused naming the `let` and repaired by declaring it `var`; over a parameter the caller lends it is repaired by declaring the parameter `out`; over a constant or the binding of a loop over a value that is no place, copy the value into a `var` and match that. A structure changed through many places at once, rather than down one path, keeps its nodes in an arena and links them by handle.
+A payload bound `Some(var cur)` is the payload of the optional the `match` reads, not a copy of it, so an assignment through `cur` (`cur.value = 2`, `cur = node`) or an `out` argument (`insert(out cur.left, v)`) writes that payload in place. That is how a tree grows by insertion: `insert(root out Node?, v int)` matches `root`, binds `Some(var cur)`, and hands `cur.left` or `cur.right` to itself, so every node is built once, where it stays, and nothing is copied. The same holds for an element of a tuple the payload holds, bound `Some((var a, b))`. The matched value must be writable: a `var`, an `out` parameter, a field of `self`, or the element a `for` loop's binding names, or a field or an element of one; a write through `cur` then writes that receiver or that element. Over a `let` it is refused naming the `let` and repaired by declaring it `var`; over a parameter the caller lends it is repaired by declaring the parameter `out`; over a constant or the binding of a loop over a value that is no place, copy the value into a `var` and match that. A structure changed through many places at once, rather than down one path, keeps its nodes in an arena and links them by handle.
 
 A vector's leading read (`v.xy`, `v.xyz`) is a new, shorter vector, not a place, so an assignment through it (`v.xy = w`, `v.xyz.x = 1.0`) or an `out` argument of it is refused whatever binding it is read off: assign the components one at a time (`v.x = w.x`), or build a new vector and assign it whole (`v = Vec4(w, v.z, v.w)`).
 
@@ -82,16 +82,16 @@ fn insert(root out Node?, v int)
     match root
         Some(var cur)
             if v < cur.value
-                insert(cur.left, v)
+                insert(out cur.left, v)
             else
-                insert(cur.right, v)
+                insert(out cur.right, v)
         None
             root = Node(value: v, left: None, right: None)
 
 fn main()
     var root Node? = None
-    insert(root, 5)
-    insert(root, 3)
+    insert(out root, 5)
+    insert(out root, 3)
 ```
 
 ## Reference

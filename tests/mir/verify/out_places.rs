@@ -347,7 +347,7 @@ fn retag(c out List<String>, h Tagged)
 fn main()
     var h = Tagged(tags: List([\"old\"]))
     var k = h
-    retag(h.tags, k)
+    retag(out h.tags, k)
     println(h.tags[0])
 ";
 

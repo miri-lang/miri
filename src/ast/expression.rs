@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+use crate::ast::call_arguments::CallArguments;
 use crate::ast::common::{FunctionProperties, Parameter};
 use crate::ast::format_spec::FormatSpec;
 use crate::ast::literal::Literal;
@@ -116,8 +117,8 @@ pub enum ExpressionKind {
     /// An index access expression (e.g., `object[index]`).
     Index(Box<Expression>, Box<Expression>),
 
-    /// A function call (e.g., `foo(a, b)`).
-    Call(Box<Expression>, Vec<Expression>),
+    /// A function call (e.g., `foo(a, out b)`).
+    Call(Box<Expression>, CallArguments),
 
     /// An import path (e.g., `use a.b.c`).
     ImportPath(Vec<Expression>, ImportPathKind),

@@ -15,7 +15,7 @@ fn inc(x out int)
     x = x + 1
 
 let n = 5
-inc(n)
+inc(out n)
 "#,
         "'out' parameter 'x' is handed 'n', but 'n' is immutable: it is declared with 'let'",
     );
@@ -43,7 +43,7 @@ fn swap(a out int, b out int)
     b = tmp
 
 var x = 1
-swap(x, x)
+swap(out x, out x)
 "#,
         "same variable passed twice as 'out'",
     );
@@ -60,7 +60,7 @@ fn update(a int, b out int)
     b = a + b
 
 var x = 1
-update(x, x)
+update(x, out x)
 "#,
         "and the call also lends 'x', the same place",
     );
@@ -95,7 +95,7 @@ fn inc(x out int)
     x = x + 1
 
 var n = 5.0
-inc(n)
+inc(out n)
 "#,
         "Type mismatch",
     );
@@ -115,7 +115,7 @@ fn append_excl(s out String)
     s = f"{s}!"
 
 var msg = "hello"
-append_excl(msg)
+append_excl(out msg)
 let result = msg
 "#,
     );
@@ -140,7 +140,7 @@ fn reset(c out Conn)
     c = Conn(handle: 99)
 
 var c = Conn(handle: 1)
-reset(c)
+reset(out c)
 let x = c
 "#,
     );
@@ -164,7 +164,7 @@ fn bump(xs out [int], ys [int])
 fn main()
     var a = List([1, 2, 3])
     let before = a
-    bump(a, before)
+    bump(out a, before)
     println(f"a is {a.length()}")
 "#,
         "ys sees 3\na is 4",
@@ -190,7 +190,7 @@ fn rename(r out Rec, s Rec)
 fn main()
     var a = Rec(name: "old", tags: List<String>())
     let before = a
-    rename(a, before)
+    rename(out a, before)
     println(f"{a.name} {a.tags.length()}")
 "#,
         "old 0\nnew 1",
@@ -210,7 +210,7 @@ fn put(xs out [String], s String)
 
 fn main()
     var a = List(["kept-" + "a-string-long-enough-to-allocate"])
-    put(a, a[0])
+    put(out a, a[0])
     println(a[0])
 "#,
         "kept-a-string-long-enough-to-allocate\nreplaced-with-a-string-long-enough-to-allocate",
@@ -233,7 +233,7 @@ fn clear(b out Bag, items [String])
 
 fn main()
     var a = Bag(items: List(["x"]))
-    clear(a, a.items)
+    clear(out a, a.items)
     println(f"{a.items.length()}")
 "#,
         "1 x\n0",
@@ -277,7 +277,7 @@ fn bump(xs out [int], ys [int])
 fn main()
     var a = List([1, 2, 3])
     let b = a
-    bump(a, b)
+    bump(out a, b)
     println(f"{a.length()} {b.length()}")
 "#,
         "3\n4 3",
@@ -296,8 +296,8 @@ fn grow(xs out [int], n int)
 
 fn main()
     var a = List([7])
-    grow(a, a[0])
-    grow(a, a.length())
+    grow(out a, a[0])
+    grow(out a, a.length())
     println(f"{a.length()} {a[1]} {a[2]}")
 "#,
         "3 7 2",

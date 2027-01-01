@@ -180,7 +180,8 @@ fn runtime_writes_argument(
 }
 
 /// Whether the argument written `index`th of a call of `callee` on
-/// `arguments` binds an `out` parameter, which the callee writes through.
+/// `arguments` binds an `out` parameter, which the callee writes through: one
+/// of the function's or method's, or of the `init` a constructor runs.
 pub fn binds_out_parameter(
     checker: &TypeChecker,
     callee: &Expression,
@@ -190,6 +191,27 @@ pub fn binds_out_parameter(
     bound_parameter(checker, callee, arguments, index)
         .and_then(|(position, signature)| signature.params.get(position))
         .is_some_and(|param| param.is_out)
+        || binds_out_init_parameter(checker, callee, arguments, index)
+}
+
+/// Whether `callee` names a class whose `init` declares `out` the parameter
+/// the argument written `index`th binds.
+fn binds_out_init_parameter(
+    checker: &TypeChecker,
+    callee: &Expression,
+    arguments: &[Expression],
+    index: usize,
+) -> bool {
+    let Some(TypeKind::Meta(constructed)) = checker.get_type(callee.id).map(|ty| &ty.kind) else {
+        return false;
+    };
+    let Some(init) = checker.init_of(constructed) else {
+        return false;
+    };
+    let parameters: Vec<&str> = init.params.iter().map(|(name, _)| name.as_str()).collect();
+    bind_arguments_to_parameters(arguments, &parameters)
+        .get(index)
+        .is_some_and(|&(position, _)| init.is_param_out(position))
 }
 
 /// The position of the parameter the argument written `index`th of a call

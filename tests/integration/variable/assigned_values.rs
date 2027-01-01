@@ -5,7 +5,7 @@
 //! target's own indexes run, before the store releases what the target held,
 //! and never again after the store. So a value naming a place read through
 //! the target (`x = next[x]`, `n = n.kids[0]`), or through a binding the
-//! target's index writes (`a[bump(j)] = xs[j]`), is the one the place held
+//! target's index writes (`a[bump(out j)] = xs[j]`), is the one the place held
 //! when the assignment was reached.
 
 use super::utils::*;
@@ -186,7 +186,7 @@ fn an_element_value_is_read_before_the_target_index_runs() {
     var a = [0, 0]
     let xs = [10, 20, 30]
     var j = 1
-    a[bump(j)] = xs[j]
+    a[bump(out j)] = xs[j]
     println(f"{a[0]} {j}")
 "#,
         "20 2",
@@ -199,9 +199,9 @@ fn a_variable_value_is_read_before_the_target_index_runs() {
         r#"
     var a = [1, 0]
     var j = 7
-    a[bump(j)] = j
+    a[bump(out j)] = j
     var k = 7
-    a[bump(k)] += k
+    a[bump(out k)] += k
     println(f"{a[0]} {j} {k}")
 "#,
         "14 2 2",
@@ -214,7 +214,7 @@ fn a_map_value_is_read_before_the_target_key_runs() {
         r#"
     var m = {0: 1}
     var j = 7
-    m[bump(j)] = j
+    m[bump(out j)] = j
     println(f"{m[0]} {j}")
 "#,
         "7 2",
@@ -234,9 +234,9 @@ fn main()
     var cells = [Cell(n: 0, s: "x")]
     let names = ["a", "b", "c"]
     var j = 1
-    cells[bump(j)].s += names[j]
+    cells[bump(out j)].s += names[j]
     var k = 7
-    cells[bump(k)].n = k
+    cells[bump(out k)].n = k
     println(f"{{cells[0].s}} {{cells[0].n}} {{j}} {{k}}")
 "#
         ),
@@ -271,7 +271,7 @@ fn tail(t out String) String
 
 fn main()
     var s = "a"
-    s = s + tail(s)
+    s = s + tail(out s)
     println(s)
 "#,
         "a!",

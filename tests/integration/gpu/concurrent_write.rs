@@ -254,7 +254,7 @@ gpu fn fill(dst out Array<int, 4>)
 
 fn main()
     gpu var out = Array<int, 4>()
-    fill(out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    fill(out out).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
 ",
     );
 }

@@ -61,6 +61,8 @@ pub fn repair_fix_safety(repair: &RepairRequest) -> FixSafety {
         | RepairRequest::CastToSlotType { .. }
         | RepairRequest::MoveIntoMain { .. }
         | RepairRequest::LetToConst { .. }
+        | RepairRequest::SpellOutArgument { .. }
+        | RepairRequest::DropOutArgument { .. }
         | RepairRequest::NarrowIdleLaunch { .. } => FixSafety::LocalEdit,
     }
 }

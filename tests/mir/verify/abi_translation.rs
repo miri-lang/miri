@@ -470,9 +470,9 @@ struct Point
 
 fn main()
     var name = "a"
-    let old_name = miri_rt_overwrite_probe(name, "b")
+    let old_name = miri_rt_overwrite_probe(out name, "b")
     var point = Point(x: 1, y: 2)
-    let old_point = miri_rt_overwrite_probe(point, Point(x: 3, y: 4))
+    let old_point = miri_rt_overwrite_probe(out point, Point(x: 3, y: 4))
 "#;
 
 /// `main` of [`OVERWRITING`] before and after both ABI passes, with the

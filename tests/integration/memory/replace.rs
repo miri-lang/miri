@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! `replace(place, new)` puts `new` in a place and hands back the value the
+//! `replace(out place, new)` puts `new` in a place and hands back the value the
 //! place held, owned, in one step: the place keeps exactly one reference, the
 //! caller owns the old value, and nothing is retained or released in between.
 //! A counted value neither leaks nor is freed twice, and a drop hook runs
@@ -33,7 +33,7 @@ use system.memory
 
 fn main()
     var name = "old"
-    let previous = replace(name, "new")
+    let previous = replace(out name, "new")
     println(f"{previous} {name}")
 "#,
         "old new",
@@ -49,7 +49,7 @@ use system.memory
 
 fn main()
     var n = 1
-    let previous = replace(n, 2)
+    let previous = replace(out n, 2)
     println(f"{previous} {n}")
 "#,
         "1 2",
@@ -69,7 +69,7 @@ struct Point
 
 fn main()
     var p = Point(x: 1, y: 2)
-    let previous = replace(p, Point(x: 3, y: 4))
+    let previous = replace(out p, Point(x: 3, y: 4))
     println(f"{previous.x} {previous.y} {p.x} {p.y}")
 "#,
         "1 2 3 4",
@@ -85,7 +85,7 @@ use system.memory
 
 fn main()
     var name String? = Some("old")
-    let previous = replace(name, None)
+    let previous = replace(out name, None)
     match previous
         Some(s): println(s)
         None: println("none")
@@ -104,7 +104,7 @@ fn replace_runs_the_old_values_hook_where_it_ends() {
             r#"
 fn main()
     var c = Conn(id: 1)
-    let old = replace(c, Conn(id: 2))
+    let old = replace(out c, Conn(id: 2))
     println(f"swapped {old.id} for {c.id}")
 "#,
         ),
@@ -119,7 +119,7 @@ fn a_discarded_old_value_is_released_at_once() {
             r#"
 fn main()
     var c = Conn(id: 1)
-    replace(c, Conn(id: 2))
+    replace(out c, Conn(id: 2))
     println(f"now {c.id}")
 "#,
         ),
@@ -133,11 +133,11 @@ fn replace_writes_through_an_out_parameter() {
         &with_conn(
             r#"
 fn renew(c out Conn) Conn
-    return replace(c, Conn(id: 9))
+    return replace(out c, Conn(id: 9))
 
 fn main()
     var c = Conn(id: 1)
-    let old = renew(c)
+    let old = renew(out c)
     println(f"{old.id} {c.id}")
 "#,
         ),
@@ -156,17 +156,17 @@ class Named
     var name String
 
 fn swap_in<T>(slot out T, value T) T
-    return replace(slot, value)
+    return replace(out slot, value)
 
 fn main()
     var n = 1
     var s = "a"
     var c = Named(name: "x")
     var o String? = None
-    let n0 = swap_in(n, 2)
-    let s0 = swap_in(s, "b")
-    let c0 = swap_in(c, Named(name: "y"))
-    let o0 = swap_in(o, Some("z"))
+    let n0 = swap_in(out n, 2)
+    let s0 = swap_in(out s, "b")
+    let c0 = swap_in(out c, Named(name: "y"))
+    let o0 = swap_in(out o, Some("z"))
     println(f"{n0} {n} {s0} {s} {c0.name} {c.name} {o0 ?? '-'} {o ?? '-'}")
 "#,
         "1 2 a b x y - z",
@@ -183,7 +183,7 @@ fn make() String
     return "a"
 
 fn main()
-    let old = replace(make(), "b")
+    let old = replace(out make(), "b")
 "#,
         "'out' parameter 'place' is handed 'make()', the result of a call, which no variable holds",
     );
@@ -197,7 +197,7 @@ use system.memory
 
 fn main()
     let name = "a"
-    let old = replace(name, "b")
+    let old = replace(out name, "b")
 "#,
         "'name' is immutable",
     );
@@ -216,7 +216,7 @@ fn main()
     xs.push(Some(1))
     xs.push(Some(2))
     var ys List<i32?> = List<i32?>()
-    let old = replace(xs, ys)
+    let old = replace(out xs, ys)
     println(f"{old.length()} {xs.length()}")
 "#,
         "2 0",
@@ -235,7 +235,7 @@ fn main()
     var xs List<int?> = List<int?>()
     xs.push(Some(1))
     var ys List<int?> = List<int?>()
-    let old = replace(xs, ys)
+    let old = replace(out xs, ys)
     println(f"{old.length()} {xs.length()}")
 "#,
         "1 0",
@@ -254,7 +254,7 @@ fn main()
     var xs List<i32> = List<i32>()
     xs.push(1)
     var ys List<i32> = List<i32>()
-    let old = replace(xs, ys)
+    let old = replace(out xs, ys)
     println(f"{old.length()} {xs.length()} {old[0]}")
 "#,
         "1 0 1",
@@ -275,7 +275,7 @@ fn main()
     var ys List<String?> = List<String?>()
     ys.push(None)
     ys.push(Some("b"))
-    let old = replace(xs, ys)
+    let old = replace(out xs, ys)
     println(f"{old.length()} {xs.length()} {old[0] ?? '-'} {xs[1] ?? '-'}")
 "#,
         "1 2 a b",
@@ -296,7 +296,7 @@ struct Rgb
 
 fn main()
     var c = Rgb(r: 1, g: 2, b: 3)
-    let old = replace(c, Rgb(r: 4, g: 5, b: 6))
+    let old = replace(out c, Rgb(r: 4, g: 5, b: 6))
     println(f"{old.r} {old.g} {old.b} {c.r} {c.g} {c.b}")
 "#,
         "1 2 3 4 5 6",
@@ -315,7 +315,7 @@ enum Slot<T>
     Empty
 
     fn swap(v Slot<T>) Slot<T>
-        return replace(self, v)
+        return replace(out self, v)
 
 fn show(s Slot<String>) String
     match s
@@ -345,7 +345,7 @@ class Box
     var n int
 
     fn reset()
-        let old = replace(self, Box(n: 0))
+        let old = replace(out self, Box(n: 0))
 "#;
     assert_compiler_error(program, "MER_TYP_091");
     assert_compiler_error(program, "keeps its state in its fields");
@@ -359,7 +359,7 @@ use system.memory
 
 fn main()
     var a = 1
-    let r = replace(a, "x")
+    let r = replace(out a, "x")
 "#,
         "MER_TYP_002",
     );
@@ -371,11 +371,11 @@ fn replace_refuses_one_resource_as_both_the_place_and_the_new_value() {
         r#"
 fn main()
     var c = Conn(id: 1)
-    let o = replace(c, c)
+    let o = replace(out c, c)
 "#,
     );
     assert_compiler_error(program, "MER_TYP_066");
-    assert_compiler_error(program, "pass 'c' once");
+    assert_compiler_error(program, "pass 'out c' once");
 }
 
 #[test]
@@ -388,7 +388,7 @@ use system.memory
 fn main()
     var ss = "a"
     var sq = ss
-    let old = replace(ss, "z")
+    let old = replace(out ss, "z")
     println(f"{old} {sq} {ss}")
 "#,
         "a a z",
@@ -404,7 +404,7 @@ runtime "core" fn bad<T, U>(place out T, new T) T
 
 fn main()
     var a = 1
-    println(f"{bad(a, 2)}")
+    println(f"{bad(out a, 2)}")
 "#;
     assert_compiler_error(
         program,
@@ -423,7 +423,7 @@ runtime "core" fn miri_rt_swap_probe(place out int, new int) int
 
 fn main()
     var a = 1
-    println(f"{miri_rt_swap_probe(a, 2)}")
+    println(f"{miri_rt_swap_probe(out a, 2)}")
 "#,
         "`miri_rt_swap_probe` takes `place` `out`",
     );

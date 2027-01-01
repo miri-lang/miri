@@ -88,7 +88,7 @@ fn scale(slot out Leaf?)
 fn main()
     var hs = List([Holder(child: Leaf(values: List([1, 2]))), Holder(child: None)])
     for h in hs
-        scale(h.child)
+        scale(out h.child)
     println(f"{show(hs[0])} {show(hs[1])}")
 "#;
 

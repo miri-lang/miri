@@ -103,7 +103,7 @@ gpu fn doubled(src Array<f32, 4>, dst out Array<f32, 4>)
 fn main()
     gpu let src Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
     gpu var dst = Array<f32, 4>()
-    doubled(src, dst).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    doubled(src, out dst).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
     let host = dst
     println(f'{host[0]} {host[1]} {host[2]} {host[3]}')
 ";
@@ -292,11 +292,11 @@ fn bump(field out Array<f32, 4>, at int)
 fn main()
     gpu var seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
     gpu forall i in 0..4
-        bump(seen, i)
+        bump(out seen, i)
     let host = seen
     println(f'{host[0]}')
 ";
-    let diagnostic = assert_refused_at(source, "MER_TAR_008", "bump(seen, i)");
+    let diagnostic = assert_refused_at(source, "MER_TAR_008", "bump(out seen, i)");
     assert!(
         diagnostic.message.contains("'out' parameter 'field'"),
         "{}",
@@ -571,7 +571,7 @@ fn next(field Array<f32, 4>, at int) f32
 
 fn main()
     gpu var seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
-    bump(seen).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    bump(out seen).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
     let host = seen
     println(f'{host[0]}')
 ",

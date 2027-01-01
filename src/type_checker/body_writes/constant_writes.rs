@@ -190,7 +190,9 @@ fn call_below_root(call: &Expression) -> String {
     let ExpressionKind::Member(object, method) = &callee.node else {
         return String::new();
     };
-    let arguments: Vec<String> = arguments.iter().map(index_spelling).collect();
+    let arguments: Vec<String> = (arguments.iter().enumerate())
+        .map(|(position, argument)| arguments.spelled(position, index_spelling(argument)))
+        .collect();
     format!(
         "{}.{}({})",
         steps_below(object, None),

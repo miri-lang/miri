@@ -25,7 +25,7 @@ fn scale(a out Array<int,8>)
 
 fn main()
     gpu var data = [1, 2, 3, 4, 5, 6, 7, 8]
-    scale(data)
+    scale(out data)
 ",
     );
 }
@@ -49,7 +49,7 @@ fn scale(a out Array<int,8>)
 
 fn main()
     gpu var data = [1, 2, 3, 4, 5, 6, 7, 8]
-    scale(data)
+    scale(out data)
     let host = data
     println(f\"{host[0]} {host[1]} {host[2]} {host[3]} {host[4]} {host[5]} {host[6]} {host[7]}\")
 ",
@@ -94,7 +94,7 @@ fn mixed(a out Array<int,8>)
 
 fn main()
     gpu var data = [1, 2, 3, 4, 5, 6, 7, 8]
-    mixed(data)
+    mixed(out data)
 ",
         "cannot pass gpu-resident",
     );
@@ -137,7 +137,7 @@ fn debug_in_forall(a out Array<int,4>)
 
 fn main()
     gpu var g = [1, 2, 3, 4]
-    debug_in_forall(g)
+    debug_in_forall(out g)
 ",
         "host-only",
     );
@@ -154,11 +154,11 @@ fn scale(a out Array<int,4>)
         a[i] = a[i] * 2
 
 fn caller(a out Array<int,4>)
-    scale(a)
+    scale(out a)
 
 fn main()
     gpu var g = [1, 2, 3, 4]
-    caller(g)
+    caller(out g)
     let h = g
     println(f\"{h[0]} {h[3]}\")
 ";
@@ -190,11 +190,11 @@ fn scale(a out Array<int,4>)
         a[i] = a[i] * 2
 
 fn caller(a Array<int,4>)
-    scale(a)
+    scale(out a)
 
 fn main()
     gpu var g = [1, 2, 3, 4]
-    caller(g)
+    caller(out g)
 ",
         "'out' parameter 'a' is handed 'a', but 'a' is immutable",
     );
@@ -239,7 +239,7 @@ fn add_into(a out Array<int,4>, b Array<int,4>)
 fn main()
     gpu var x = [1, 2, 3, 4]
     gpu var y = [10, 20, 30, 40]
-    add_into(x, y)
+    add_into(out x, y)
     let hx = x
     let hy = y
     println(f\"{hx[0]} {hx[1]} {hx[2]} {hx[3]} {hy[0]} {hy[3]}\")
@@ -267,8 +267,8 @@ fn scale(a out Array<int,4>)
 
 fn main()
     gpu var data = [1, 2, 3, 4]
-    scale(data)
-    scale(data)
+    scale(out data)
+    scale(out data)
     let host = data
     println(f\"{host[0]} {host[1]} {host[2]} {host[3]}\")
 ",
@@ -319,7 +319,7 @@ fn scale__twice(a out Array<int,8>)
 
 fn main()
     gpu var data = [1, 2, 3, 4, 5, 6, 7, 8]
-    scale__twice(data)
+    scale__twice(out data)
 ",
     );
 }
@@ -347,7 +347,7 @@ fn f(a out Array<f32,4>, b Array<f32,4>)
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h = g
-    f(g, h)
+    f(out g, h)
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]} {h[0]} {h[3]}\")
 ",
@@ -371,7 +371,7 @@ fn f(a out Array<f32,4>, b (Array<f32,4>, int))
 
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, (g, 1))
+    f(out g, (g, 1))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -395,7 +395,7 @@ fn f(a out Array<int,4>, b (int, int))
 
 fn main()
     gpu var g Array<int,4> = [1, 2, 3, 4]
-    f(g, (10, 20))
+    f(out g, (10, 20))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -420,7 +420,7 @@ fn f(a out Array<f32,4>, b Array<f32,4>)
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let c = true
-    f(g, g if c else g)
+    f(out g, g if c else g)
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -445,7 +445,7 @@ fn f(a out Array<f32,4>, b List<f32>)
 
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, g.slice(0..4))
+    f(out g, g.slice(0..4))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -473,7 +473,7 @@ fn f(a out Array<f32,4>, b Array<f32,4>)
 
 fn main()
     gpu var g Array<f32,4> = [0.0, 0.0, 0.0, 0.0]
-    f(g, K)
+    f(out g, K)
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]} {K[0]}\")
 ",
@@ -499,7 +499,7 @@ fn main()
     gpu var g Array<f32,4> = [0.0, 0.0, 0.0, 0.0]
     let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     for n in 0..3
-        f(g, h, (n, h))
+        f(out g, h, (n, h))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]} {h[0]}\")
 ",
@@ -529,7 +529,7 @@ fn f(g out Array<f32,4>, b (Array<f32,4>, f32))
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, (h, 10.0))
+    f(out g, (h, 10.0))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -556,7 +556,7 @@ fn f(g out Array<f32,4>, b (f32, (Array<f32,4>, f32)))
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, (100.0, (h, 10.0)))
+    f(out g, (100.0, (h, 10.0)))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -584,7 +584,7 @@ fn f(g out Array<f32,4>, b (Array<f32,4>, f32), c (f32, f32))
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, (h, 10.0), (3.0, 5.0))
+    f(out g, (h, 10.0), (3.0, 5.0))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -621,7 +621,7 @@ fn f(g out Array<f32,4>, b (Array<f32,4>, f32))
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, (h, 10.0))
+    f(out g, (h, 10.0))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ";
@@ -652,7 +652,7 @@ fn f(g out Array<f32,4>, b (f32, f32))
 
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, (10.0, 1.0))
+    f(out g, (10.0, 1.0))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -712,7 +712,7 @@ fn f(g out Array<f32,4>, b Array<f32,4>)
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, h)
+    f(out g, h)
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -736,7 +736,7 @@ fn f(g out Array<f32,4>, b (Array<f32,4>, f32))
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, (h, 10.0))
+    f(out g, (h, 10.0))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -760,7 +760,7 @@ fn f(g out Array<f32,4>, b (Array<f32,4>, f32))
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, (h, 10.0))
+    f(out g, (h, 10.0))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -786,7 +786,7 @@ fn f(g out Array<f32,4>, b Array<f32,4>)
 fn main()
     var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g, h)
+    f(out g, h)
     println(f\"{g[0]} {g[1]} {g[2]} {g[3]}\")
 ",
         "10.0 20.0 30.0 40.0",
@@ -806,7 +806,7 @@ fn f(g out Array<f32,4>, b Array<f32,4>)
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [5.0, 6.0, 7.0, 8.0]
-    f(g, h)
+    f(out g, h)
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -829,7 +829,7 @@ fn f(g out Array<f32,4>, b (Array<f32,4>, f32))
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [5.0, 6.0, 7.0, 8.0]
-    f(g, (h, 10.0))
+    f(out g, (h, 10.0))
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -854,7 +854,7 @@ fn f(g out Array<f32,4>, b Array<f32,4>)
 fn main()
     var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
     let h Array<f32,4> = [5.0, 6.0, 7.0, 8.0]
-    f(g, h)
+    f(out g, h)
     println(f\"{g[0]} {g[1]} {g[2]} {g[3]}\")
 ",
         "5.0 6.0 7.0 8.0",
@@ -889,7 +889,7 @@ fn f(g out Array<f32,4>)
 
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g)
+    f(out g)
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -912,7 +912,7 @@ fn f(g out Array<f32,4>)
 
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g)
+    f(out g)
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",
@@ -939,7 +939,7 @@ fn f(g out Array<f32,4>)
 
 fn main()
     gpu var g Array<f32,4> = [1.0, 2.0, 3.0, 4.0]
-    f(g)
+    f(out g)
     let r = g
     println(f\"{r[0]} {r[1]} {r[2]} {r[3]}\")
 ",

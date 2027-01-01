@@ -67,6 +67,10 @@ pub enum RepairId {
     LetToConst,
     /// Launch only the threads a guard leaves working.
     NarrowIdleLaunch,
+    /// Spell `out` before an argument the callee writes.
+    SpellOutArgument,
+    /// Drop `out` from an argument the callee does not write.
+    DropOutArgument,
 }
 
 impl RepairId {
@@ -94,6 +98,8 @@ impl RepairId {
             Self::MoveIntoMain => "move-into-main",
             Self::LetToConst => "let-to-const",
             Self::NarrowIdleLaunch => "narrow-idle-launch",
+            Self::SpellOutArgument => "spell-out-argument",
+            Self::DropOutArgument => "drop-out-argument",
         }
     }
 
@@ -142,6 +148,8 @@ impl RepairId {
             Self::MoveIntoMain => &[DiagnosticCode::TypTopLevelStatementBesideMain],
             Self::LetToConst => &[DiagnosticCode::TypScriptBindingReadByFunction],
             Self::NarrowIdleLaunch => &[DiagnosticCode::TarIdleThreads],
+            Self::SpellOutArgument => &[DiagnosticCode::TypOutNotSpelledAtCall],
+            Self::DropOutArgument => &[DiagnosticCode::TypOutNotDeclaredByCallee],
         }
     }
 
@@ -195,6 +203,12 @@ impl RepairId {
             Self::NarrowIdleLaunch => {
                 "Narrow a `gpu forall` range or a launch's `Dim3` to the threads a guard leaves working, where the result is the same."
             }
+            Self::SpellOutArgument => {
+                "Write `out` before an argument whose parameter is declared `out`."
+            }
+            Self::DropOutArgument => {
+                "Drop `out` from an argument whose parameter is not declared `out`."
+            }
         }
     }
 
@@ -222,6 +236,8 @@ impl RepairId {
             Self::MoveIntoMain,
             Self::LetToConst,
             Self::NarrowIdleLaunch,
+            Self::SpellOutArgument,
+            Self::DropOutArgument,
         ]
     }
 }
@@ -285,6 +301,23 @@ pub enum RepairRequest {
     /// The range starts after the last argument the callee declares, so the
     /// deletion covers the separating comma and never touches the parentheses.
     DropExtraArguments { start: usize, end: usize },
+    /// Write `out` before the argument at `start..end`, which the callee
+    /// declares `out` and the call does not mark.
+    ///
+    /// `gap_start` is where the argument before it ends, or the callee for
+    /// the first one, so the projection can tell the call's own parenthesis
+    /// from one written around the argument.
+    SpellOutArgument {
+        gap_start: usize,
+        start: usize,
+        end: usize,
+    },
+    /// Delete the `out` at `keyword_start` marking the argument that begins
+    /// at `argument_start`, which the callee does not declare `out`.
+    DropOutArgument {
+        keyword_start: usize,
+        argument_start: usize,
+    },
     /// Remove a colon and surrounding whitespace in a type annotation.
     ColonAnnotation {
         colon_start: usize,
@@ -560,6 +593,8 @@ impl RepairRequest {
             Self::MoveIntoMain { .. } => RepairId::MoveIntoMain,
             Self::LetToConst { .. } => RepairId::LetToConst,
             Self::NarrowIdleLaunch { .. } => RepairId::NarrowIdleLaunch,
+            Self::SpellOutArgument { .. } => RepairId::SpellOutArgument,
+            Self::DropOutArgument { .. } => RepairId::DropOutArgument,
         }
     }
 
@@ -675,6 +710,15 @@ impl RepairRequest {
             Self::NarrowIdleLaunch { edits } => {
                 Self::project_narrow_idle_launch(path, source, edits)
             }
+            Self::SpellOutArgument {
+                gap_start,
+                start,
+                end,
+            } => Self::project_spell_out_argument(path, source, *gap_start, (*start, *end)),
+            Self::DropOutArgument {
+                keyword_start,
+                argument_start,
+            } => Self::project_drop_out_argument(path, source, *keyword_start, *argument_start),
         }
     }
 
@@ -885,6 +929,61 @@ impl RepairRequest {
                 start: insert_at,
                 end: insert_at,
                 replacement: format!("use {}.{{{}}}\n", module, name),
+            }],
+        })
+    }
+
+    /// Insert `out ` before the argument at `start..end`.
+    ///
+    /// An argument written in parentheses of its own gets no edit: `out (k)`
+    /// reads as a call to a function named `out`, so the parentheses have to
+    /// go first.
+    fn project_spell_out_argument(
+        path: &str,
+        source: &str,
+        gap_start: usize,
+        (start, end): (usize, usize),
+    ) -> Option<JsonRepair> {
+        let gap = source.get(gap_start..start)?;
+        let argument = source.get(start..end)?;
+        let opens = gap.matches('(').count();
+        let is_separated = opens == usize::from(!gap.contains(','));
+        if argument.is_empty() || !is_separated {
+            return None;
+        }
+        Some(JsonRepair {
+            id: RepairId::SpellOutArgument.as_str().to_string(),
+            summary: "Write `out` before the argument the call writes.".to_string(),
+            edits: vec![JsonEdit {
+                path: path.to_string(),
+                start,
+                end: start,
+                replacement: "out ".to_string(),
+            }],
+        })
+    }
+
+    /// Delete the word `out` at `keyword_start` and the space after it, up to
+    /// the argument at `argument_start`.
+    fn project_drop_out_argument(
+        path: &str,
+        source: &str,
+        keyword_start: usize,
+        argument_start: usize,
+    ) -> Option<JsonRepair> {
+        let marked = source.get(keyword_start..argument_start)?;
+        let space = marked.strip_prefix("out")?;
+        if space.is_empty() || !space.trim().is_empty() {
+            return None;
+        }
+        Some(JsonRepair {
+            id: RepairId::DropOutArgument.as_str().to_string(),
+            summary: "Drop `out` from the argument the call does not write.".to_string(),
+            edits: vec![JsonEdit {
+                path: path.to_string(),
+                start: keyword_start,
+                end: argument_start,
+                replacement: String::new(),
             }],
         })
     }

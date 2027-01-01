@@ -140,7 +140,10 @@ fn expression_uses_regex(expression: &Expression) -> bool {
         ExpressionKind::Range(start, end, _) => {
             expression_uses_regex(start) || optional_uses_regex(end.as_deref())
         }
-        ExpressionKind::Call(target, arguments) | ExpressionKind::EnumValue(target, arguments) => {
+        ExpressionKind::Call(target, arguments) => {
+            expression_uses_regex(target) || arguments.iter().any(expression_uses_regex)
+        }
+        ExpressionKind::EnumValue(target, arguments) => {
             expression_uses_regex(target) || arguments.iter().any(expression_uses_regex)
         }
         ExpressionKind::GenericType(name, bounds, _) => {

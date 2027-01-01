@@ -148,12 +148,12 @@ fn a_generic_function_keeping_its_out_parameter_is_refused_at_a_resource_instant
 fn main()
     let b = Bin<Res>()
     var c = Res(1)
-    stash(c, Res(2), b)
+    stash(out c, Res(2), b)
 "#
         ),
         "    b.put(c)",
         "'c'",
-        "`replace(c, <new value>)` (use system.memory)",
+        "`replace(out c, <new value>)` (use system.memory)",
     );
 }
 
@@ -166,7 +166,7 @@ fn a_generic_function_keeping_its_out_parameter_runs_at_a_plain_instantiation() 
 fn main()
     let b = Bin<int>()
     var c = 1
-    stash(c, 2, b)
+    stash(out c, 2, b)
     println(f"{c} {b.count()}")
 "#,
         ),
@@ -201,12 +201,12 @@ fn a_method_keeping_its_own_type_parameters_out_parameter_is_refused_at_a_resour
 fn main()
     let b = Bin<Res>()
     var c = Res(1)
-    Desk().stash(c, Res(2), b)
+    Desk().stash(out c, Res(2), b)
 "#
         ),
         "        b.put(c)",
         "'c'",
-        "`replace(c, <new value>)` (use system.memory)",
+        "`replace(out c, <new value>)` (use system.memory)",
     );
 }
 
@@ -222,7 +222,7 @@ fn main()
     let d = Desk()
     d.file_first(l, b)
     var c = 1
-    d.stash(c, 2, b)
+    d.stash(out c, 2, b)
     println(f"{c} {b.count()}")
 "#,
         ),
@@ -259,7 +259,7 @@ fn replace_runs_at_a_resource_instantiation() {
             r#"
 fn main()
     var c = Res(1)
-    let old = replace(c, Res(2))
+    let old = replace(out c, Res(2))
     println(f"old {old.id} now {c.id}")
 "#,
         ),

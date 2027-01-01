@@ -2591,7 +2591,7 @@ impl TypeChecker {
         let generic_mapping = self.build_enum_method_generic_mapping(enum_def, type_args);
         self.record_method_pinning_sites(name, prop_name, &generic_mapping, span, context);
 
-        let params = self.build_enum_method_params(method_info, &generic_mapping);
+        let params = self.parameters_of_method(method_info, &generic_mapping);
         let return_type_expr = self.build_enum_method_return_type(method_info, &generic_mapping);
 
         make_type(TypeKind::Function(Box::new(FunctionTypeData {
@@ -2655,8 +2655,9 @@ impl TypeChecker {
         mapping
     }
 
-    /// Builds parameters for an enum method.
-    fn build_enum_method_params(
+    /// The parameters `method_info` declares, each type with the arguments of
+    /// `mapping` put in place of the parameters of the type declaring it.
+    fn parameters_of_method(
         &mut self,
         method_info: &crate::type_checker::context::MethodInfo,
         mapping: &HashMap<String, Type>,
@@ -2682,6 +2683,22 @@ impl TypeChecker {
                 }
             })
             .collect()
+    }
+
+    /// The type of the static method `method_info`, which is called on its type
+    /// and takes no receiver.
+    fn static_method_type(
+        &mut self,
+        method_info: &crate::type_checker::context::MethodInfo,
+    ) -> Type {
+        let as_declared = HashMap::new();
+        make_type(TypeKind::Function(Box::new(FunctionTypeData {
+            generics: self.method_generics(method_info, &as_declared),
+            params: self.parameters_of_method(method_info, &as_declared),
+            return_type: Some(Box::new(
+                self.create_type_expression(method_info.return_type.clone()),
+            )),
+        })))
     }
 
     /// Builds the return type expression for an enum method.
@@ -2775,28 +2792,7 @@ impl TypeChecker {
                         return make_type(TypeKind::Error);
                     }
 
-                    // Build the function type for the static method (no receiver)
-                    let params = method_info
-                        .params
-                        .iter()
-                        .map(|(param_name, ty)| Parameter {
-                            name_span: Default::default(),
-                            name: param_name.clone(),
-                            typ: Box::new(self.create_type_expression(ty.clone())),
-                            guard: None,
-                            default_value: None,
-                            is_out: false,
-                            residency: None,
-                        })
-                        .collect();
-
-                    let member = make_type(TypeKind::Function(Box::new(FunctionTypeData {
-                        generics: self.method_generics(method_info, &HashMap::new()),
-                        params,
-                        return_type: Some(Box::new(
-                            self.create_type_expression(method_info.return_type.clone()),
-                        )),
-                    })));
+                    let member = self.static_method_type(method_info);
                     if self.refuses_generic_method_in_device_code(prop_name, &member, span, context)
                     {
                         return make_type(TypeKind::Error);
@@ -2847,28 +2843,7 @@ impl TypeChecker {
                         return make_type(TypeKind::Error);
                     }
 
-                    // Build the function type for the static method (no receiver)
-                    let params = method_info
-                        .params
-                        .iter()
-                        .map(|(param_name, ty)| Parameter {
-                            name_span: Default::default(),
-                            name: param_name.clone(),
-                            typ: Box::new(self.create_type_expression(ty.clone())),
-                            guard: None,
-                            default_value: None,
-                            is_out: false,
-                            residency: None,
-                        })
-                        .collect();
-
-                    let member = make_type(TypeKind::Function(Box::new(FunctionTypeData {
-                        generics: self.method_generics(&method_info, &HashMap::new()),
-                        params,
-                        return_type: Some(Box::new(
-                            self.create_type_expression(method_info.return_type.clone()),
-                        )),
-                    })));
+                    let member = self.static_method_type(&method_info);
                     if self.refuses_generic_method_in_device_code(prop_name, &member, span, context)
                     {
                         return make_type(TypeKind::Error);

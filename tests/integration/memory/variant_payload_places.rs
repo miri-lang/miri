@@ -134,7 +134,7 @@ fn main()
     var p (int, int)? = (1, 2)
     match p
         Some((var w, h))
-            bump(w)
+            bump(out w)
             println(f"{h}")
         None
             println("absent")
@@ -450,7 +450,7 @@ fn grow(slot out Shape?)
 
 fn main()
     var a Shape? = Shape.Circle(4)
-    grow(a)
+    grow(out a)
     match a
         Some(shape): println(show(shape))
         None: println("absent")
@@ -748,7 +748,7 @@ fn main()
     var s = Slot.Held(Token(id: 1))
     match s
         Slot.Held(var t)
-            replace(t, 2)
+            replace(out t, 2)
             t.id = 3
         default
             println("other")
@@ -924,7 +924,7 @@ fn main()
     println(show(e))
     var m = M.Named("c", 2)
     let km = m
-    edit(m)
+    edit(out m)
     println(show(m))
     println(show(km))
     var p = Pt(m: M.Named("p", 3), k: 0)
@@ -1193,13 +1193,13 @@ fn main()
         Holder.Two(s, n): println(f"{s} {n}")
         default: println("other")
     var c Holder<f64> = Holder.Full(1.0)
-    bump(c, 2.5)
+    bump(out c, 2.5)
     match c
         Holder.Full(x): println(f"{x}")
         default: println("other")
     var d Holder<String> = Holder.Full("a")
     let kd = d
-    bump(d, "b")
+    bump(out d, "b")
     match d
         Holder.Full(x): println(x)
         default: println("other")
@@ -1297,10 +1297,10 @@ fn fix<T, E>(r out Result<T, E>, v T)
 
 fn main()
     var a Result<int, String> = Result.Ok(1)
-    fix(a, 5)
+    fix(out a, 5)
     var b Result<String, int> = Result.Ok("a")
     let kb = b
-    fix(b, "z")
+    fix(out b, "z")
     var c Result<int, String>? = Result.Ok(3)
     match c
         Some(Result.Ok(var x))
@@ -2071,7 +2071,7 @@ fn main()
     let kept = o
     match o
         Some(var inner)
-            renew(inner)
+            renew(out inner)
         None
             println("none")
     println(f"{kept} {o}")
@@ -2139,11 +2139,11 @@ fn main()
     let kept = o
     match o
         Some(var s)
-            renew(s)
+            renew(out s)
         None
             println("none")
     if let Some(var s) = o
-        renew(s)
+        renew(out s)
     println(f"{o} {kept}")
 "#;
     assert_runs_clean(program, "Some(new) Some(old1)");
@@ -2173,8 +2173,8 @@ fn main()
     let kept = o
     match o
         Some(var c)
-            renew(c)
-            bump(c)
+            renew(out c)
+            bump(out c)
         None
             println("none")
     println(f"{show(o)} {show(kept)}")
@@ -2203,8 +2203,8 @@ fn main()
     let kept = o
     match o
         Some(var xs)
-            grow(xs)
-            grow(xs)
+            grow(out xs)
+            grow(out xs)
         None
             println("none")
     println(f"{size(o)} {size(kept)}")
@@ -2240,14 +2240,14 @@ fn main()
     let kept_h = h
     match h.name
         Some(var s)
-            renew(s)
+            renew(out s)
         None
             println("none")
     var xs = List<String?>([Some(f"old{3}"), None])
     let kept_xs = xs
     match xs[0]
         Some(var s)
-            renew(s)
+            renew(out s)
         None
             println("none")
     var ys = List<String?>([None, Some(f"old{4}")])
@@ -2255,7 +2255,7 @@ fn main()
     for y in ys
         match y
             Some(var s)
-                renew(s)
+                renew(out s)
             None
                 println("skip")
     println(f"{h.name} {kept_h.name} {xs[0]} {kept_xs[0]} {ys[1]} {kept_ys[1]}")
@@ -2277,14 +2277,14 @@ fn renew(t out String)
 fn touch(o out String?)
     match o
         Some(var s)
-            renew(s)
+            renew(out s)
         None
             println("none")
 
 fn main()
     var o String? = Some(f"old{1}")
     let kept = o
-    touch(o)
+    touch(out o)
     println(f"{o} {kept}")
 "#;
     assert_runs_clean(program, "Some(new2) Some(old1)");
@@ -2306,7 +2306,7 @@ fn main()
     let kept = o
     match o
         Some(Some(var s))
-            renew(s)
+            renew(out s)
         default
             println("none")
     println(f"{o} {kept}")
