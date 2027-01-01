@@ -532,11 +532,13 @@ impl Reachability for super::TypeChecker {
 
 /// What the passes of the loop being analysed carry to its jumps: the state
 /// at each `break`, which reaches the code after the loop, and at each
-/// `continue`, which reaches the next pass.
-#[derive(Default)]
+/// `continue`, which reaches the next pass. A `return` in the body of a
+/// `forall` or `gpu frame` ends its index's pass, so it reaches the next pass
+/// too.
 struct LoopExits {
     breaks: Vec<Consumed>,
     continues: Vec<Consumed>,
+    return_ends_pass: bool,
 }
 
 /// What one pass of a loop runs: a condition before the body (`while`), the
@@ -547,6 +549,9 @@ struct LoopPass<'e> {
     leading: Option<&'e Expression>,
     body: &'e Statement,
     trailing: Option<&'e Expression>,
+    /// Whether a `return` in the body ends the pass, as it does in a `forall`
+    /// or `gpu frame` body, rather than leaving the function.
+    return_ends_pass: bool,
 }
 
 /// Where one pass of a loop goes: the state it starts the next pass in, if
@@ -996,6 +1001,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                     self.check_expr(e, consumed);
                     self.consume_returned_resource(e, consumed);
                 }
+                self.note_pass_return(consumed);
             }
             StatementKind::If(cond, then, else_, _) => {
                 self.check_if_stmt(cond, then, else_.as_deref(), consumed);
@@ -1012,12 +1018,12 @@ impl<'a> UseAfterMoveChecker<'a> {
                 }
                 let walked = self.place_facts().loop_element(walked_value(iter));
                 let enclosing = self.enter_loop_element(decls, iter);
-                self.check_for_stmt(decls, body, consumed, walked);
+                self.check_for_stmt(decls, (body, false), consumed, walked);
                 self.loop_elements.truncate(enclosing);
             }
             StatementKind::GpuFrame(decls, iter, body) => {
                 self.check_expr(iter, consumed);
-                self.check_for_stmt(decls, body, consumed, None);
+                self.check_for_stmt(decls, (body, true), consumed, None);
             }
             StatementKind::Forall {
                 vars: decls,
@@ -1026,7 +1032,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 ..
             } => {
                 self.check_expr(iter, consumed);
-                self.check_for_stmt(decls, body, consumed, None);
+                self.check_for_stmt(decls, (body, true), consumed, None);
             }
             StatementKind::GpuFrameBlock(block) => {
                 self.check_stmt(block, consumed);
@@ -1411,6 +1417,15 @@ impl<'a> UseAfterMoveChecker<'a> {
         }
     }
 
+    /// Record the state at a `return` with the innermost pass body it ends, if
+    /// one encloses it: the next index's pass starts from there.
+    fn note_pass_return(&mut self, consumed: &Consumed) {
+        let pass = (self.loop_exits.iter_mut().rev()).find(|exits| exits.return_ends_pass);
+        if let Some(exits) = pass {
+            exits.continues.push(consumed.clone());
+        }
+    }
+
     /// A `while` or `until` tests its condition before every pass, a
     /// `do … while` after every pass.
     fn check_while_stmt(
@@ -1426,12 +1441,14 @@ impl<'a> UseAfterMoveChecker<'a> {
                     leading: Some(cond),
                     body,
                     trailing: None,
+                    return_ends_pass: false,
                 }
             }
             WhileStatementType::DoWhile | WhileStatementType::DoUntil => LoopPass {
                 leading: None,
                 body,
                 trailing: Some(cond),
+                return_ends_pass: false,
             },
         };
         self.check_loop(pass, &HashSet::new(), consumed);
@@ -1439,10 +1456,11 @@ impl<'a> UseAfterMoveChecker<'a> {
 
     /// Check one pass of a loop, then the next pass again from the state it
     /// starts in: what the first pass consumed on every path that goes on,
-    /// the end of the body or a `continue`. A resource the loop consumes and
-    /// uses again is used after it was consumed on the pass before. A pass
-    /// that leaves the loop (`break`, `return`) right after consuming starts
-    /// no next pass.
+    /// the end of the body, a `continue`, or a `return` that ends a pass body
+    /// for its index. A resource the loop consumes and uses again is used
+    /// after it was consumed on the pass before. A pass that leaves the loop
+    /// (`break`, any other `return`) right after consuming starts no next
+    /// pass.
     ///
     /// After the loop, what was consumed on any path out of it is consumed:
     /// a failed condition, the end of a pass that goes on, or a `break`.
@@ -1483,11 +1501,15 @@ impl<'a> UseAfterMoveChecker<'a> {
             self.check_expr(test, &mut state);
             leaves.push(state.clone());
         }
-        self.loop_exits.push(LoopExits::default());
+        self.loop_exits.push(LoopExits {
+            breaks: Vec::new(),
+            continues: Vec::new(),
+            return_ends_pass: pass.return_ends_pass,
+        });
         self.check_stmt(pass.body, &mut state);
-        let exits = self.loop_exits.pop().unwrap_or_default();
-        leaves.extend(exits.breaks);
-        let mut going_on = exits.continues;
+        let (breaks, mut going_on) = (self.loop_exits.pop())
+            .map_or_else(Default::default, |exits| (exits.breaks, exits.continues));
+        leaves.extend(breaks);
         if self.finishes(pass.body) {
             going_on.push(state);
         }
@@ -1616,11 +1638,12 @@ impl<'a> UseAfterMoveChecker<'a> {
     }
 
     /// Checks a loop's body, whose bindings are each an element of the
-    /// collection walked, borrowed from `walked` when it is a place.
+    /// collection walked, borrowed from `walked` when it is a place, or an
+    /// index of a `forall` or `gpu frame`, whose pass a `return` ends.
     fn check_for_stmt(
         &mut self,
         decls: &[crate::ast::statement::VariableDeclaration],
-        body: &Statement,
+        (body, return_ends_pass): (&Statement, bool),
         consumed: &mut Consumed,
         walked: Option<super::place_reads::BorrowedPlace>,
     ) {
@@ -1649,6 +1672,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             leading: None,
             body,
             trailing: None,
+            return_ends_pass,
         };
         self.check_loop(pass, &loop_variables, consumed);
         restore_shadowed(consumed, shadowed);

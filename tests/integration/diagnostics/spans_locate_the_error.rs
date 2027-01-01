@@ -132,6 +132,21 @@ fn test_continue_outside_a_loop_points_at_the_statement() {
     assert_reports_at(code, "MER_TYP_050", 2, 5);
 }
 
+/// A jump with a guard after it is reported at the jump, not at the `if` the
+/// guard makes of it, nor at the file's first token.
+#[test]
+fn test_a_guarded_jump_points_at_the_jump() {
+    for guard in ["if", "unless"] {
+        for jump in ["break", "continue"] {
+            let code = format!("fn main()\n    let n = 3\n    {jump} {guard} n > 2\n");
+            assert_reports_at(&code, "MER_TYP_050", 3, 5);
+            assert_reports_away_from_file_start(&code, "MER_TYP_050");
+        }
+        let code = format!("fn f(n int) int\n    return {guard} n > 2\n    return n\n");
+        assert_reports_away_from_file_start(&code, "error[");
+    }
+}
+
 #[test]
 fn test_a_redeclared_type_points_at_the_second_declaration() {
     let code = r#"struct Point

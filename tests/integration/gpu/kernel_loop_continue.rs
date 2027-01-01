@@ -73,6 +73,37 @@ fn main()
     );
 }
 
+/// A `for` mixing `continue` and `break`: each controls the `for`, and the
+/// thread goes on after it.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn for_with_continue_and_break_in_a_forall_body() {
+    require_gpu_int64();
+    assert_runs_with_output(
+        "
+use system.io
+
+fn main()
+    gpu var data = [0, 0, 0, 0]
+    gpu forall i in 0..4
+        var total = 0
+        for k in 0..9
+            if k == i
+                continue
+            if k > 3
+                break
+            total = total + k
+        data[i] = total + 20
+    let host = data
+    println(f\"{host[0]} {host[1]} {host[2]} {host[3]}\")
+",
+        "26 25 24 23",
+    );
+}
+
 /// The same loops on the CPU keep their meaning.
 #[test]
 fn while_and_forever_with_continue_on_the_cpu() {

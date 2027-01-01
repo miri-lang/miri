@@ -12,6 +12,7 @@ pub mod edge_cases;
 pub mod endless_loops;
 pub mod for_iterables;
 pub mod forall_cpu;
+pub mod forall_jumps;
 pub mod forever;
 pub mod if_else;
 pub mod iteration_protocol;

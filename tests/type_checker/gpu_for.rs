@@ -125,7 +125,7 @@ gpu forall i in 0..4
     dst[i] = i
     break
 "#,
-        "'break' is not supported inside a 'gpu forall' body",
+        "'break' in a 'forall' body has no loop to control",
     );
 }
 
@@ -141,7 +141,7 @@ gpu forall i in 0..4
     dst[i] = i
     continue
 "#,
-        "'continue' is not supported inside a 'gpu forall' body",
+        "'continue' in a 'forall' body has no loop to control",
     );
 }
 

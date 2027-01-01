@@ -1,6 +1,6 @@
 ## Rule
 
-A `continue` statement appears outside of any loop context. The `continue` keyword can only be used inside a `while`, `for`, or `forall` loop to skip to the next iteration.
+A `continue` statement appears outside of any loop context. The `continue` keyword can only be used inside a `while` or `for` loop to skip to the next iteration.
 
 ## Before
 

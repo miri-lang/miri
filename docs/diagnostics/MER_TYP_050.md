@@ -1,6 +1,6 @@
 ## Rule
 
-A `break` or `continue` statement was used outside a loop. `break` leaves the loop around it and `continue` skips to its next iteration, so each has meaning only inside a `while`, `for` or other loop body. Inside a `gpu forall` body, where the dispatch is not an iterative loop, both are reported as the GPU restriction MER_TAR_005 instead.
+A `break` or `continue` statement was used outside a loop. `break` leaves the loop around it and `continue` skips to its next iteration, so each has meaning only inside a `while`, `for` or other loop body. Directly inside a `forall` or `gpu frame` body, which is one index's pass and not a loop, both are reported as MER_TAR_005 instead.
 
 ## Messages
 
