@@ -109,6 +109,7 @@ impl CalledFunctions {
             vtables: mir::lowering::vtable_demand::VtableDemand::rooted_at(roots),
             shared_drops: mir::type_facts::SharedDropReach::new(
                 result.type_checker.type_definitions(),
+                result.type_checker.counted_aggregates,
             ),
             scanned: 0,
         }
@@ -879,6 +880,7 @@ pub(super) fn settled_type_facts(
         .collect();
     mir::type_facts::TypeFacts::new(
         pipeline_result.type_checker.type_definitions().clone(),
+        pipeline_result.type_checker.counted_aggregates,
         released_instantiations(&pipeline_result.type_checker),
         pipeline_result.vtable_fills.clone(),
         host_bodies.iter().copied(),
@@ -1264,7 +1266,7 @@ impl Pipeline {
         let hook = mir::lowering::dispatch_symbols::instantiated_drop_hook_symbol(
             &method.class_name,
             Some(&args),
-            result.type_checker.type_definitions(),
+            result.type_checker.layout_scope(),
         );
         hook.as_ref() == Some(&method.symbol)
     }

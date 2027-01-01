@@ -38,11 +38,17 @@
 //! written only during that call, so it never exposes a later argument. An
 //! address it takes to hand over an element the runtime stores or looks up is
 //! only read, so taking it does not write the value parameter it reaches.
+//!
+//! A copy whose bytes hold counted members owns them: what the callee writes
+//! beside it may release the same blocks. Its storage ends where the call
+//! returns to, so reference counting retains its members at the copy and
+//! releases them there.
 
 use crate::ast::types::Type;
 use crate::error::syntax::Span;
 use crate::mir::block::{BasicBlock, BasicBlockData};
 use crate::mir::element_abi::reads_element_through;
+use crate::mir::optimization::end_after_call;
 use crate::mir::place::{PlaceContext, PlaceElem};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::terminator::{arg_mode, ArgMode, TerminatorKind};
@@ -56,14 +62,39 @@ pub fn copy_value_arguments(body: &mut Body) {
     if body.is_gpu() {
         return;
     }
+    let mut owners: Vec<(usize, Vec<Place>)> = Vec::new();
     for block in 0..body.basic_blocks.len() {
         let copies: Vec<ArgCopy> = value_arguments_needing_copy(body, block)
             .into_iter()
             .map(|argument| ArgCopy::of(block, argument))
             .collect();
-        for copy in copies {
-            copy_argument(body, copy);
+        let copied: Vec<Local> = (copies.into_iter())
+            .map(|copy| copy_argument(body, copy))
+            .collect();
+        let owning: Vec<Place> = (copied.into_iter())
+            .filter(|&local| body.holds_counted_local(local))
+            .map(Place::new)
+            .collect();
+        if !owning.is_empty() {
+            owners.push((block, owning));
         }
+    }
+    end_owning_copies(body, owners);
+}
+
+/// Ends the storage of each argument copy with counted members where the call
+/// it was made for returns to; `owners` lists them by the block the call ends.
+pub(crate) fn end_owning_copies(body: &mut Body, owners: Vec<(usize, Vec<Place>)>) {
+    if owners.is_empty() {
+        return;
+    }
+    let predecessors = body.predecessor_counts();
+    let blocks = body.basic_blocks.len();
+    for (block, copies) in owners {
+        end_after_call(body, block, copies, &predecessors);
+    }
+    if body.basic_blocks.len() != blocks {
+        body.cfg_changed();
     }
 }
 
@@ -257,8 +288,8 @@ impl ArgCopy {
 }
 
 /// Copy the argument `copy` names into a new value local and pass that
-/// instead.
-fn copy_argument(body: &mut Body, copy: ArgCopy) {
+/// instead, answering the local.
+fn copy_argument(body: &mut Body, copy: ArgCopy) -> Local {
     let ArgCopy {
         block,
         position,
@@ -270,7 +301,8 @@ fn copy_argument(body: &mut Body, copy: ArgCopy) {
         .terminator
         .as_ref()
         .map_or_else(Span::default, |terminator| terminator.span);
-    let local = Place::new(body.new_local(LocalDecl::new(declared, span)));
+    let copied = body.new_local(LocalDecl::new(declared, span));
+    let local = Place::new(copied);
     let data = &mut body.basic_blocks[block];
     data.statements.push(Statement {
         kind: StatementKind::Assign(local.clone(), Rvalue::Use(Operand::Copy(place))),
@@ -283,6 +315,7 @@ fn copy_argument(body: &mut Body, copy: ArgCopy) {
     {
         args[position] = Operand::Copy(local);
     }
+    copied
 }
 
 /// The value parameters of `body` — its parameters held as their bytes, not

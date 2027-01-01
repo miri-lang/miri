@@ -8,7 +8,7 @@ use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{Type, TypeKind};
 use miri::error::syntax::Span;
 use miri::mir::representation::{out_handover, OutHandover, Representation};
-use miri::type_checker::value_class::LayoutScope;
+use miri::type_checker::value_class::{CountedAggregates, LayoutScope};
 use std::collections::{HashMap, HashSet};
 
 fn ty(kind: TypeKind) -> Type {
@@ -44,8 +44,14 @@ fn list(element: TypeKind) -> TypeKind {
 fn agreement(open: &TypeKind, bound: &TypeKind) -> (bool, bool) {
     let definitions = HashMap::new();
     let parameters = HashSet::from(["T".to_string()]);
-    let shared = Representation::of(open, LayoutScope::new(&definitions, &parameters));
-    let own = Representation::of(bound, LayoutScope::program(&definitions));
+    let shared = Representation::of(
+        open,
+        LayoutScope::new(&definitions, CountedAggregates::SHIPPED, &parameters),
+    );
+    let own = Representation::of(
+        bound,
+        LayoutScope::closed(&definitions, CountedAggregates::SHIPPED),
+    );
     let counted = shared == own;
     (counted, shared.without_counting() == own.without_counting())
 }
@@ -115,7 +121,10 @@ fn a_void_argument_is_represented_apart_from_the_open_parameter() {
 /// and in a GPU body.
 fn handovers(kind: &TypeKind) -> (OutHandover, OutHandover) {
     let definitions = HashMap::new();
-    let representation = Representation::of(kind, LayoutScope::program(&definitions));
+    let representation = Representation::of(
+        kind,
+        LayoutScope::closed(&definitions, CountedAggregates::SHIPPED),
+    );
     (
         out_handover(&representation, false),
         out_handover(&representation, true),
@@ -148,7 +157,10 @@ fn an_uncounted_word_is_copied_in_on_the_host_and_on_a_gpu() {
 fn the_host_handover_is_the_representation_layout() {
     let definitions = HashMap::new();
     for kind in [TypeKind::Int, list(TypeKind::Int), optional(TypeKind::Int)] {
-        let representation = Representation::of(&kind, LayoutScope::program(&definitions));
+        let representation = Representation::of(
+            &kind,
+            LayoutScope::closed(&definitions, CountedAggregates::SHIPPED),
+        );
         let by_address = out_handover(&representation, false) == OutHandover::ByAddress;
         assert_eq!(
             by_address,

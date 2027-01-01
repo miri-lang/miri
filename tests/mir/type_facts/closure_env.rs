@@ -6,15 +6,19 @@
 //! body of, and read by the code that builds the environment, the loads that
 //! open the body and the thunk that drops it.
 
+use crate::type_checker::utils::type_checker_result;
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{FunctionTypeData, Type, TypeKind};
 use miri::error::syntax::Span;
 use miri::mir::body::{Body, ExecutionModel, LocalDecl};
+use miri::mir::rc::RcClassifier;
 use miri::mir::symbol::{ClosureKind, Symbol};
 use miri::mir::type_facts::{
     CaptureHeld, CountedSlot, DropInstantiationRefusal, DroppedMembers, ScalarKind, TypeFacts,
 };
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 fn ty(kind: TypeKind) -> Type {
     Type::new(kind, Span::default())
@@ -73,6 +77,7 @@ fn body_of(closure: &Symbol, captures: &[TypeKind]) -> Body {
 fn facts_over(bodies: &[&Body]) -> Result<TypeFacts, DropInstantiationRefusal> {
     TypeFacts::new(
         HashMap::new(),
+        CountedAggregates::SHIPPED,
         HashMap::new(),
         Default::default(),
         bodies.iter().copied(),
@@ -256,5 +261,44 @@ fn a_body_reading_captures_without_naming_its_closure_is_refused() {
                 if message.contains("records no closure")
         ),
         "{refusal:?}"
+    );
+}
+
+/// A captured struct held as its own bytes is copied whole into the
+/// environment, whose release releases the words among them.
+#[test]
+fn an_environment_releases_the_members_of_an_inline_capture() {
+    let record = || TypeKind::Custom("Record".into(), None);
+    let definitions = type_checker_result(
+        "struct Record\n    name String\n    count int\n\nfn main()\n    return\n",
+    )
+    .type_checker
+    .type_definitions()
+    .clone();
+    let closure = lambda(1);
+    let mut body = body_of(&closure, &[TypeKind::Int, record()]);
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions.clone()), CountedAggregates::Inline);
+    let bodies = [&body];
+    let facts = TypeFacts::new(
+        definitions,
+        CountedAggregates::Inline,
+        HashMap::new(),
+        Default::default(),
+        bodies,
+    )
+    .and_then(|facts| facts.with_closure_envs(bodies))
+    .expect("the facts settle");
+    let env = facts.closure_env(&closure).expect("the closure has an env");
+    let slots = &env.layout.slots;
+    assert!(
+        matches!(&slots[1].held, CaptureHeld::Bytes(layout) if layout.size == 16),
+        "{slots:?}"
+    );
+    assert_eq!(
+        env.plan.members,
+        DroppedMembers::Fields(vec![CountedSlot {
+            index: 1,
+            ty: ty(record()),
+        }])
     );
 }

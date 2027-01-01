@@ -169,7 +169,7 @@ pub(super) fn may_share_an_instance(body: &Body, first: &str, second: &str) -> b
 /// Whether `place` is a slot of its own holding a value with no count: every
 /// step from its root is a field of a value keeping each field apart (a
 /// tuple, a struct or a class instance), and what it holds is a number or a
-/// boolean, or a value held as its bytes that is not counted. A store there
+/// boolean, or a value held as its bytes none of which is a reference. A store there
 /// releases nothing, runs no hook and stores no reference. An element, a
 /// dereference, an enum's or an optional's payload field, or a step this
 /// check cannot type is not.
@@ -185,9 +185,8 @@ pub(super) fn is_own_word_slot(body: &Body, place: &Place) -> bool {
     };
     let steps_through_own_fields = (place.projection.iter().enumerate())
         .all(|(depth, step)| matches!(step, PlaceElem::Field(_)) && keeps_apart_at(depth));
-    let holds_no_count = |kind: &TypeKind| {
-        is_number_or_boolean(kind) || (!body.is_counted(kind) && body.value_layout(kind).is_some())
-    };
+    let holds_no_count =
+        |kind: &TypeKind| is_number_or_boolean(kind) || body.bitwise_layout(kind).is_some();
     steps_through_own_fields && (types.declared(place)).is_some_and(|ty| holds_no_count(&ty.kind))
 }
 

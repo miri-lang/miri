@@ -82,7 +82,7 @@ fn funded_copies<'d>(body: &Body, data: &'d BasicBlockData) -> Vec<(usize, &'d P
 /// Whether the value at `place` is counted; a place whose type cannot be
 /// read is not checked here.
 fn is_counted_place(body: &Body, place: &Place) -> bool {
-    (PlaceTypes::of(body).declared(place)).is_some_and(|ty| body.is_counted(&ty.kind))
+    (PlaceTypes::of(body).declared(place)).is_some_and(|ty| body.holds_counted(&ty.kind))
 }
 
 /// For each block of `body`, how many retains of `place` reach its entry on

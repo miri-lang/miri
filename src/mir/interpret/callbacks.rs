@@ -306,10 +306,13 @@ impl<'p> Machine<'p> {
         let at = At::entry(name);
         match &callback.body {
             CallbackBody::Release => {
-                let block = word_in_slot(slot_handed(words), &at)?;
-                if (self.heap.release(block)).map_err(|fault| heap_trap(fault, &at))? {
-                    self.free(body, &element.kind, block, &at)?;
-                }
+                let slot = self.element_slot(body, element, words, &at)?;
+                self.release_member(body, &element.kind, slot, &at)?;
+                Ok(0)
+            }
+            CallbackBody::Retain => {
+                let slot = self.element_slot(body, element, words, &at)?;
+                self.retain_members(body, &element.kind, slot, &at)?;
                 Ok(0)
             }
             CallbackBody::RuntimeCopy(entry) => {
@@ -349,6 +352,20 @@ impl<'p> Machine<'p> {
                 element.kind
             ))),
         }
+    }
+
+    /// The address of the slot a release or a copy of an `element` is handed,
+    /// checked to lie where memory can for as many bytes as the slot holds.
+    fn element_slot(
+        &self,
+        body: &Body,
+        element: &Type,
+        words: &[u64],
+        at: &At,
+    ) -> Result<u64, Trap> {
+        let slot = slot_handed(words);
+        check_handed(slot, frame::size_of(body, &element.kind), at)?;
+        Ok(slot)
     }
 
     /// Runs the body `name` with `words`, each read at the parameter it
@@ -447,7 +464,7 @@ fn passed_word(callee: &Body, parameter: Local, word: u64, at: &At) -> Result<Pa
     Ok(Passed::Word(Value::of_word(
         word,
         kind,
-        callee.is_counted(kind),
+        callee.is_block(kind),
     )))
 }
 
@@ -471,7 +488,7 @@ fn trampoline_argument(
             // holding a value of the closure's parameter type, checked to lie
             // where memory can.
             Ok(Passed::Word(unsafe {
-                frame::load(address, kind, callee.is_counted(kind))
+                frame::load(address, kind, callee.is_block(kind))
             }))
         }
     }

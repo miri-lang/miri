@@ -337,10 +337,10 @@ fn is_same_collection(a: &Type, b: &Type) -> bool {
 // to potentially hold any collection, so loop iterations passing such elements
 // to calls may conservatively invalidate stable collection headers unless
 // field types and subclass hierarchies are fully resolved.
-/// [`may_hold_type`], except that a value `body` holds as its bytes holds
-/// nothing counted, so no collection.
+/// [`may_hold_type`], except that a value `body` holds as bytes none of
+/// which is a reference holds nothing counted, so no collection.
 fn may_hold_counted(body: &Body, ty: &Type, target: &Type) -> bool {
-    body.value_layout(&ty.kind).is_none() && may_hold_type(ty, target)
+    body.bitwise_layout(&ty.kind).is_none() && may_hold_type(ty, target)
 }
 
 /// Every local a value of `local` may flow into: through an assignment
@@ -453,7 +453,7 @@ fn uncounted_root(
     local: Local,
     aliases: &HashSet<Local>,
 ) -> Option<UncountedRoot> {
-    let is_counted = (body.local_decls.get(local.0)).is_some_and(|d| body.is_counted(&d.ty.kind));
+    let is_counted = (body.local_decls.get(local.0)).is_some_and(|d| body.is_block(&d.ty.kind));
     if !is_counted {
         return Some(UncountedRoot::NotCounted);
     }

@@ -269,7 +269,7 @@ fn lower_declared_body(
     let tc = ctx.type_checker;
     let params = &decl.params;
 
-    // Populate generic type parameter names so that `Body::is_counted` can
+    // Populate generic type parameter names so that `Body::holds_counted` can
     // distinguish unresolved generic placeholders from concrete user types.
     ctx.body.generics.type_params = collect_type_params(decl, tc);
     ctx.body.generics.open_params = ctx.body.generics.type_params.clone();
@@ -1183,7 +1183,7 @@ fn is_gpu_storage_param(kind: &TypeKind) -> bool {
 ///   generics that appear in method signatures, e.g. `T` in `List<T>::push(item: T)`)
 /// - `TypeKind::Generic` names found in the return type
 ///
-/// The resulting set is stored in `Generics::type_params` and used by `Body::is_counted`
+/// The resulting set is stored in `Generics::type_params` and used by `Body::holds_counted`
 /// to distinguish unresolved generic placeholders from concrete user-defined types.
 fn collect_type_params(
     decl: &crate::ast::statement::FunctionDeclarationData,

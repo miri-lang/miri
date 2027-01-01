@@ -113,7 +113,7 @@ impl TypeFacts {
     /// How a set matches two elements, or a map two keys, of `kind`, in code
     /// leaving the parameters `open` unbound: the rule `==` applies to them.
     pub fn element_identity(&self, kind: &TypeKind, open: &HashSet<String>) -> ElementIdentity {
-        let scope = LayoutScope::new(self.definitions(), open);
+        let scope = self.layout_scope().opening(open);
         if let Some((thunks, layout)) = field_wise_thunks(kind, scope) {
             return ElementIdentity::FieldWise {
                 thunks: Box::new(thunks),

@@ -1,0 +1,41 @@
+// A copy of a struct held as its bytes takes a retain of the string among
+// them, and each of the two holders releases it at its end.
+// run: verify
+// aggregates: inline
+// expect: clean
+// declare {
+// struct Record
+//     name String
+//     count int
+// }
+body "main" cpu args 0 source 0 {
+  signature {
+    allocator _1
+  }
+  let _0: int
+  let _1: int name "allocator" user
+  let _2: string name "s" user
+  let _3: Record name "a" user
+  let _4: Record name "b" user
+  bb0: {
+    live _1;
+    _1 = use const i32 0: int;
+    live _2;
+    call _2 = func (method "String"<> . "concat"<>): identifier(const str "a": string, const str "b": string, copy _1) flags [quiet] -> bb1
+  }
+  bb1: {
+    live _3;
+    _3 = aggregate struct<Record>(move _2, const i64 1: int);
+    dead _2 moved;
+    live _4;
+    incref _3;
+    _4 = use copy _3;
+    decref _4;
+    dead _4 scope;
+    decref _3;
+    dead _3 scope;
+    _0 = use const i8 0: int;
+    dead _1 scope;
+    return
+  }
+}

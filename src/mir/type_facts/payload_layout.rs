@@ -210,6 +210,7 @@ fn value_member(
 fn held_member(repr: &FieldRepr, kind: &TypeKind, index: usize) -> Result<Member, String> {
     match repr {
         FieldRepr::Scalar(scalar) => Ok(Member::Word(Word::of_scalar(*scalar))),
+        FieldRepr::Counted => Ok(Member::Word(Word::Pointer)),
         FieldRepr::Value(inner) => Ok(Member::Inline(inner.clone())),
         FieldRepr::OptionTag => Err(format!(
             "field {index} of `{kind}` is an optional's tag, which no projection reaches"

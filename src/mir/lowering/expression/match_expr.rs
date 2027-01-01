@@ -645,7 +645,9 @@ impl<'a> DispatchPlan<'a> {
 /// The switch on `discr` sending each class in `routes` where its route
 /// leads, a value no arm takes to an unreachable block. The route of the
 /// values no arm names, or the last route when those are not among them, is
-/// the switch's `otherwise`, and no value going there is listed.
+/// the switch's `otherwise`, and no value going there is listed. When every
+/// value goes there nothing is tested: a tuple, whose elements its arms test
+/// one by one, has no switch value to read.
 fn route_switch(
     ctx: &mut LoweringContext,
     discr: Operand,
@@ -656,7 +658,7 @@ fn route_switch(
         .find(|(class, _)| *class == SwitchClass::Unnamed)
         .or_else(|| routes.last())
         .and_then(|&(_, target)| target);
-    let targets = (routes.iter())
+    let targets: Vec<_> = (routes.iter())
         .filter(|&&(_, target)| target != default)
         .filter_map(|&(class, target)| match class {
             SwitchClass::Value(value) => Some((value, target)),
@@ -667,10 +669,14 @@ fn route_switch(
             (Discriminant::from(value), block)
         })
         .collect();
+    let otherwise = Fallthrough::to(default).block(ctx, span);
+    if targets.is_empty() {
+        return TerminatorKind::Goto { target: otherwise };
+    }
     TerminatorKind::SwitchInt {
         discr,
         targets,
-        otherwise: Fallthrough::to(default).block(ctx, span),
+        otherwise,
     }
 }
 

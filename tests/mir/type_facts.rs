@@ -18,6 +18,7 @@ use miri::mir::{
     AggregateKind, BasicBlockData, Local, Operand, Place, Rvalue, Statement, StatementKind,
 };
 use miri::type_checker::context::FieldInfo;
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 fn ty(kind: TypeKind) -> Type {
@@ -91,7 +92,14 @@ fn string() -> Type {
 #[test]
 fn an_instantiation_a_body_holds_gets_a_drop_thunk_without_a_lowered_method() {
     let body = body_holding(vec![instance("Box", vec![string()])]);
-    let facts = TypeFacts::new(definitions(), HashMap::new(), Default::default(), [&body]).unwrap();
+    let facts = TypeFacts::new(
+        definitions(),
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [&body],
+    )
+    .unwrap();
 
     assert!(facts.is_drop_instantiation("Box", &[string()]));
 }
@@ -99,7 +107,14 @@ fn an_instantiation_a_body_holds_gets_a_drop_thunk_without_a_lowered_method() {
 #[test]
 fn an_instantiation_a_field_stores_is_closed_over() {
     let body = body_holding(vec![instance("Outer", vec![string()])]);
-    let facts = TypeFacts::new(definitions(), HashMap::new(), Default::default(), [&body]).unwrap();
+    let facts = TypeFacts::new(
+        definitions(),
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [&body],
+    )
+    .unwrap();
 
     assert!(facts.is_drop_instantiation("Outer", &[string()]));
     assert!(
@@ -114,7 +129,14 @@ fn an_instantiation_nested_in_an_optional_is_found() {
         "Box",
         vec![string()],
     ))))]);
-    let facts = TypeFacts::new(definitions(), HashMap::new(), Default::default(), [&body]).unwrap();
+    let facts = TypeFacts::new(
+        definitions(),
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [&body],
+    )
+    .unwrap();
 
     assert!(facts.is_drop_instantiation("Box", &[string()]));
 }
@@ -122,7 +144,14 @@ fn an_instantiation_nested_in_an_optional_is_found() {
 #[test]
 fn an_instantiation_at_an_open_parameter_gets_no_thunk() {
     let body = body_holding(vec![instance("Box", vec![parameter("T")])]);
-    let facts = TypeFacts::new(definitions(), HashMap::new(), Default::default(), [&body]).unwrap();
+    let facts = TypeFacts::new(
+        definitions(),
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [&body],
+    )
+    .unwrap();
 
     assert!(facts.drop_instantiations_of("Box").is_empty());
 }
@@ -130,7 +159,14 @@ fn an_instantiation_at_an_open_parameter_gets_no_thunk() {
 #[test]
 fn a_registered_instantiation_keeps_its_thunk() {
     let registry = HashMap::from([("Box".to_string(), vec![vec![string()]])]);
-    let facts = TypeFacts::new(definitions(), registry, Default::default(), []).unwrap();
+    let facts = TypeFacts::new(
+        definitions(),
+        CountedAggregates::SHIPPED,
+        registry,
+        Default::default(),
+        [],
+    )
+    .unwrap();
 
     assert!(facts.is_drop_instantiation("Box", &[string()]));
     assert!(!facts.is_drop_instantiation("Box", &[ty(TypeKind::Int)]));
@@ -161,7 +197,14 @@ fn an_instantiation_only_a_closure_captures_gets_a_drop_thunk() {
         span: Span::default(),
     });
     body.basic_blocks.push(block);
-    let facts = TypeFacts::new(definitions(), HashMap::new(), Default::default(), [&body]).unwrap();
+    let facts = TypeFacts::new(
+        definitions(),
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [&body],
+    )
+    .unwrap();
 
     assert!(facts.is_drop_instantiation("Box", &[string()]));
 }
@@ -183,7 +226,14 @@ fn an_instantiation_only_a_construction_names_gets_a_drop_thunk() {
         span: Span::default(),
     });
     body.basic_blocks.push(block);
-    let facts = TypeFacts::new(definitions(), HashMap::new(), Default::default(), [&body]).unwrap();
+    let facts = TypeFacts::new(
+        definitions(),
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [&body],
+    )
+    .unwrap();
 
     assert!(facts.is_drop_instantiation("Box", &[string()]));
 }
@@ -203,8 +253,14 @@ fn a_field_nesting_its_own_type_deeper_is_refused_at_the_depth_bound() {
         ),
     ]);
     let body = body_holding(vec![instance("Grow", vec![string()])]);
-    let refusal = TypeFacts::new(definitions, HashMap::new(), Default::default(), [&body])
-        .expect_err("an ever-deeper field has no finite set of drop thunks");
+    let refusal = TypeFacts::new(
+        definitions,
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [&body],
+    )
+    .expect_err("an ever-deeper field has no finite set of drop thunks");
 
     let DropInstantiationRefusal::TooDeep { name, depth, .. } = refusal else {
         panic!("expected the depth bound to refuse, got {refusal:?}");
@@ -234,7 +290,14 @@ fn an_unbound_argument_spelled_as_a_bare_name_names_the_same_drop_function() {
     let bare_b = ty(TypeKind::Custom("B".to_string(), None));
     let body = body_holding(vec![instance("Duo", vec![string(), bare_b])]);
     let definitions = HashMap::from([("Duo".to_string(), duo())]);
-    let facts = TypeFacts::new(definitions, HashMap::new(), Default::default(), [&body]).unwrap();
+    let facts = TypeFacts::new(
+        definitions,
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [&body],
+    )
+    .unwrap();
 
     assert!(facts.is_drop_instantiation("Duo", &[string(), parameter("B")]));
 }

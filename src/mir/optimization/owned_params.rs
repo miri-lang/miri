@@ -409,7 +409,7 @@ fn is_ownable_param(body: &Body, param: Local, drop_hooks: &DropHookReach) -> bo
     let is_type_parameter = |name: &str| {
         body.generics.type_params.contains(name) || body.generics.open_params.contains(name)
     };
-    body.is_counted_local(param)
+    body.holds_counted_local(param)
         && body.signature.receiver != Some(param)
         && !is_out
         && decl.device_handle.is_none()

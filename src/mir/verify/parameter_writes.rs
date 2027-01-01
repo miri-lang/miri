@@ -29,7 +29,7 @@ use super::{local_display_name, VerificationViolation};
 use crate::mir::block::BasicBlockData;
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::terminator::TerminatorKind;
-use crate::mir::type_facts::unsharing::is_copied_on_write;
+use crate::mir::type_facts::unsharing::{is_copied_on_entry, is_copied_on_write};
 use crate::mir::{Body, Local, Operand, Place, StatementKind};
 use std::collections::BTreeSet;
 
@@ -187,13 +187,13 @@ fn written_arguments(kind: &TerminatorKind) -> Vec<Local> {
 }
 
 /// Whether `local` is a parameter holding a value its caller still holds and
-/// a write would copy.
+/// the body writes a copy of ([`is_copied_on_entry`]).
 fn is_callers_value(body: &Body, ownership: &OwnershipFacts, local: Local) -> bool {
     let decl = &body.local_decls[local.0];
     body.is_lent_param(local)
         && !ownership.is_owned_param(local)
         && decl.device_handle.is_none()
-        && is_copied_on_write(body, &decl.ty)
+        && is_copied_on_entry(body, &decl.ty)
 }
 
 fn violation(body: &Body, local: Local) -> VerificationViolation {

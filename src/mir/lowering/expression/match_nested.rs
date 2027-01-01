@@ -295,7 +295,7 @@ fn record_alternative(
 ) {
     let holds_counted = (slots.iter()).any(|slot| {
         let kind = &ctx.body.local_decls[slot.local.0].ty.kind;
-        ctx.is_counted(kind)
+        ctx.holds_counted(kind)
     });
     if !holds_counted {
         return;

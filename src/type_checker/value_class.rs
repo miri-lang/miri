@@ -2,8 +2,9 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! The value-class authority: whether a value of a type is a scalar, a run of
-//! bytes with no managed interior, a single word whose owner decides its
-//! treatment, or a reference-counted allocation.
+//! bytes with no managed interior, a run of bytes some of whose members are
+//! counted words, a single word whose owner decides its treatment, or a
+//! reference-counted allocation.
 //!
 //! A struct, tuple, optional or enum is a *bitwise value* when every field,
 //! element or payload — read at the arguments the type is written with and
@@ -18,6 +19,14 @@
 //! generic one. A compiler-known vector of a scalar component is a bitwise
 //! value too, laid out the way WGSL lays it out (see `vector_layout`), so its
 //! bytes on the host and on the device agree.
+//!
+//! A struct, tuple or optional of the same size bound that holds a counted
+//! member (a string, a collection, a closure, a class instance, a block of
+//! any kind) is its own counted block or an *inline aggregate*, by the
+//! [`CountedAggregates`] the program is compiled under: inline, it is its
+//! bytes wherever it lives, and each counted member is one word that carries
+//! its own count. A type that holds itself through members held inline has no
+//! size of its own, so it is a block under either.
 //!
 //! Type arguments are never substituted into a rewritten type. A definition's
 //! members are read in a frame binding its parameters to the arguments as
@@ -50,16 +59,40 @@ pub const WORD_BYTES: u32 = 8;
 /// How many types one classification may visit, and how deeply it may nest,
 /// before it answers `Managed`.
 ///
-/// A struct that holds itself through an optional or an alias chain is an
-/// infinite type; these bounds are what stop the walk over it, the depth
-/// before the stack runs out and the visit count before a type that fans out
-/// at every level does. A bitwise value is at most [`AUTO_COPY_MAX_SIZE`]
-/// bytes, so a legitimate one comes nowhere near either.
+/// A struct or enum that holds itself is found by name (see [`Frame`]); these
+/// bounds stop the walk over an alias chain that never reaches a definition,
+/// the depth before the stack runs out and the visit count before a type that
+/// fans out at every level does. A value held as its bytes is at most
+/// [`AUTO_COPY_MAX_SIZE`] bytes, so a legitimate one comes nowhere near
+/// either.
 const VISIT_BUDGET: u32 = 4096;
 const DEPTH_LIMIT: u32 = 64;
 
-/// What the layout of a type is decided against: the program's type table and
-/// the type parameters the body being laid out leaves open.
+/// How a struct, tuple or optional with a counted member is held. One answer
+/// holds for a whole program: a type has one representation everywhere it
+/// lives.
+///
+/// TODO: this choice is temporary. Every program is compiled under
+/// [`CountedAggregates::SHIPPED`] until compiled code, payload enums and
+/// recursive fields can hold an inline aggregate; then `Inline` is the only
+/// rule and this type goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CountedAggregates {
+    /// As one reference-counted block, named by a word.
+    Blocks,
+    /// As its own bytes, each counted member a word carrying its own count.
+    Inline,
+}
+
+impl CountedAggregates {
+    /// What every program is compiled under unless the compiler is asked for
+    /// the other.
+    pub const SHIPPED: Self = Self::Blocks;
+}
+
+/// What the layout of a type is decided against: the program's type table,
+/// how the program holds an aggregate with a counted member, and the type
+/// parameters the body being laid out leaves open.
 ///
 /// Inside a generic body a bare name that is one of its parameters means that
 /// parameter, even where the program defines a type of the same name, so a
@@ -67,6 +100,7 @@ const DEPTH_LIMIT: u32 = 64;
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutScope<'d> {
     pub definitions: &'d HashMap<String, TypeDefinition>,
+    pub aggregates: CountedAggregates,
     pub type_params: &'d HashSet<String>,
 }
 
@@ -74,18 +108,35 @@ impl<'d> LayoutScope<'d> {
     /// The scope of a body that leaves `type_params` open.
     pub fn new(
         definitions: &'d HashMap<String, TypeDefinition>,
+        aggregates: CountedAggregates,
         type_params: &'d HashSet<String>,
     ) -> Self {
         Self {
             definitions,
+            aggregates,
             type_params,
         }
     }
 
     /// The scope of code with no type parameter open.
-    pub fn program(definitions: &'d HashMap<String, TypeDefinition>) -> Self {
+    pub fn closed(
+        definitions: &'d HashMap<String, TypeDefinition>,
+        aggregates: CountedAggregates,
+    ) -> Self {
         static NO_PARAMETERS: OnceLock<HashSet<String>> = OnceLock::new();
-        Self::new(definitions, NO_PARAMETERS.get_or_init(HashSet::new))
+        Self::new(
+            definitions,
+            aggregates,
+            NO_PARAMETERS.get_or_init(HashSet::new),
+        )
+    }
+
+    /// The same program, read where `type_params` are open instead.
+    pub fn opening(self, type_params: &'d HashSet<String>) -> Self {
+        Self {
+            type_params,
+            ..self
+        }
     }
 
     /// Whether the bare name `name` is one of the open type parameters.
@@ -137,6 +188,9 @@ pub enum ValueClass {
     Scalar(ScalarKind),
     /// A struct, tuple or optional held as bytes with no managed interior.
     Bitwise(ValueLayout),
+    /// A struct, tuple or optional held as bytes, at least one member of
+    /// which, at any depth, is a [`FieldRepr::Counted`] word.
+    Inline(ValueLayout),
     /// One pointer-width word that is neither a scalar nor an allocation of
     /// this type's own.
     Word(WordRole),
@@ -144,7 +198,7 @@ pub enum ValueClass {
     Managed,
 }
 
-/// The bytes of a bitwise value: its size, its alignment, what kind of value
+/// The bytes of a value held as them: its size, its alignment, what kind of value
 /// it lays out, and where each member sits, in declaration order.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ValueLayout {
@@ -192,7 +246,11 @@ pub struct ValueField {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FieldRepr {
     Scalar(ScalarKind),
-    /// A bitwise value nested inline.
+    /// One word naming a reference-counted block, or null: an optional held
+    /// as its payload's pointer is null when absent, and a member moved out of
+    /// its aggregate leaves null behind. Every reader of the count skips null.
+    Counted,
+    /// A value nested inline, its own counted members among its bytes.
     Value(ValueLayout),
     /// An optional's one-byte presence tag: zero when absent.
     OptionTag,
@@ -208,6 +266,7 @@ impl FieldRepr {
     pub fn size_and_align(&self) -> (u32, u32) {
         match self {
             FieldRepr::Scalar(scalar) => (scalar.size(), scalar.size()),
+            FieldRepr::Counted => (WORD_BYTES, WORD_BYTES),
             FieldRepr::Value(layout) => (layout.size, layout.align),
             FieldRepr::OptionTag => (1, 1),
             FieldRepr::Overlay(members) => members.iter().map(FieldRepr::size_and_align).fold(
@@ -222,7 +281,7 @@ impl FieldRepr {
 
 /// The value class of `kind`, decided against `scope`.
 pub fn value_class(kind: &TypeKind, scope: LayoutScope<'_>) -> ValueClass {
-    let mut classifier = Classifier::over(scope.definitions);
+    let mut classifier = Classifier::over(scope);
     classifier
         .classify(kind, Names::Body(scope.type_params))
         .into_class()
@@ -234,7 +293,7 @@ pub fn value_class(kind: &TypeKind, scope: LayoutScope<'_>) -> ValueClass {
 /// instantiations; one that does not has, at every instantiation, the class
 /// it has with its parameters open.
 pub fn class_reads_open_parameter(kind: &TypeKind, scope: LayoutScope<'_>) -> bool {
-    let mut classifier = Classifier::over(scope.definitions);
+    let mut classifier = Classifier::over(scope);
     classifier.classify(kind, Names::Body(scope.type_params));
     classifier.read_open_parameter
 }
@@ -253,14 +312,40 @@ pub fn is_absent_placeholder(kind: &TypeKind) -> bool {
 /// The layout a value of `kind` is held in as its own bytes, decided against
 /// `scope`, or `None` when it is held as one word.
 ///
-/// This is the one place that decides which bitwise values leave the heap. A
-/// struct, tuple, optional or enum the authority calls bitwise is held as its
-/// bytes:
-/// in a frame's stack slot, inline in the class, struct or collection holding
+/// This is the one place that decides which values leave the heap. A struct,
+/// tuple, optional or enum the authority calls bitwise or inline is held as
+/// its bytes: in a frame's stack slot, inline in the class, struct or collection holding
 /// it. An optional held so is its presence tag with the payload beside it. A
 /// value of no bytes has nothing to hold.
 pub fn held_value_layout(kind: &TypeKind, scope: LayoutScope<'_>) -> Option<ValueLayout> {
     holding(kind, scope).into_layout()
+}
+
+/// The layout of a value of `kind`, written in code leaving no parameter open,
+/// when it is held as bytes none of which is a reference; `None` otherwise.
+///
+/// Which values are bitwise does not depend on how the program holds its
+/// counted aggregates, so this asks for no [`CountedAggregates`]: it is the
+/// answer of everything that moves a value's bytes past reference counting,
+/// a device buffer and a comparison by bytes among them.
+pub fn bitwise_value_layout(
+    kind: &TypeKind,
+    definitions: &HashMap<String, TypeDefinition>,
+) -> Option<ValueLayout> {
+    let scope = LayoutScope::closed(definitions, CountedAggregates::SHIPPED);
+    holding(kind, scope).into_bitwise_layout()
+}
+
+/// Whether a value of `kind`, written in code leaving no parameter open, holds
+/// no reference at all ([`Holding::holds_no_reference`]). Like
+/// [`bitwise_value_layout`], the same however the program holds its counted
+/// aggregates.
+pub fn holds_no_reference(kind: &TypeKind, definitions: &HashMap<String, TypeDefinition>) -> bool {
+    holding(
+        kind,
+        LayoutScope::closed(definitions, CountedAggregates::SHIPPED),
+    )
+    .holds_no_reference()
 }
 
 /// How a value of a type is held, as reference counting and layout read it:
@@ -281,36 +366,59 @@ pub enum Holding {
     /// is held as a word.
     Block,
     /// The value's own bytes, inline wherever it lives: in a frame, a field,
-    /// an element, a payload or a capture.
+    /// an element, a payload or a capture. None of them is a reference.
+    Bitwise(ValueLayout),
+    /// The value's own bytes, inline wherever it lives, at least one counted
+    /// member among them: a copy of the value takes a reference to each, and
+    /// its end releases each.
     Inline(ValueLayout),
 }
 
 impl Holding {
-    /// Whether a value held this way is reference counted: its copy takes a
-    /// reference of its own and its end releases one.
-    pub fn is_counted(&self) -> bool {
+    /// Whether a value held this way is one word naming a reference-counted
+    /// block: the value a header, a uniqueness check and a deallocation are
+    /// about.
+    pub fn is_block(&self) -> bool {
         match self {
             Holding::Block => true,
-            Holding::Nothing | Holding::Open | Holding::Inline(_) => false,
+            Holding::Nothing | Holding::Open | Holding::Bitwise(_) | Holding::Inline(_) => false,
+        }
+    }
+
+    /// Whether a value held this way holds a reference of its own: its copy
+    /// takes one reference or more, and its end releases as many.
+    pub fn holds_counted(&self) -> bool {
+        match self {
+            Holding::Block | Holding::Inline(_) => true,
+            Holding::Nothing | Holding::Open | Holding::Bitwise(_) => false,
         }
     }
 
     /// Whether a value held this way holds no reference at all: overwriting
-    /// it releases nothing, and storing it keeps nothing alive. A value held
-    /// as its bytes has no counted member, so it is such a value.
+    /// it releases nothing, and storing it keeps nothing alive.
     pub fn holds_no_reference(&self) -> bool {
         match self {
-            Holding::Nothing | Holding::Inline(_) => true,
-            Holding::Open | Holding::Block => false,
+            Holding::Nothing | Holding::Bitwise(_) => true,
+            Holding::Open | Holding::Block | Holding::Inline(_) => false,
         }
     }
 
-    /// The layout of a value held as its bytes; `None` for one held as a word
-    /// or holding no value.
+    /// The layout of a value held as its bytes, whatever they hold; `None`
+    /// for one held as a word or holding no value.
     pub fn into_layout(self) -> Option<ValueLayout> {
         match self {
-            Holding::Inline(layout) => Some(layout),
+            Holding::Bitwise(layout) | Holding::Inline(layout) => Some(layout),
             Holding::Nothing | Holding::Open | Holding::Block => None,
+        }
+    }
+
+    /// The layout of a value held as bytes none of which is a reference:
+    /// what a device may hold, and what may be compared, zeroed or read from
+    /// a file as the bytes it is.
+    pub fn into_bitwise_layout(self) -> Option<ValueLayout> {
+        match self {
+            Holding::Bitwise(layout) => Some(layout),
+            Holding::Nothing | Holding::Open | Holding::Block | Holding::Inline(_) => None,
         }
     }
 }
@@ -326,6 +434,8 @@ pub enum SlotRelease {
     Nothing,
     /// The one counted word the slot holds.
     Word,
+    /// Each counted member of the value whose bytes the slot holds, in place.
+    Members,
 }
 
 /// How a value of `kind` is held, decided against `scope`.
@@ -337,8 +447,9 @@ pub fn holding(kind: &TypeKind, scope: LayoutScope<'_>) -> Holding {
         ValueClass::Scalar(_) | ValueClass::Word(WordRole::Untracked) => Holding::Nothing,
         ValueClass::Word(WordRole::Parameter) => Holding::Open,
         ValueClass::Word(WordRole::NullablePointer) | ValueClass::Managed => Holding::Block,
-        ValueClass::Bitwise(layout) if layout.is_held_as_bytes() => Holding::Inline(layout),
+        ValueClass::Bitwise(layout) if layout.is_held_as_bytes() => Holding::Bitwise(layout),
         ValueClass::Bitwise(_) => Holding::Block,
+        ValueClass::Inline(layout) => Holding::Inline(layout),
     }
 }
 
@@ -347,7 +458,8 @@ pub fn holding(kind: &TypeKind, scope: LayoutScope<'_>) -> Holding {
 pub fn slot_release(kind: &TypeKind, scope: LayoutScope<'_>) -> SlotRelease {
     match holding(kind, scope) {
         Holding::Block => SlotRelease::Word,
-        Holding::Nothing | Holding::Open | Holding::Inline(_) => SlotRelease::Nothing,
+        Holding::Inline(_) => SlotRelease::Members,
+        Holding::Nothing | Holding::Open | Holding::Bitwise(_) => SlotRelease::Nothing,
     }
 }
 
@@ -404,18 +516,23 @@ fn fixed_holding(kind: &TypeKind) -> Option<Holding> {
 }
 
 /// A classification on its way out: the public class, or a managed value
-/// that is the pointer to its own allocation. The difference decides whether
-/// an optional around it can be that pointer, null when absent.
+/// that is the pointer to its own allocation, or to a box around an optional.
+/// The difference decides whether an optional around it can be that pointer,
+/// null when absent, and whether an aggregate can hold it as a counted word.
 enum Verdict {
     Class(ValueClass),
     Pointer,
+    /// An optional whose present value is a counted box: counted like any
+    /// block, but null already means absent, so an optional around it is
+    /// another box.
+    BoxedOptional,
 }
 
 impl Verdict {
     fn into_class(self) -> ValueClass {
         match self {
             Verdict::Class(class) => class,
-            Verdict::Pointer => ValueClass::Managed,
+            Verdict::Pointer | Verdict::BoxedOptional => ValueClass::Managed,
         }
     }
 
@@ -430,7 +547,7 @@ enum Names<'n, 'a> {
     /// In the body being laid out: a name it leaves open is that parameter.
     Body(&'a HashSet<String>),
     /// Inside a definition: its own parameters, bound to their arguments.
-    Definition(&'n [Binding<'n, 'a>]),
+    Definition(&'n Frame<'n, 'a>),
 }
 
 impl<'n, 'a> Names<'n, 'a> {
@@ -439,12 +556,29 @@ impl<'n, 'a> Names<'n, 'a> {
     fn parameter(self, name: &str) -> Option<Option<Argument<'n, 'a>>> {
         match self {
             Names::Body(open) => open.contains(name).then_some(None),
-            Names::Definition(bindings) => bindings
+            Names::Definition(frame) => frame
+                .bindings
                 .iter()
                 .find(|binding| binding.parameter == name)
                 .map(|binding| binding.argument),
         }
     }
+}
+
+/// A definition being read: its parameters bound to their arguments, and the
+/// names its mention was written among.
+///
+/// Following `written_in` from a mention lists the definitions that mention
+/// sits inside, so a struct or enum mentioned there by its own name holds
+/// itself. An argument is read among the names it was written in, outside the
+/// definition it is handed to, so `Pair<Pair<int, int>, int>` holds no cycle
+/// while `struct Node: left Box2<Node>` does.
+struct Frame<'n, 'a> {
+    /// The struct or enum read, or `None` for an alias, which names another
+    /// type and holds nothing itself.
+    definition: Option<&'a str>,
+    bindings: Vec<Binding<'n, 'a>>,
+    written_in: Names<'n, 'a>,
 }
 
 /// A definition's type parameter and the argument it was written with.
@@ -484,14 +618,16 @@ impl<'n, 'a> Argument<'n, 'a> {
     }
 }
 
-/// The frame of a definition with `generics`, written with `args` in `names`.
+/// The frame of `definition`, whose parameters are `generics`, written with
+/// `args` in `names`.
 fn bind<'n, 'a>(
+    definition: Option<&'a str>,
     generics: Option<&'a [GenericDefinition]>,
     args: Option<&'a [TypeArgument]>,
     names: Names<'n, 'a>,
-) -> Vec<Binding<'n, 'a>> {
+) -> Frame<'n, 'a> {
     let args = args.unwrap_or_default();
-    generics
+    let bindings = generics
         .unwrap_or_default()
         .iter()
         .enumerate()
@@ -501,25 +637,59 @@ fn bind<'n, 'a>(
                 .get(position)
                 .and_then(|arg| Argument::written(arg, names)),
         })
-        .collect()
+        .collect();
+    Frame {
+        definition,
+        bindings,
+        written_in: names,
+    }
 }
 
 struct Classifier<'a> {
     definitions: &'a HashMap<String, TypeDefinition>,
+    aggregates: CountedAggregates,
     visits_left: u32,
     depth: u32,
     /// Whether a verdict so far was decided by an open parameter's word.
     read_open_parameter: bool,
+    /// The structs and enums found to hold themselves through members held
+    /// inline, by name. Each is a block at every mention, whichever member of
+    /// the cycle the walk entered by.
+    recursive: HashSet<&'a str>,
+    /// Whether a bound stopped the walk somewhere. A type found past it may be
+    /// judged otherwise on its own, so no aggregate around it is laid out
+    /// inline.
+    gave_up: bool,
 }
 
 impl<'a> Classifier<'a> {
-    fn over(definitions: &'a HashMap<String, TypeDefinition>) -> Self {
+    fn over(scope: LayoutScope<'a>) -> Self {
         Self {
-            definitions,
+            definitions: scope.definitions,
+            aggregates: scope.aggregates,
             visits_left: VISIT_BUDGET,
             depth: 0,
             read_open_parameter: false,
+            recursive: HashSet::new(),
+            gave_up: false,
         }
+    }
+
+    /// Whether the struct or enum `name`, mentioned among `names`, holds
+    /// itself. A mention inside its own definition closes a cycle, and every
+    /// definition between the two is on it.
+    fn is_recursive(&mut self, name: &'a str, names: Names<'_, 'a>) -> bool {
+        let mut cycle = Vec::new();
+        let mut enclosing = names;
+        while let Names::Definition(frame) = enclosing {
+            cycle.extend(frame.definition);
+            if frame.definition == Some(name) {
+                self.recursive.extend(cycle);
+                return true;
+            }
+            enclosing = frame.written_in;
+        }
+        self.recursive.contains(name)
     }
 
     /// An open parameter's class: one uncounted word, whatever it is bound to.
@@ -530,6 +700,7 @@ impl<'a> Classifier<'a> {
 
     fn classify(&mut self, kind: &'a TypeKind, names: Names<'_, 'a>) -> Verdict {
         if self.visits_left == 0 || self.depth == DEPTH_LIMIT {
+            self.gave_up = true;
             return Verdict::managed();
         }
         self.visits_left -= 1;
@@ -626,25 +797,31 @@ impl<'a> Classifier<'a> {
 
     fn classify_definition(
         &mut self,
-        name: &str,
+        name: &'a str,
         args: Option<&'a [TypeArgument]>,
         names: Names<'_, 'a>,
     ) -> Verdict {
         match self.definitions.get(name) {
             Some(TypeDefinition::Struct(definition)) => {
-                self.classify_struct(definition, args, names)
+                if self.is_recursive(name, names) {
+                    return Verdict::Pointer;
+                }
+                let frame = bind(Some(name), definition.generics.as_deref(), args, names);
+                self.classify_struct(name, definition, &frame)
             }
             Some(TypeDefinition::Enum(definition)) => {
                 if has_drop_hook(name, self.definitions)
                     || supplies_own_equality(definition)
                     || is_generic_enum(definition)
+                    || self.is_recursive(name, names)
                 {
                     return Verdict::Pointer;
                 }
-                self.classify_enum(definition, args, names)
+                let frame = bind(Some(name), definition.generics.as_deref(), args, names);
+                self.classify_enum(definition, &frame)
             }
             Some(TypeDefinition::Alias(alias)) => {
-                let frame = bind(alias.generics.as_deref(), args, names);
+                let frame = bind(None, alias.generics.as_deref(), args, names);
                 self.classify(&alias.template.kind, Names::Definition(&frame))
             }
             Some(TypeDefinition::Generic(_)) => self.open_parameter(),
@@ -656,20 +833,19 @@ impl<'a> Classifier<'a> {
     /// An enum without a drop hook: bitwise when every payload of every
     /// variant is, laid out as its tag and then one column per payload
     /// position, each overlaying what the variants store there.
-    fn classify_enum(
-        &mut self,
-        definition: &'a EnumDefinition,
-        args: Option<&'a [TypeArgument]>,
-        names: Names<'_, 'a>,
-    ) -> Verdict {
-        let frame = bind(definition.generics.as_deref(), args, names);
+    ///
+    /// TODO: an enum with a counted payload is a block whichever way a
+    /// program holds its counted aggregates. Releasing one in place reads its
+    /// tag to tell which members of its columns are words, which no release
+    /// plan spells yet.
+    fn classify_enum(&mut self, definition: &'a EnumDefinition, frame: &Frame<'_, 'a>) -> Verdict {
         let mut columns: Vec<Vec<FieldRepr>> = Vec::new();
         let mut variants = Vec::with_capacity(definition.variants.len());
         for payloads in definition.variants.values() {
             let mut members = Vec::with_capacity(payloads.len());
             for (position, payload) in payloads.iter().enumerate() {
-                let argument = Argument::plain(payload, Names::Definition(&frame));
-                let Some(repr) = self.member_repr(argument) else {
+                let argument = Argument::plain(payload, Names::Definition(frame));
+                let Some(repr) = self.bitwise_member_repr(argument) else {
                     return Verdict::Pointer;
                 };
                 if columns.len() == position {
@@ -690,19 +866,31 @@ impl<'a> Classifier<'a> {
         }
     }
 
+    /// How `argument` sits inside an enum's payload column, or `None` when it
+    /// holds a counted member or cannot be held as bytes.
+    fn bitwise_member_repr(&mut self, argument: Argument<'_, 'a>) -> Option<FieldRepr> {
+        self.member_repr(argument)
+            .filter(|repr| !repr.holds_counted())
+    }
+
+    /// A struct, which is its own block when a member turned out to lead back
+    /// to it.
     fn classify_struct(
         &mut self,
+        name: &'a str,
         definition: &'a StructDefinition,
-        args: Option<&'a [TypeArgument]>,
-        names: Names<'_, 'a>,
+        frame: &Frame<'_, 'a>,
     ) -> Verdict {
-        let frame = bind(definition.generics.as_deref(), args, names);
         let members = definition
             .fields
             .iter()
-            .map(|(_, ty, _)| Some(Argument::plain(ty, Names::Definition(&frame))))
+            .map(|(_, ty, _)| Some(Argument::plain(ty, Names::Definition(frame))))
             .collect();
-        self.classify_aggregate(members)
+        let verdict = self.classify_aggregate(members);
+        if self.recursive.contains(name) {
+            return Verdict::Pointer;
+        }
+        verdict
     }
 
     fn classify_tuple(&mut self, elements: &'a [TypeArgument], names: Names<'_, 'a>) -> Verdict {
@@ -713,8 +901,10 @@ impl<'a> Classifier<'a> {
         self.classify_aggregate(members)
     }
 
-    /// A struct or tuple: bitwise when every member is, otherwise its own
-    /// allocation. `None` marks a member that is not a type.
+    /// A struct or tuple: bitwise when every member is, held as the program
+    /// holds its counted aggregates when every other member is a counted word
+    /// or nests one, and its own allocation otherwise. `None` marks a member
+    /// that is not a type.
     fn classify_aggregate(&mut self, members: Vec<Option<Argument<'_, 'a>>>) -> Verdict {
         let mut layout = LayoutBuilder::new(LayoutShape::Record);
         for member in members {
@@ -723,18 +913,42 @@ impl<'a> Classifier<'a> {
             };
             layout.push(repr);
         }
-        match layout.finish() {
-            Some(layout) => Verdict::Class(ValueClass::Bitwise(layout)),
-            None => Verdict::Pointer,
-        }
+        self.held_as_bytes(layout).unwrap_or(Verdict::Pointer)
     }
 
-    /// How `argument` sits inside a bitwise value, or `None` when it cannot.
+    /// The class of a struct, tuple or optional laid out as `layout`, or
+    /// `None` when it is not held as its bytes: it is past the size bound, or
+    /// it holds a counted member found by a walk that stopped short.
+    fn held_as_bytes(&self, layout: LayoutBuilder) -> Option<Verdict> {
+        let layout = layout.finish()?;
+        if !layout.holds_counted() {
+            return Some(Verdict::Class(ValueClass::Bitwise(layout)));
+        }
+        (!self.gave_up).then_some(Verdict::Class(ValueClass::Inline(layout)))
+    }
+
+    /// How `argument` sits inside a value held as its bytes, or `None` when
+    /// it cannot. A counted word sits inside one where the program holds its
+    /// counted aggregates inline.
+    ///
+    /// TODO: a word no count is kept for (a raw pointer, an open type
+    /// parameter) keeps the aggregate around it a block, though nothing but a
+    /// member representation for it is missing.
     fn member_repr(&mut self, argument: Argument<'_, 'a>) -> Option<FieldRepr> {
         match self.classify_argument(argument) {
             Verdict::Class(ValueClass::Scalar(scalar)) => Some(FieldRepr::Scalar(scalar)),
-            Verdict::Class(ValueClass::Bitwise(layout)) => Some(FieldRepr::Value(layout)),
-            Verdict::Class(ValueClass::Word(_) | ValueClass::Managed) | Verdict::Pointer => None,
+            Verdict::Class(ValueClass::Bitwise(layout) | ValueClass::Inline(layout)) => {
+                Some(FieldRepr::Value(layout))
+            }
+            Verdict::Class(ValueClass::Word(WordRole::NullablePointer))
+            | Verdict::Pointer
+            | Verdict::BoxedOptional => match self.aggregates {
+                CountedAggregates::Blocks => None,
+                CountedAggregates::Inline => Some(FieldRepr::Counted),
+            },
+            Verdict::Class(
+                ValueClass::Word(WordRole::Parameter | WordRole::Untracked) | ValueClass::Managed,
+            ) => None,
         }
     }
 
@@ -756,9 +970,12 @@ impl<'a> Classifier<'a> {
                 Verdict::Class(ValueClass::Bitwise(vector_layout(dim, scalar)))
             }
             Some(Verdict::Class(
-                ValueClass::Bitwise(_) | ValueClass::Word(_) | ValueClass::Managed,
+                ValueClass::Bitwise(_)
+                | ValueClass::Inline(_)
+                | ValueClass::Word(_)
+                | ValueClass::Managed,
             ))
-            | Some(Verdict::Pointer)
+            | Some(Verdict::Pointer | Verdict::BoxedOptional)
             | None => Verdict::Pointer,
         }
     }
@@ -778,7 +995,9 @@ impl<'a> Classifier<'a> {
         }
         let payload_repr = match self.classify_argument(payload) {
             Verdict::Class(ValueClass::Scalar(scalar)) => FieldRepr::Scalar(scalar),
-            Verdict::Class(ValueClass::Bitwise(layout)) => FieldRepr::Value(layout),
+            Verdict::Class(ValueClass::Bitwise(layout) | ValueClass::Inline(layout)) => {
+                FieldRepr::Value(layout)
+            }
             // An open parameter is one uncounted word, whatever it is bound
             // to: its optional holds that word beside a tag, the way an
             // optional of `int` does.
@@ -786,18 +1005,16 @@ impl<'a> Classifier<'a> {
                 FieldRepr::Scalar(ScalarKind::Signed(WORD_BYTES))
             }
             Verdict::Pointer => return Verdict::Class(ValueClass::Word(WordRole::NullablePointer)),
-            Verdict::Class(
-                ValueClass::Word(WordRole::NullablePointer | WordRole::Untracked)
-                | ValueClass::Managed,
-            ) => return Verdict::managed(),
+            Verdict::Class(ValueClass::Word(WordRole::NullablePointer))
+            | Verdict::BoxedOptional => return Verdict::BoxedOptional,
+            Verdict::Class(ValueClass::Word(WordRole::Untracked) | ValueClass::Managed) => {
+                return Verdict::managed()
+            }
         };
         let mut layout = LayoutBuilder::new(LayoutShape::Optional);
         layout.push(FieldRepr::OptionTag);
         layout.push(payload_repr);
-        match layout.finish() {
-            Some(layout) => Verdict::Class(ValueClass::Bitwise(layout)),
-            None => Verdict::managed(),
-        }
+        self.held_as_bytes(layout).unwrap_or(Verdict::BoxedOptional)
     }
 }
 
@@ -978,12 +1195,20 @@ impl ValueLayout {
     }
 
     /// Whether two values laid out this way are equal exactly when their
-    /// bytes are: no member is a float, whose `-0.0` and `0.0` are equal and
-    /// whose NaN equals nothing, no byte is padding, whose contents are
-    /// unspecified, and no member is an enum's payload column, whose bytes
+    /// bytes are: no member is a counted word, whose block decides, or a
+    /// float, whose `-0.0` and `0.0` are equal and whose NaN equals nothing,
+    /// no byte is padding, whose contents are unspecified, and no member is an enum's payload column, whose bytes
     /// past the field its variant wrote are no part of the value.
     pub fn is_compared_by_bytes(&self) -> bool {
-        !self.holds_float() && !self.holds_overlay() && self.member_bytes() == self.size
+        !self.holds_counted()
+            && !self.holds_float()
+            && !self.holds_overlay()
+            && self.member_bytes() == self.size
+    }
+
+    /// Whether a counted word appears anywhere in this layout.
+    pub fn holds_counted(&self) -> bool {
+        self.fields.iter().any(|field| field.repr.holds_counted())
     }
 
     /// Whether a float appears anywhere in this layout.
@@ -1002,9 +1227,10 @@ impl ValueLayout {
             .iter()
             .map(|field| match &field.repr {
                 FieldRepr::Value(inner) => inner.member_bytes(),
-                FieldRepr::Scalar(_) | FieldRepr::OptionTag | FieldRepr::Overlay(_) => {
-                    field.repr.size_and_align().0
-                }
+                FieldRepr::Scalar(_)
+                | FieldRepr::Counted
+                | FieldRepr::OptionTag
+                | FieldRepr::Overlay(_) => field.repr.size_and_align().0,
             })
             .sum()
     }
@@ -1021,6 +1247,16 @@ impl ValueLayout {
 }
 
 impl FieldRepr {
+    /// Whether a counted word appears anywhere in this member.
+    fn holds_counted(&self) -> bool {
+        match self {
+            FieldRepr::Counted => true,
+            FieldRepr::Value(inner) => inner.holds_counted(),
+            FieldRepr::Overlay(members) => members.iter().any(FieldRepr::holds_counted),
+            FieldRepr::Scalar(_) | FieldRepr::OptionTag => false,
+        }
+    }
+
     /// Whether a float appears anywhere in this member.
     fn holds_float(&self) -> bool {
         match self {
@@ -1030,6 +1266,7 @@ impl FieldRepr {
             FieldRepr::Scalar(
                 ScalarKind::Signed(_) | ScalarKind::Unsigned(_) | ScalarKind::Boolean,
             )
+            | FieldRepr::Counted
             | FieldRepr::OptionTag => false,
         }
     }
@@ -1039,7 +1276,7 @@ impl FieldRepr {
         match self {
             FieldRepr::Overlay(_) => true,
             FieldRepr::Value(inner) => inner.holds_overlay(),
-            FieldRepr::Scalar(_) | FieldRepr::OptionTag => false,
+            FieldRepr::Scalar(_) | FieldRepr::Counted | FieldRepr::OptionTag => false,
         }
     }
 }
@@ -1072,7 +1309,8 @@ impl LayoutBuilder {
         self.fields.push(ValueField { offset, repr });
     }
 
-    /// The finished layout, or `None` past the bitwise-value size limit.
+    /// The finished layout, or `None` past the size limit of a value held as
+    /// its bytes.
     fn finish(self) -> Option<ValueLayout> {
         let size = align_up(self.end, self.align);
         let fits = usize::try_from(size).is_ok_and(|size| size <= AUTO_COPY_MAX_SIZE);

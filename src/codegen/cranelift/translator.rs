@@ -189,7 +189,7 @@ impl<'a> LayoutCtx<'a> {
     /// What optionals are laid out against: the program's type table and the
     /// parameters the code leaves open.
     pub fn layout_scope(self) -> crate::mir::option_layout::LayoutScope<'a> {
-        crate::mir::option_layout::LayoutScope::new(self.facts.definitions(), self.open_params)
+        self.facts.layout_scope().opening(self.open_params)
     }
 
     /// The layout a value of `kind` is held in as its bytes, or `None` when
@@ -1155,7 +1155,9 @@ impl<'a> FunctionTranslator<'a> {
                         crate::mir::type_facts::SlotRelease::Word => {
                             addr = builder.ins().load(ptr_type, MemFlagsData::new(), addr, 0);
                         }
-                        crate::mir::type_facts::SlotRelease::Nothing => {}
+                        // The value's bytes are the slot's own.
+                        crate::mir::type_facts::SlotRelease::Members
+                        | crate::mir::type_facts::SlotRelease::Nothing => {}
                     }
                 }
                 PlaceElem::Index(local, _) => {
@@ -2146,6 +2148,9 @@ impl<'a> FunctionTranslator<'a> {
                 0,
             ),
             FieldRepr::Value(_) | FieldRepr::OptionTag => address,
+            FieldRepr::Counted => {
+                return Err(crate::codegen::cranelift::value_locals::uncompiled_counted_member())
+            }
             FieldRepr::Overlay(_) => {
                 return Err(CodegenError::Internal(
                     "a tuple element picked by a value is an enum's payload column".to_string(),
@@ -2247,8 +2252,17 @@ impl<'a> FunctionTranslator<'a> {
         match (inline, elem_type_kind) {
             (Some(_), Some(elem_kind)) => {
                 // Copy the element's bytes inline; `value` is the source
-                // element/aggregate address. No DecRef: a value held as its
-                // bytes holds no reference.
+                // element/aggregate address. Only bytes that hold no
+                // reference are overwritten with nothing released.
+                match crate::mir::type_facts::slot_release(elem_kind, type_ctx.layout_scope()) {
+                    crate::mir::type_facts::SlotRelease::Members => {
+                        return Err(
+                            crate::codegen::cranelift::value_locals::uncompiled_counted_member(),
+                        )
+                    }
+                    crate::mir::type_facts::SlotRelease::Word
+                    | crate::mir::type_facts::SlotRelease::Nothing => {}
+                }
                 Self::copy_inline_element(builder, value, elem_addr, elem_kind, type_ctx)?;
             }
             (Some(_), None) | (None, None) => {

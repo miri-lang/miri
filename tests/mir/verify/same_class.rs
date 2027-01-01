@@ -22,6 +22,7 @@ use miri::mir::{
 use miri::type_checker::context::{
     ClassDefinition, EnumDefinition, GenericDefinition, TypeDefinition,
 };
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -98,7 +99,7 @@ fn definitions() -> HashMap<String, TypeDefinition> {
 /// `[destination, left, right]`.
 fn comparing([destination, left, right]: [TypeKind; 3]) -> Body {
     let mut body = Body::new(0, Span::default(), ExecutionModel::Cpu);
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions()));
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::SHIPPED);
     for kind in [TypeKind::Void, destination, left, right] {
         body.new_local(LocalDecl::new(ty(kind), Span::default()));
     }

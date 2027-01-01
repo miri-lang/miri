@@ -15,6 +15,7 @@ use miri::mir::{
     LocalDecl, Operand, Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
 use miri::type_checker::context::{ClassDefinition, TypeDefinition};
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -127,8 +128,14 @@ fn one_block(kinds: impl IntoIterator<Item = TypeKind>, statements: Vec<Statemen
 /// The exit code of the program whose `main` is `body`, compiled with the
 /// types `definitions`.
 fn exit_code(body: &Body, definitions: HashMap<String, TypeDefinition>) -> i32 {
-    let facts = TypeFacts::new(definitions, HashMap::new(), Default::default(), [body])
-        .expect("type facts");
+    let facts = TypeFacts::new(
+        definitions,
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [body],
+    )
+    .expect("type facts");
     let mut backend = CraneliftBackend::new().expect("host backend");
     backend.set_type_facts(facts);
     let entry = Symbol::entry().link_name();
@@ -169,7 +176,8 @@ fn comparing_main() -> Body {
         assign(0, binary(BinOp::Add, 6, int(40))),
     ];
     let mut body = one_block(kinds, statements);
-    body.rc_classifier = RcClassifier::new(Rc::new(animal_definitions()));
+    body.rc_classifier =
+        RcClassifier::new(Rc::new(animal_definitions()), CountedAggregates::SHIPPED);
     body
 }
 

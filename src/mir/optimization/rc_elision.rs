@@ -23,6 +23,11 @@
 //! 3. `DecRef(src)` does not appear between the copy assignment and `DecRef(dest)`.
 //!    If src's reference count reaches zero before dest's alias is cleaned up,
 //!    dest would hold a dangling pointer after elision.
+//! 4. Where the value copied is held as its bytes, nothing between the two
+//!    releases, moves out or writes a counted member of `src` or of `dest`.
+//!    The pair counts each member on its own, so a member one of the two let
+//!    go of or replaced is no longer the one the retain and the release both
+//!    count.
 //!
 //! # Example
 //!
@@ -64,7 +69,7 @@
 
 use crate::mir::block::BasicBlock;
 use crate::mir::facts::OwnershipFacts;
-use crate::mir::option_layout::is_nullable_pointer_payload;
+use crate::mir::option_layout::is_whole_payload;
 use crate::mir::place::{Local, PlaceContext};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::rc::RcClassifier;
@@ -87,8 +92,14 @@ impl RcElision {
             basic_blocks,
             rc_classifier,
             local_decls,
+            generics,
             ..
         } = body;
+        let decls = CountedDecls {
+            classifier: rc_classifier,
+            local_decls,
+            type_params: &generics.type_params,
+        };
 
         let borrowed_locals = &ownership.borrowed_locals;
         let lenders: HashSet<Local> = borrowed_locals.values().flatten().copied().collect();
@@ -99,7 +110,7 @@ impl RcElision {
         };
         let mut any_changed = false;
         for block in basic_blocks.iter_mut() {
-            if elide_block_keeping(block, rc_classifier, local_decls, kept) {
+            if elide_block_keeping(block, decls, kept) {
                 any_changed = true;
             }
         }
@@ -121,7 +132,32 @@ pub fn elide_block(
         lenders: &none,
         borrows: &none,
     };
-    elide_block_keeping(block, classifier, local_decls, kept)
+    let decls = CountedDecls {
+        classifier,
+        local_decls,
+        type_params: &HashSet::new(),
+    };
+    elide_block_keeping(block, decls, kept)
+}
+
+/// What a body's locals hold, as far as their counts go.
+#[derive(Clone, Copy)]
+struct CountedDecls<'a> {
+    classifier: &'a RcClassifier,
+    local_decls: &'a [crate::mir::LocalDecl],
+    type_params: &'a HashSet<String>,
+}
+
+impl CountedDecls<'_> {
+    /// Whether `local` holds a value as its bytes, whose count is one of each
+    /// of its members.
+    fn is_held_as_bytes(&self, local: Local) -> bool {
+        self.local_decls.get(local.0).is_some_and(|decl| {
+            (self.classifier)
+                .value_layout(&decl.ty.kind, self.type_params)
+                .is_some()
+        })
+    }
 }
 
 /// The pairs RC elision keeps for the borrowed locals of a body
@@ -141,8 +177,7 @@ struct KeptPairs<'a> {
 /// [`elide_block`], keeping every pair `kept` names.
 fn elide_block_keeping(
     block: &mut crate::mir::block::BasicBlockData,
-    classifier: &RcClassifier,
-    local_decls: &[crate::mir::LocalDecl],
+    decls: CountedDecls,
     kept: KeptPairs,
 ) -> bool {
     let stmts = &block.statements;
@@ -151,45 +186,15 @@ fn elide_block_keeping(
     // Positions to remove (IncRef and DecRef positions that form a redundant pair).
     let mut to_remove: HashSet<usize> = HashSet::new();
 
-    // Scan for pattern:
-    //   pos i:   IncRef(src)
-    //   pos i+1: Assign(dest, Use(Copy(src)))  (no projections on either side)
-    //   pos j:   DecRef(dest)                  (j > i+1, same block)
-    // with safety conditions:
-    //   - src's type has no destructor
-    //   - no DecRef(src) in statements [i+2, j)
     for i in 0..n.saturating_sub(1) {
         // Already marked for removal — skip.
         if to_remove.contains(&i) {
             continue;
         }
-
-        let Some((src_local, dest_local)) = retained_copy(stmts, i) else {
-            continue;
-        };
-
-        // src's type must not carry a user-defined destructor, a borrow must
-        // not rely on dest's reference, and src must hold its own.
-        if type_has_destructor(src_local, local_decls, classifier)
-            || kept.lenders.contains(&dest_local)
-            || kept.borrows.contains(&src_local)
-        {
-            continue;
+        if let Some(j) = redundant_release(stmts, i, &decls, &kept) {
+            to_remove.insert(i);
+            to_remove.insert(j);
         }
-
-        // Find DecRef(dest_local) later in the block (first occurrence after i+1).
-        let j = match find_decref(stmts, dest_local, i + 2) {
-            Some(pos) => pos,
-            None => continue,
-        };
-
-        // Safety check: no DecRef(src) in statements [i+2, j).
-        if decref_in_range(stmts, src_local, i + 2, j) {
-            continue;
-        }
-
-        to_remove.insert(i);
-        to_remove.insert(j);
     }
 
     if to_remove.is_empty() {
@@ -206,6 +211,66 @@ fn elide_block_keeping(
         .collect();
 
     true
+}
+
+/// The release at position `j` of `stmts` that undoes the retain at `i`, when
+/// the pair is redundant:
+///
+/// - `i` is `IncRef(src)`, `i + 1` assigns `dest` a copy of `src`, neither
+///   projected, and `j > i + 1` is the first `DecRef(dest)` after them;
+/// - `src`'s type has no destructor, and `src` is not released in between;
+/// - for a value held as its bytes, whose members the pair counts one by one,
+///   no member of `src` or `dest` changes hands in between.
+fn redundant_release(
+    stmts: &[Statement],
+    i: usize,
+    decls: &CountedDecls,
+    kept: &KeptPairs,
+) -> Option<usize> {
+    let (src, dest) = retained_copy(stmts, i)?;
+    // A borrow must not rely on dest's reference, and src must hold its own.
+    if type_has_destructor(src, decls.local_decls, decls.classifier)
+        || kept.lenders.contains(&dest)
+        || kept.borrows.contains(&src)
+    {
+        return None;
+    }
+    let j = find_decref(stmts, dest, i + 2)?;
+    if decref_in_range(stmts, src, i + 2, j) {
+        return None;
+    }
+    let members_change = (stmts[i + 2..j].iter())
+        .any(|stmt| changes_members(stmt, src) || changes_members(stmt, dest));
+    (!members_change || !decls.is_held_as_bytes(src)).then_some(j)
+}
+
+/// Whether `statement` may change which blocks the members of the value
+/// `local` holds as its bytes name, or how many references it holds to them:
+/// it writes the value or a place inside it, releases or moves one out, or
+/// takes the address of one, through which a write would not name it.
+///
+/// TODO: a write of a scalar member keeps the pair too, though it changes no
+/// count. Telling it apart needs the place types of the whole body here; it
+/// costs a retain and a release per copied value whose numbers are written.
+fn changes_members(statement: &Statement, local: Local) -> bool {
+    let (dest, rvalue) = match &statement.kind {
+        StatementKind::Assign(dest, rvalue) | StatementKind::Reassign(dest, rvalue) => {
+            (dest, rvalue)
+        }
+        StatementKind::DecRef(place) | StatementKind::Dealloc(place) => {
+            return place.local == local;
+        }
+        StatementKind::IncRef(_)
+        | StatementKind::StorageLive(_)
+        | StatementKind::StorageDead(..)
+        | StatementKind::ReadHeader(_)
+        | StatementKind::Nop => return false,
+    };
+    let takes_address = matches!(rvalue, Rvalue::Ref(place) if place.local == local);
+    let moves_out = stored_operands(rvalue)
+        .iter()
+        .any(|operand| matches!(operand, Operand::Move(place) if place.local == local));
+    dest.local == local || takes_address || moves_out
 }
 
 /// The source and destination of the whole-local copy at `i + 1` when the
@@ -276,8 +341,8 @@ type At = (usize, usize);
 /// straight into.
 #[derive(Clone)]
 struct DyingTransfer {
-    /// The place the copy reads: the local, or the payload of an optional
-    /// held as its payload's own pointer.
+    /// The place the copy reads: the local, or a payload holding every
+    /// reference its optional does.
     source: Place,
     retain: usize,
     copy: At,
@@ -385,12 +450,11 @@ fn dying_source_transfer(
 }
 
 /// The local whose release a retain of `retained` cancels against: the
-/// local itself, retained whole, or an optional held as its payload's own
-/// pointer whose payload is retained, since releasing that optional releases
-/// exactly its payload.
+/// local itself, retained whole, or an optional whose retained payload holds
+/// every reference it does, since releasing that optional releases exactly
+/// its payload.
 fn released_with(body: &Body, retained: &Place) -> Option<Local> {
-    (retained.projection.is_empty() || is_nullable_pointer_payload(retained, body))
-        .then_some(retained.local)
+    (retained.projection.is_empty() || is_whole_payload(retained, body)).then_some(retained.local)
 }
 
 /// Whether `local` is one the body owns and releases, and no borrow involves.
@@ -400,7 +464,7 @@ fn is_transferable_source(body: &Body, local: Local, kept: KeptPairs) -> bool {
         && !kept.borrows.contains(&local)
         && !kept.lenders.contains(&local)
         && body.local_decls[local.0].device_handle.is_none()
-        && body.is_counted_local(local)
+        && body.holds_counted_local(local)
 }
 
 /// The position of the first statement in `statements` mentioning the local
@@ -707,7 +771,7 @@ fn is_passed_once_beside_fields(
         };
         let is_counted = place_types
             .declared(field)
-            .is_none_or(|ty| body.is_counted(&ty.kind));
+            .is_none_or(|ty| body.holds_counted(&ty.kind));
         let is_safe_field = is_under(field, &owner)
             && (!is_counted || arg_mode(arg_modes, position).hands_over_reference());
         if !is_safe_field {
@@ -735,7 +799,7 @@ fn is_released_by_body(body: &Body, ownership: &OwnershipFacts, local: Local) ->
         && !body.captures.env_capture_locals.contains(&local)
         && !ownership.is_borrowed(local)
         && decl.device_handle.is_none()
-        && body.is_counted_local(local)
+        && body.holds_counted_local(local)
 }
 
 /// The position of `IncRef(local)` when it is the block's last mention of

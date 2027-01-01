@@ -16,8 +16,10 @@ use std::collections::HashMap;
 
 use miri::ast::types::Type;
 use miri::mir::interpret::{CallbackEntry, CallbackShape, EntryPoint, Machine, RuntimeCalls, Trap};
+use miri::mir::rc::RcClassifier;
 use miri::mir::text::{parse_program, ProgramTables};
 use miri::mir::type_facts::TypeFacts;
+use miri::type_checker::value_class::CountedAggregates;
 
 /// A sort handed a closure over two elements of `element`, read by the
 /// trampoline as `argument`, which answers the first field or value of its
@@ -166,7 +168,7 @@ impl RuntimeCalls for StandIn {
 fn run(element: &str, argument: &str, read: &str, handed: [u64; 3]) -> Result<(), Trap> {
     HANDED.set(handed);
     let tables = ProgramTables {
-        rc_classifier: Default::default(),
+        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
         resource_types: Default::default(),
     };
     let text = program(element, argument, read);
@@ -174,6 +176,7 @@ fn run(element: &str, argument: &str, read: &str, handed: [u64; 3]) -> Result<()
         parse_program(&text, &crate::mir::text::runtime, &tables).expect("the bodies read");
     let facts = TypeFacts::new(
         HashMap::new(),
+        CountedAggregates::SHIPPED,
         HashMap::new(),
         Default::default(),
         bodies.iter().map(|(_, body)| body),

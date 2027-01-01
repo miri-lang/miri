@@ -9,14 +9,18 @@
 //! payload; the absent value is every byte cleared, its tag among them.
 
 use super::frame::{self, Frame};
-use super::machine::{At, Machine, Trap};
+use super::machine::{heap_trap, At, Machine, Passed, Trap};
 use super::places::Held;
 use super::scalar::Value;
 use crate::ast::literal::Literal;
 use crate::ast::types::{Type, TypeKind};
 use crate::error::syntax::Span;
-use crate::mir::type_facts::{FieldRepr, LayoutShape, ScalarKind, TypeDefinition, ValueLayout};
+use crate::mir::type_facts::{
+    release_plan, FieldRepr, LayoutShape, ReleasePlan, ScalarKind, TypeDefinition,
+    UnresolvedArgument, ValueLayout,
+};
 use crate::mir::{AggregateKind, Body, Operand, Place};
+use crate::type_checker::value_class::WORD_BYTES;
 
 impl Machine<'_> {
     /// Builds the aggregate `kind` of `operands` into `destination`, held
@@ -168,12 +172,98 @@ impl Machine<'_> {
                 unsafe { frame::copy(bytes.as_ptr() as u64, address, inner.size) };
                 Ok(())
             }
+            FieldRepr::Counted => {
+                let word = self.member_word(body, frame, operand, at)?;
+                // SAFETY: the member is a counted word inside the value's bytes.
+                unsafe { frame::store(address, &TypeKind::RawPtr, word) };
+                Ok(())
+            }
             FieldRepr::OptionTag => Err(at.fault("an aggregate stores into an optional's tag")),
             FieldRepr::Overlay(_) => {
                 Err(at
                     .fault("an aggregate stores into an enum's payload column without its variant"))
             }
         }
+    }
+
+    /// The word `operand` puts into a counted member: the address of the
+    /// block it names, or null for the absent value.
+    fn member_word(
+        &mut self,
+        body: &Body,
+        frame: &Frame,
+        operand: &Operand,
+        at: &At,
+    ) -> Result<Value, Trap> {
+        if is_absent(operand) {
+            return Ok(Value::Addr(0));
+        }
+        match self.argument(body, frame, (operand, None), at)? {
+            Passed::Word(value) => Ok(value),
+            Passed::Bytes(_) => {
+                Err(at.fault("a value held as its bytes stored into a counted member"))
+            }
+        }
+    }
+
+    /// The counted words among the bytes of a value of `kind` held at
+    /// `address`, as its release plan lists them: each block a present member
+    /// names, with the type it is released as. A null word, an absent optional
+    /// or a member moved out, names none.
+    pub(super) fn counted_members(
+        &self,
+        body: &Body,
+        kind: &TypeKind,
+        address: u64,
+        at: &At,
+    ) -> Result<Vec<(u64, Type)>, Trap> {
+        let plan = release_plan(kind, body.layout_scope())
+            .map_err(|UnresolvedArgument(why)| at.fault(why))?;
+        let ReleasePlan::Inline { members } = plan else {
+            return Err(at.fault(format!("`{kind}` holds no counted member inline")));
+        };
+        // SAFETY: each tag is a byte, and each member a word, inside the
+        // bytes of the value held at `address`.
+        let is_set = |tag: &u32| unsafe { *((address + u64::from(*tag)) as *const u8) != 0 };
+        let word =
+            |offset: u32| unsafe { ((address + u64::from(offset)) as *const u64).read_unaligned() };
+        Ok((members.into_iter())
+            .filter(|member| member.present_when.iter().all(is_set))
+            .map(|member| (word(member.offset), member.ty))
+            .filter(|(block, _)| *block != 0)
+            .collect())
+    }
+
+    /// Retains each counted member of the value of `kind` held as its bytes
+    /// at `address`, as a copy of it does.
+    pub(super) fn retain_members(
+        &mut self,
+        body: &Body,
+        kind: &TypeKind,
+        address: u64,
+        at: &At,
+    ) -> Result<(), Trap> {
+        for (block, _) in self.counted_members(body, kind, address, at)? {
+            (self.heap.retain(block)).map_err(|fault| heap_trap(fault, at))?;
+        }
+        Ok(())
+    }
+
+    /// Releases each counted member of the value of `kind` held as its bytes
+    /// at `address`, as its end does.
+    pub(super) fn release_members(
+        &mut self,
+        body: &Body,
+        kind: &TypeKind,
+        address: u64,
+        at: &At,
+    ) -> Result<(), Trap> {
+        for (block, ty) in self.counted_members(body, kind, address, at)? {
+            if (self.heap.release(block)).map_err(|fault| heap_trap(fault, at))? {
+                self.free(body, &ty.kind, block, at)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -250,7 +340,7 @@ impl Machine<'_> {
         let kind = match &tag.repr {
             FieldRepr::OptionTag => TypeKind::U8,
             FieldRepr::Scalar(scalar) => scalar_kind(*scalar),
-            FieldRepr::Value(_) | FieldRepr::Overlay(_) => {
+            FieldRepr::Value(_) | FieldRepr::Counted | FieldRepr::Overlay(_) => {
                 return Err(at.fault(format!(
                     "a branch on {place}, a `{}` with no tag",
                     held.ty.kind
@@ -287,12 +377,9 @@ impl Machine<'_> {
                 .map(|layout| (held.address, layout)))
         };
         let answer = match (held(lhs)?, held(rhs)?) {
-            (Some(one), None) if is_absent(rhs) => !optional_present(&one)?,
-            (None, Some(one)) if is_absent(lhs) => !optional_present(&one)?,
-            (Some(a), Some(b)) => {
-                let (present_a, present_b) = (optional_present(&a)?, optional_present(&b)?);
-                present_a == present_b && (!present_a || payloads_equal(&a, &b, at)?)
-            }
+            (Some(one), None) if is_absent(rhs) => !optional_present(one.0, &one.1)?,
+            (None, Some(one)) if is_absent(lhs) => !optional_present(one.0, &one.1)?,
+            (Some(a), Some(b)) => held_values_equal((a.0, b.0), &a.1, at)?,
             (Some(_) | None, Some(_) | None) => return Ok(None),
         };
         Ok(Some(Value::Bool(answer == equal)))
@@ -300,7 +387,7 @@ impl Machine<'_> {
 }
 
 /// Whether the optional held at `address` as `layout` is present.
-fn optional_present((address, layout): &(u64, ValueLayout)) -> Result<bool, Trap> {
+fn optional_present(address: u64, layout: &ValueLayout) -> Result<bool, Trap> {
     let tag = layout.fields.first().map_or(0, |tag| tag.offset);
     // SAFETY: the tag is the optional's first byte member.
     let value = unsafe { frame::load(address + u64::from(tag), &TypeKind::U8, false) };
@@ -314,20 +401,25 @@ fn optional_present((address, layout): &(u64, ValueLayout)) -> Result<bool, Trap
         })
 }
 
-/// Whether the payloads of two present optionals are equal: a scalar by
-/// `==`, a value held as its bytes not yet compared.
-fn payloads_equal(a: &(u64, ValueLayout), b: &(u64, ValueLayout), at: &At) -> Result<bool, Trap> {
-    let (Some(pa), Some(pb)) = (a.1.projected_field(0), b.1.projected_field(0)) else {
-        return Err(at.fault("an optional with no payload member"));
+/// Whether the member `repr` held at each address of `pair` is equal, as
+/// codegen compares it: a scalar by `==`, a counted member by the reference it
+/// holds, a nested value member by member.
+fn members_equal(pair: (u64, u64), repr: &FieldRepr, at: &At) -> Result<bool, Trap> {
+    let kind = match repr {
+        FieldRepr::Scalar(scalar) => scalar_kind(*scalar),
+        FieldRepr::Counted => TypeKind::RawPtr,
+        FieldRepr::Value(inner) => return held_values_equal(pair, inner, at),
+        // Only an optional's layout holds a tag, compared before its payload.
+        FieldRepr::OptionTag => return Ok(true),
+        FieldRepr::Overlay(_) => {
+            return Err(at.unsupported("an equality of enums held as their bytes"))
+        }
     };
-    let (FieldRepr::Scalar(sa), FieldRepr::Scalar(sb)) = (&pa.repr, &pb.repr) else {
-        return Err(at.unsupported("an equality of optionals of values held as their bytes"));
-    };
-    // SAFETY: each payload is a scalar of its kind inside its optional's bytes.
+    // SAFETY: each address holds a member of this kind.
     let (x, y) = unsafe {
         (
-            frame::load(a.0 + u64::from(pa.offset), &scalar_kind(*sa), false),
-            frame::load(b.0 + u64::from(pb.offset), &scalar_kind(*sb), false),
+            frame::load(pair.0, &kind, false),
+            frame::load(pair.1, &kind, false),
         )
     };
     match x.binary(crate::mir::BinOp::Eq, y) {
@@ -335,6 +427,24 @@ fn payloads_equal(a: &(u64, ValueLayout), b: &(u64, ValueLayout), at: &At) -> Re
         Ok(other) => Err(at.fault(format!("an equality answered {other:?}"))),
         Err(fault) => Err(at.fault(format!("{fault:?}"))),
     }
+}
+
+/// Whether the two values held as their bytes at `a` and `b`, laid out as
+/// `layout`, are equal. An absent optional's payload is never compared.
+fn held_values_equal((a, b): (u64, u64), layout: &ValueLayout, at: &At) -> Result<bool, Trap> {
+    if layout.is_optional() {
+        let present = (optional_present(a, layout)?, optional_present(b, layout)?);
+        if present != (true, true) {
+            return Ok(present.0 == present.1);
+        }
+    }
+    for field in &layout.fields {
+        let offset = u64::from(field.offset);
+        if !members_equal((a + offset, b + offset), &field.repr, at)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl Machine<'_> {
@@ -414,6 +524,7 @@ fn repr_size(repr: &FieldRepr) -> u32 {
     match repr {
         FieldRepr::Scalar(scalar) => scalar.size(),
         FieldRepr::Value(layout) => layout.size,
+        FieldRepr::Counted => WORD_BYTES,
         FieldRepr::OptionTag => 1,
         FieldRepr::Overlay(members) => members.iter().map(repr_size).max().unwrap_or(0),
     }

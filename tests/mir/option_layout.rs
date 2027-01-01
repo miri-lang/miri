@@ -19,7 +19,7 @@ use miri::type_checker::context::{
     AliasDefinition, ClassDefinition, EnumDefinition, GenericDefinition, StructDefinition,
     TraitDefinition, TypeDefinition,
 };
-use miri::type_checker::value_class::held_value_layout;
+use miri::type_checker::value_class::{held_value_layout, CountedAggregates};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 fn ty(kind: TypeKind) -> Type {
@@ -256,7 +256,10 @@ fn test_option_layout_pointer_payloads_are_nullable() {
     let defs = definitions();
     for (name, kind) in nullable_pointer_payloads() {
         assert!(
-            payload_is_nullable_pointer(&kind, LayoutScope::program(&defs)),
+            payload_is_nullable_pointer(
+                &kind,
+                LayoutScope::closed(&defs, CountedAggregates::SHIPPED)
+            ),
             "{name} is a pointer an optional may spell absent as null"
         );
     }
@@ -267,7 +270,10 @@ fn test_option_layout_value_payloads_are_not_nullable() {
     let defs = definitions();
     for (name, kind) in value_payloads() {
         assert!(
-            !payload_is_nullable_pointer(&kind, LayoutScope::program(&defs)),
+            !payload_is_nullable_pointer(
+                &kind,
+                LayoutScope::closed(&defs, CountedAggregates::SHIPPED)
+            ),
             "{name} must stay boxed inside an optional"
         );
     }
@@ -277,7 +283,10 @@ fn test_option_layout_value_payloads_are_not_nullable() {
 fn test_option_layout_non_optional_has_no_layers() {
     let defs = definitions();
     let kind = custom("Node");
-    let layers = OptionalLayers::of(&kind, LayoutScope::program(&defs));
+    let layers = OptionalLayers::of(
+        &kind,
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+    );
     assert_eq!(layers.boxed, 0);
     assert!(!layers.innermost_nullable_pointer);
     assert_eq!(*layers.value, kind);
@@ -285,7 +294,10 @@ fn test_option_layout_non_optional_has_no_layers() {
 
 fn assert_layers(kind: TypeKind, boxed: usize, nullable: bool, value: &TypeKind) {
     let defs = definitions();
-    let layers = OptionalLayers::of(&kind, LayoutScope::program(&defs));
+    let layers = OptionalLayers::of(
+        &kind,
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+    );
     assert_eq!(layers.boxed, boxed, "boxed layers of {kind:?}");
     assert_eq!(
         layers.innermost_nullable_pointer, nullable,
@@ -298,7 +310,10 @@ fn assert_layers(kind: TypeKind, boxed: usize, nullable: bool, value: &TypeKind)
 /// around `value`, with no box and no nullable pointer.
 fn assert_inline_layers(kind: TypeKind, inline: usize, value: &TypeKind) {
     let defs = definitions();
-    let layers = OptionalLayers::of(&kind, LayoutScope::program(&defs));
+    let layers = OptionalLayers::of(
+        &kind,
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED),
+    );
     assert_eq!(
         (
             layers.boxed,
@@ -340,11 +355,11 @@ fn test_option_layout_alias_naming_an_optional_adds_its_layers() {
     assert_eq!(
         OptionalLayers::of(
             &optional(custom("MaybeNode")),
-            LayoutScope::program(&definitions())
+            LayoutScope::closed(&definitions(), CountedAggregates::SHIPPED)
         ),
         OptionalLayers::of(
             &optional(optional(node.clone())),
-            LayoutScope::program(&definitions())
+            LayoutScope::closed(&definitions(), CountedAggregates::SHIPPED)
         ),
         "an optional of an alias naming `Node?` is laid out as `Node??`"
     );
@@ -379,27 +394,27 @@ fn test_option_layout_nullable_pointer_optional_sees_through_aliases() {
     let defs = definitions();
     assert!(is_nullable_pointer_optional(
         &optional(custom("Node")),
-        LayoutScope::program(&defs)
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED)
     ));
     assert!(is_nullable_pointer_optional(
         &custom("MaybeNode"),
-        LayoutScope::program(&defs)
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED)
     ));
     assert!(is_nullable_pointer_optional(
         &custom_of("Opt", vec![custom("Node")]),
-        LayoutScope::program(&defs)
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED)
     ));
     assert!(is_nullable_pointer_optional(
         &optional(custom_of("Id", vec![custom("Node")])),
-        LayoutScope::program(&defs)
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED)
     ));
     assert!(!is_nullable_pointer_optional(
         &optional(custom("MaybeNode")),
-        LayoutScope::program(&defs)
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED)
     ));
     assert!(!is_nullable_pointer_optional(
         &custom("Node"),
-        LayoutScope::program(&defs)
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED)
     ));
 }
 
@@ -457,7 +472,7 @@ fn test_non_alias_kinds_do_not_resolve() {
 fn test_option_layout_an_open_parameter_shadows_a_type_of_the_same_name() {
     let defs = definitions();
     let open: std::collections::HashSet<String> = ["Node".to_string()].into_iter().collect();
-    let in_body = LayoutScope::new(&defs, &open);
+    let in_body = LayoutScope::new(&defs, CountedAggregates::SHIPPED, &open);
     assert!(!payload_is_nullable_pointer(&custom("Node"), in_body));
     assert!(!is_nullable_pointer_optional(
         &optional(custom("Node")),
@@ -465,7 +480,7 @@ fn test_option_layout_an_open_parameter_shadows_a_type_of_the_same_name() {
     ));
     assert!(is_nullable_pointer_optional(
         &optional(custom("Node")),
-        LayoutScope::program(&defs)
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED)
     ));
 }
 
@@ -494,7 +509,7 @@ fn definitions_with_a_held_struct() -> HashMap<String, TypeDefinition> {
 /// Each layer of `kind`, outermost first, with the counts behind them.
 fn layer_reprs(kind: &TypeKind) -> (Vec<LayerRepr>, usize, bool) {
     let defs = definitions_with_a_held_struct();
-    let layers = OptionalLayers::of(kind, LayoutScope::program(&defs));
+    let layers = OptionalLayers::of(kind, LayoutScope::closed(&defs, CountedAggregates::SHIPPED));
     (layers.reprs(), layers.inline, layers.is_optional())
 }
 
@@ -508,7 +523,11 @@ fn test_option_layout_reprs_name_each_layer_outermost_first() {
     let node = custom("Node");
     let pair = custom("Pair");
     let defs = definitions_with_a_held_struct();
-    assert!(held_value_layout(&pair, LayoutScope::program(&defs)).is_some());
+    assert!(held_value_layout(
+        &pair,
+        LayoutScope::closed(&defs, CountedAggregates::SHIPPED)
+    )
+    .is_some());
     assert_eq!(
         layer_reprs(&optional(TypeKind::Int)),
         (vec![Inline], 1, true)
@@ -556,7 +575,8 @@ fn body_holding(kind: TypeKind, definitions: HashMap<String, TypeDefinition>) ->
     use miri::mir::rc::RcClassifier;
     use miri::mir::{Body, ExecutionModel, LocalDecl};
     let mut body = Body::new(0, Span::new(0, 0), ExecutionModel::Cpu);
-    body.rc_classifier = RcClassifier::new(std::rc::Rc::new(definitions));
+    body.rc_classifier =
+        RcClassifier::new(std::rc::Rc::new(definitions), CountedAggregates::SHIPPED);
     body.new_local(LocalDecl::new(ty(TypeKind::Void), Span::new(0, 0)));
     body.new_local(LocalDecl::new(ty(kind), Span::new(0, 0)));
     body

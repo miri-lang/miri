@@ -39,7 +39,7 @@ use crate::error::syntax::Span;
 use crate::error::type_error::TypeError;
 use crate::type_checker::type_mismatch::{MismatchExtras, TypeSides};
 use crate::type_checker::value_class::{
-    held_value_layout, value_class, LayoutScope, ValueClass, WordRole,
+    bitwise_value_layout, holding, value_class, LayoutScope, ValueClass, WordRole,
 };
 use std::borrow::Cow;
 
@@ -238,7 +238,7 @@ pub use super::resource_types::{add_instantiation, Instantiations, ResourceTypes
 /// pointer to one is not. A bare name the program does not define is a type
 /// parameter (`Self` among them), instantiated at a type answering here.
 pub fn is_zero_fillable_element(kind: &TypeKind, scope: LayoutScope<'_>) -> bool {
-    if vec_type_dim(kind).is_some() && held_value_layout(kind, scope).is_some() {
+    if vec_type_dim(kind).is_some() && holding(kind, scope).into_bitwise_layout().is_some() {
         return true;
     }
     if let TypeKind::Custom(name, args) = kind {
@@ -258,20 +258,22 @@ pub fn is_zero_fillable_element(kind: &TypeKind, scope: LayoutScope<'_>) -> bool
         ValueClass::Scalar(_)
         | ValueClass::Word(WordRole::Parameter | WordRole::Untracked)
         | ValueClass::Bitwise(_) => true,
-        ValueClass::Word(WordRole::NullablePointer) | ValueClass::Managed => false,
+        ValueClass::Word(WordRole::NullablePointer)
+        | ValueClass::Inline(_)
+        | ValueClass::Managed => false,
     }
 }
 
 /// Whether a run of zero bytes is a valid value of the struct `kind`, which
-/// `definition` declares and `args` instantiates: it is held as its bytes, and
-/// zero is a valid value of every field at those arguments.
+/// `definition` declares and `args` instantiates: it is held as bytes none of
+/// which is a reference, and zero is a valid value of every field at those arguments.
 fn is_zero_fillable_struct(
     kind: &TypeKind,
     definition: &super::context::StructDefinition,
     args: Option<&[TypeArgument]>,
     scope: LayoutScope<'_>,
 ) -> bool {
-    held_value_layout(kind, scope).is_some()
+    holding(kind, scope).into_bitwise_layout().is_some()
         && definition.fields.iter().all(|(_, field, _)| {
             let field = crate::type_checker::generics::substitute_generic_field_kind(
                 &field.kind,
@@ -2762,7 +2764,7 @@ impl TypeChecker {
             return false;
         };
         if vec_type_dim(&ty.kind).is_none()
-            || held_value_layout(&ty.kind, LayoutScope::program(self.type_definitions())).is_some()
+            || bitwise_value_layout(&ty.kind, self.type_definitions()).is_some()
         {
             return false;
         }

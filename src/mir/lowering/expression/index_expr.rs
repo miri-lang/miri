@@ -436,7 +436,7 @@ fn map_read_destination(
     // result therefore always lands in a borrowed temp; a destination that owns
     // what it holds, such as a `let` binding, takes a copy of it, which raises
     // the count for the binding to release.
-    let borrows = ctx.is_counted(&result_ty.kind)
+    let borrows = ctx.holds_counted(&result_ty.kind)
         && (crate::mir::compiler_intrinsics::MAP_GET_CHECKED.effect()).hands_back_a_borrow();
     let destination = match dest {
         Some(d) if !borrows => d.clone(),

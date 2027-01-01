@@ -33,6 +33,7 @@ use miri::mir::{
 };
 use miri::pipeline::Pipeline;
 use miri::type_checker::context::{AliasDefinition, FieldInfo, StructDefinition, TypeDefinition};
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -454,7 +455,7 @@ fn return_of_generic_class_field(arg: TypeKind) -> Body {
         vec![assign(place(0), use_copy(field(1, 0)))],
     );
     let definitions = HashMap::from([("Tagged".to_string(), tagged_definition())]);
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions));
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions), CountedAggregates::SHIPPED);
     body
 }
 
@@ -470,7 +471,7 @@ fn define_holder(body: &mut Body, field: TypeKind) {
         module: String::new(),
     });
     let definitions = HashMap::from([("Holder".to_string(), holder)]);
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions));
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions), CountedAggregates::SHIPPED);
 }
 
 /// `class Tagged<T>` with the one field `value T`, as the program defines it.
@@ -780,7 +781,7 @@ fn test_alias_to_scalar_gets_no_rc_ops() {
         generics: None,
     });
     let definitions = HashMap::from([("Meters".to_string(), meters)]);
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions));
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions), CountedAggregates::SHIPPED);
 
     assert_eq!(
         rc_statements(&mut body),

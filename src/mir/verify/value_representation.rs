@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Checks that a bitwise value held as its bytes is treated as bytes, and that
-//! only a counted place has its count adjusted.
+//! Checks that a value held as its bytes is treated as bytes, and that only a
+//! place holding a counted reference has its count adjusted.
 //!
-//! A *value place* is one whose declared type the value-class authority calls
-//! bitwise and whose body's classifier does not count. Such a value lives in
-//! the frame that holds it, so:
+//! A *value place* is one whose value the body holds as its bytes. Such a
+//! value lives in what holds it, so:
 //!
-//! - no statement adjusts its count: an increment, a decrement or a
-//!   deallocation of it names a count it does not have;
+//! - no statement deallocates it: it is no block. One whose bytes hold no
+//!   reference is not incremented or decremented either; one with counted
+//!   members among them is, which adjusts the count of each;
 //! - its address is a stack address, which may be handed to a call but never
 //!   stored into a word slot — a field, an element, a payload, a capture — or
 //!   returned, where it would outlive the frame;
@@ -26,7 +26,7 @@
 //! table's own type.
 //!
 //! Beyond value places, no increment or decrement names any place the body's
-//! classifier ([`Body::is_counted`]) does not count: a scalar or an untracked
+//! classifier ([`Body::holds_counted`]) does not count: a scalar or an untracked
 //! word has no header to adjust. A type naming a parameter the body leaves
 //! open has no settled answer and is left alone, and so is a place whose type
 //! cannot be read.
@@ -116,13 +116,15 @@ fn describe(
     if matches!(kind, TypeKind::Void) {
         return "no value";
     }
-    match value_class(
-        kind,
-        LayoutScope::new(definitions, &body.generics.type_params),
-    ) {
+    let scope = LayoutScope {
+        definitions,
+        ..body.layout_scope()
+    };
+    match value_class(kind, scope) {
         ValueClass::Scalar(_) => "a scalar",
-        ValueClass::Bitwise(_) if body.is_counted(kind) => "a counted bitwise value",
+        ValueClass::Bitwise(_) if body.is_block(kind) => "a counted bitwise value",
         ValueClass::Bitwise(_) => "a bitwise value held as its bytes",
+        ValueClass::Inline(_) => "a value with counted members held as its bytes",
         ValueClass::Word(WordRole::NullablePointer) | ValueClass::Managed => "a counted word",
         ValueClass::Word(WordRole::Parameter | WordRole::Untracked) => "an uncounted word",
     }
@@ -263,9 +265,10 @@ impl<'a> Representations<'a> {
     }
 
     /// Whether a value of `kind` has no count an increment or decrement could
-    /// adjust: it is held as bytes, or it is settled and not counted.
+    /// adjust: it is settled, and neither a counted word nor bytes with a
+    /// counted member among them.
     fn lacks_count(&self, kind: &TypeKind) -> bool {
-        self.holds_value(kind) || !(self.layouts.body.is_counted(kind) || self.is_open(kind))
+        !(self.layouts.body.holds_counted(kind) || self.is_open(kind))
     }
 
     /// The violation of the count adjustment `operation` on `place`, when
@@ -394,7 +397,7 @@ impl<'a> Representations<'a> {
         let fits = |ty: &Type| {
             is_same_type(ty, &table.ty)
                 && !self.holds_value(&ty.kind)
-                && self.layouts.body.is_counted(&ty.kind)
+                && self.layouts.body.is_block(&ty.kind)
         };
         if dest.projection.is_empty() && declared.as_ref().is_some_and(fits) {
             return None;

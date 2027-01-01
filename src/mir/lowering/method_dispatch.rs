@@ -496,7 +496,7 @@ fn is_counted_field(ctx: &LoweringContext, place: &Place, ty: &Type) -> bool {
     matches!(
         place.projection.last(),
         Some(PlaceElem::Field(_) | PlaceElem::VariantField { .. })
-    ) && ctx.is_counted(&ty.kind)
+    ) && ctx.holds_counted(&ty.kind)
 }
 
 /// Passes a call's receiver, `args[0]`, as an `out` argument: the callee
@@ -1325,9 +1325,15 @@ fn instantiated_parameter_types(
     method_info: &MethodInfo,
     method_subs: Vec<(String, Type)>,
 ) -> Vec<Type> {
-    let defs = ctx.type_checker.type_definitions();
     let (owner, owner_subs) = receiver_instantiation(ctx, obj_ty)
-        .and_then(|(name, resolved)| instantiated_callee(defs, &name, &resolved, method_name))
+        .and_then(|(name, resolved)| {
+            instantiated_callee(
+                ctx.type_checker.layout_scope(),
+                &name,
+                &resolved,
+                method_name,
+            )
+        })
         .map(|callee| (callee.owner, callee.owner_subs))
         .unwrap_or_else(|| {
             let subs = trait_receiver_substitution(ctx, obj_ty, defining);
@@ -1594,11 +1600,12 @@ fn builtin_collection_needs_its_own_body(
     class_def: &crate::type_checker::context::ClassDefinition,
     method_name: &str,
     resolved: &[Type],
-    defs: &HashMap<String, TypeDefinition>,
+    scope: LayoutScope<'_>,
 ) -> bool {
     if BuiltinCollectionKind::from_name(class_name).is_none() {
         return true;
     }
+    let defs = scope.definitions;
     let arguments = ClassArguments::of(class_def, resolved);
     if arguments
         .substitution
@@ -1608,8 +1615,8 @@ fn builtin_collection_needs_its_own_body(
         return true;
     }
     let shared = SharedBody {
-        fallback: LayoutScope::new(defs, &arguments.parameters),
-        program: LayoutScope::new(defs, &arguments.values),
+        fallback: scope.opening(&arguments.parameters),
+        program: scope.opening(&arguments.values),
         substitution: &arguments.substitution,
         is_settled: is_settled_by_the_runtime(class_def, method_name),
         definitions: defs,
@@ -1947,11 +1954,12 @@ pub(crate) struct InstantiatedCallee {
 /// spelling, or a built-in collection's shared body serves. An inherited
 /// method's body belongs to the ancestor declaring it, at its own arguments.
 pub(crate) fn instantiated_callee(
-    defs: &HashMap<String, TypeDefinition>,
+    scope: LayoutScope<'_>,
     name: &str,
     resolved: &[Type],
     method_name: &str,
 ) -> Option<InstantiatedCallee> {
+    let defs = scope.definitions;
     if let Some(TypeDefinition::Enum(enum_def)) = defs.get(name) {
         return instantiated_enum_callee(defs, name, enum_def, resolved, method_name);
     }
@@ -1960,7 +1968,7 @@ pub(crate) fn instantiated_callee(
     };
     // The arguments are the call's resolved ones, read against the program's
     // table: no body's open parameters are known where a callee is named.
-    if !builtin_collection_needs_its_own_body(name, class_def, method_name, resolved, defs) {
+    if !builtin_collection_needs_its_own_body(name, class_def, method_name, resolved, scope) {
         return None;
     }
     let (owner, owner_args) =
@@ -2146,12 +2154,7 @@ fn monomorph_for_instantiation(
     if !is_recorded && ctx.generic_subs.is_empty() {
         return None;
     }
-    let callee = instantiated_callee(
-        ctx.type_checker.type_definitions(),
-        name,
-        resolved,
-        method_name,
-    )?;
+    let callee = instantiated_callee(ctx.type_checker.layout_scope(), name, resolved, method_name)?;
     let subs = instantiation_substitution(
         ctx.type_checker,
         &callee.owner,

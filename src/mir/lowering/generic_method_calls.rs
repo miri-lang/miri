@@ -95,7 +95,14 @@ fn generic_method_owner(
     let reached = site
         .receiver
         .as_ref()
-        .and_then(|(name, args)| instantiated_callee(definitions, name, args, site.method_name))
+        .and_then(|(name, args)| {
+            instantiated_callee(
+                ctx.type_checker.layout_scope(),
+                name,
+                args,
+                site.method_name,
+            )
+        })
         .map(|callee| (callee.owner, callee.owner_args))
         .or_else(|| default_compiled_into_receiver(ctx, site));
     if let Some(reached) = reached {

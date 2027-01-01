@@ -65,7 +65,7 @@ pub enum CaptureHeld {
     /// One pointer-width word: a counted pointer, an open type parameter, or
     /// an untracked word.
     Word,
-    /// A bitwise value held as its bytes, copied in and out whole.
+    /// A value held as its bytes, copied in and out whole.
     Bytes(ValueLayout),
 }
 
@@ -78,7 +78,10 @@ impl CaptureHeld {
         }
         match value_class(kind, scope) {
             ValueClass::Scalar(scalar) => Self::Scalar(scalar),
-            ValueClass::Bitwise(_) | ValueClass::Word(_) | ValueClass::Managed => Self::Word,
+            ValueClass::Bitwise(_)
+            | ValueClass::Inline(_)
+            | ValueClass::Word(_)
+            | ValueClass::Managed => Self::Word,
         }
     }
 
@@ -132,7 +135,7 @@ impl ClosureEnv {
         };
         let counted: Vec<CountedSlot> = (captures.iter().enumerate())
             .filter(|(index, ty)| match slot_release(&ty.kind, scope) {
-                SlotRelease::Word => !lent(*index),
+                SlotRelease::Word | SlotRelease::Members => !lent(*index),
                 SlotRelease::Nothing => false,
             })
             .map(|(index, ty)| CountedSlot {

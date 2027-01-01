@@ -2,7 +2,7 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! Checks that every value held as its bytes a call takes lies in bytes the
-//! call does not write, and is never handed over owned.
+//! call does not write, and is handed over owned only when it holds a count.
 //!
 //! A value argument is passed as the address of the caller's own bytes, which
 //! the callee only reads. An argument read from a local the same call writes
@@ -14,8 +14,10 @@
 //! write a callee makes to its own value parameter is not a finding: the
 //! callee copies that parameter on entry.
 //!
-//! Such a value has no count, so no call takes one over: an argument passed
-//! [`ArgMode::Owned`] is always a counted value.
+//! A value none of whose bytes is a reference has no count, so no call takes
+//! one over: an argument passed [`ArgMode::Owned`] is a counted word or a
+//! value with counted members among its bytes, whose references the callee
+//! then releases.
 
 use super::{local_display_name, VerificationViolation};
 use crate::mir::place_type::PlaceTypes;
@@ -47,7 +49,8 @@ pub fn verify_value_arguments(body: &Body) -> Vec<VerificationViolation> {
     violations
 }
 
-/// Every value held as its bytes a call in `body` passes `ArgMode::Owned`.
+/// Every value held as bytes none of which is a reference a call in `body`
+/// passes `ArgMode::Owned`.
 fn owned_value_violations(body: &Body) -> Vec<VerificationViolation> {
     let types = PlaceTypes::of(body);
     body.basic_blocks
@@ -74,7 +77,7 @@ fn owned_value_violations(body: &Body) -> Vec<VerificationViolation> {
                 .filter(|(_, place)| {
                     types
                         .declared(place)
-                        .is_some_and(|declared| body.value_layout(&declared.kind).is_some())
+                        .is_some_and(|declared| body.bitwise_layout(&declared.kind).is_some())
                 })
                 .map(|(position, place)| {
                     violation(

@@ -142,7 +142,7 @@ fn store_field(
     read: Place,
     expr: &Expression,
 ) -> Result<(), LoweringError> {
-    let is_counted = ctx.is_counted(&ctx.body.local_decls[local.0].ty.kind);
+    let is_counted = ctx.is_block(&ctx.body.local_decls[local.0].ty.kind);
     if is_counted {
         emit_gpu_upload(ctx, local, &read, expr)?;
     }

@@ -16,8 +16,10 @@ use std::cell::{Cell, RefCell};
 use miri::abi::layout as abi;
 use miri::ast::types::Type;
 use miri::mir::interpret::{CallbackEntry, CallbackShape, Machine, RuntimeCalls, Trap, Value};
+use miri::mir::rc::RcClassifier;
 use miri::mir::text::{parse_program, ProgramTables};
 use miri::mir::type_facts::TypeFacts;
+use miri::type_checker::value_class::CountedAggregates;
 
 /// A data pointer at the top of the address space, on a word boundary.
 const TOP: u64 = u64::MAX - 7;
@@ -82,11 +84,18 @@ fn run(text: &str, header: &[(usize, u64)]) -> Result<Value, Trap> {
     }
     HEADER.set(words);
     let tables = ProgramTables {
-        rc_classifier: Default::default(),
+        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
         resource_types: Default::default(),
     };
     let bodies = parse_program(text, &crate::mir::text::runtime, &tables).expect("the body reads");
-    let facts = TypeFacts::default();
+    let facts = TypeFacts::new(
+        Default::default(),
+        CountedAggregates::SHIPPED,
+        Default::default(),
+        Default::default(),
+        [],
+    )
+    .unwrap();
     let mut machine = Machine::new(&bodies, 1_000)
         .with_runtime(Box::new(StandIn::default()))
         .with_dispatch(&facts);

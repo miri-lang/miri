@@ -96,11 +96,12 @@ impl<'a> RcContext<'a> {
     }
 
     /// Whether a value of `kind`, written in the body, is reference counted.
-    fn is_counted(&self, kind: &TypeKind) -> bool {
-        self.rc_classifier.is_counted(kind, self.type_params)
+    fn holds_counted(&self, kind: &TypeKind) -> bool {
+        self.rc_classifier.holds_counted(kind, self.type_params)
     }
 
-    /// Whether a value of `kind` is held as its bytes, with no count.
+    /// Whether a value of `kind` is held as its bytes, with no count of its
+    /// own.
     fn holds_value(&self, kind: &TypeKind) -> bool {
         self.rc_classifier
             .value_layout(kind, self.type_params)
@@ -272,7 +273,7 @@ impl RcInsertion {
             .filter(|&local| {
                 !borrowed.contains(local)
                     && !ownership.is_owned_param(local)
-                    && body.is_counted_local(local)
+                    && body.holds_counted_local(local)
             })
             .collect()
     }
@@ -472,11 +473,14 @@ impl RcInsertion {
         dest: &Place,
         managed_locals: &std::collections::HashSet<crate::mir::Local>,
     ) -> bool {
-        // A value held as its bytes read from a counted one — an optional
-        // read out of the placeholder word the absent value is spelled at —
-        // copies what it reads and holds no reference to it.
-        if place_declared_type(dest, ctx).is_some_and(|declared| ctx.holds_value(&declared.kind)) {
-            return false;
+        // A value held as its bytes takes a reference to each counted member
+        // it copies, and to nothing else: one read from a counted word — an
+        // optional read out of the placeholder the absent value is spelled at
+        // — copies what it reads and holds no reference to it.
+        if let Some(slot) =
+            place_declared_type(dest, ctx).filter(|declared| ctx.holds_value(&declared.kind))
+        {
+            return copies_counted_members(source, &slot.kind, ctx);
         }
 
         // Direct managed place?
@@ -484,8 +488,8 @@ impl RcInsertion {
             return true;
         }
 
-        // A value held as its bytes — in a class field, a struct, an element —
-        // is copied, never retained.
+        // A value whose bytes hold no reference — in a class field, a struct,
+        // an element — is copied, never retained.
         if place_declared_type(source, ctx).is_some_and(|declared| ctx.holds_value(&declared.kind))
         {
             return false;
@@ -496,12 +500,9 @@ impl RcInsertion {
         // an element or field of a counted holder is a scalar when its type
         // says so, however counted the holder is. A slot whose type cannot be
         // read is taken to keep one.
-        source
-            .projection
-            .iter()
-            .any(|e| matches!(e, PlaceElem::Field(_) | PlaceElem::VariantField { .. }))
+        reads_a_field(source)
             && managed_locals.contains(&dest.local)
-            && place_declared_type(dest, ctx).is_none_or(|slot| ctx.is_counted(&slot.kind))
+            && place_declared_type(dest, ctx).is_none_or(|slot| ctx.holds_counted(&slot.kind))
     }
 
     /// Handles RC for operands inside an aggregate (like a List or Map).
@@ -545,12 +546,13 @@ impl RcInsertion {
         new_stmts: &mut Vec<Statement>,
     ) -> bool {
         if let Operand::Copy(place) = operand {
-            let aliases_managed_source = place_is_counted(place, ctx)
-                || place
-                    .projection
-                    .iter()
-                    .any(|e| matches!(e, PlaceElem::Field(_) | PlaceElem::VariantField { .. }));
-            if aliases_managed_source && ctx.is_counted(&target_ty.kind) {
+            let aliases_managed_source = place_is_counted(place, ctx) || reads_a_field(place);
+            let keeps_a_reference = if ctx.holds_value(&target_ty.kind) {
+                copies_counted_members(place, &target_ty.kind, ctx)
+            } else {
+                aliases_managed_source && ctx.holds_counted(&target_ty.kind)
+            };
+            if keeps_a_reference {
                 new_stmts.push(Statement {
                     kind: StatementKind::IncRef(place.clone()),
                     span,
@@ -644,7 +646,7 @@ fn donated_element_is_counted(
              the container's reference must be funded"
         )
     })?;
-    Ok(ctx.is_counted(&declared.kind))
+    Ok(ctx.holds_counted(&declared.kind))
 }
 
 /// Extract the source place from a Copy or Ref rvalue (aliasing operations).
@@ -715,7 +717,26 @@ fn get_move_from_borrowed_place(rvalue: &Rvalue, borrowed: &BorrowedLocals) -> O
 /// without its type arguments; whether the place is counted is asked of that
 /// declared type.
 fn place_is_counted(place: &Place, ctx: &RcContext) -> bool {
-    place_declared_type(place, ctx).is_some_and(|declared| ctx.is_counted(&declared.kind))
+    place_declared_type(place, ctx).is_some_and(|declared| ctx.holds_counted(&declared.kind))
+}
+
+/// Whether a copy of `place` into a slot of kind `slot` copies the bytes of a
+/// value with counted members among them, each of which the copy then holds too.
+///
+/// A payload field that names no variant has no declared type of its own; what
+/// it copies is then read from the slot, which is the type lowering gave it.
+fn copies_counted_members(place: &Place, slot: &TypeKind, ctx: &RcContext) -> bool {
+    let has_counted_members = |kind: &TypeKind| ctx.holds_value(kind) && ctx.holds_counted(kind);
+    match place_declared_type(place, ctx) {
+        Some(declared) => has_counted_members(&declared.kind),
+        None => reads_a_field(place) && has_counted_members(slot),
+    }
+}
+
+/// Whether `place` reads a field or a variant's payload of some value.
+fn reads_a_field(place: &Place) -> bool {
+    (place.projection.iter())
+        .any(|e| matches!(e, PlaceElem::Field(_) | PlaceElem::VariantField { .. }))
 }
 
 /// The declared type of what `place` reaches; see [`PlaceTypes::declared`].

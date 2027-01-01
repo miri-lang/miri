@@ -88,13 +88,15 @@ pub const PLACE_DEVICE_RELEASES: BodyPass = BodyPass {
     preserves: &[Fact::Ownership, Fact::DropsElaborated],
     excludes: &[],
 };
-/// Copies a value argument a call also writes.
+/// Copies a value argument a call also writes. A copy holding references ends
+/// on the edge its call returns along, in a block of its own where the target
+/// is reached another way too, so no binding's end moves.
 pub const COPY_VALUE_ARGUMENTS: BodyPass = BodyPass {
     name: "copy_value_arguments",
-    rewrites_cfg: false,
+    rewrites_cfg: true,
     requires: &[],
     records: &[],
-    preserves: &[],
+    preserves: &[Fact::DropsElaborated],
     excludes: &[],
 };
 /// Converts optional operands to the layout their use expects.

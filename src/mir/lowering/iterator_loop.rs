@@ -252,7 +252,7 @@ pub(super) fn switch_on_presence(
 /// End `temp`'s life, which releases it when its type is counted.
 pub(super) fn release_temp(ctx: &mut LoweringContext, temp: Local, span: &Span) {
     let kind = ctx.body.local_decls[temp.0].ty.kind.clone();
-    if ctx.is_counted(&kind) {
+    if ctx.holds_counted(&kind) {
         ctx.push_statement(crate::mir::Statement {
             kind: StatementKind::storage_dead(Place::new(temp)),
             span: *span,

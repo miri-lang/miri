@@ -183,7 +183,7 @@ fn starts_unbound(body: &Body) -> Vec<bool> {
                 continue;
             };
             let local = place.local;
-            if !place.projection.is_empty() || !body.is_counted_local(local) {
+            if !place.projection.is_empty() || !body.holds_counted_local(local) {
                 continue;
             }
             let binds = |written: &Place| written.local == local && written.projection.is_empty();

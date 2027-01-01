@@ -22,11 +22,12 @@ use crate::ast::statement::BindingResidency;
 use crate::ast::types::{is_unresolved, vec_dim, Type, TypeKind, AUTO_COPY_MAX_SIZE};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
-use crate::type_checker::context::Context;
+use crate::type_checker::context::{Context, TypeDefinition};
 use crate::type_checker::diagnostics::{spelled, spelled_kind};
 use crate::type_checker::utils::{captured_buffer_element, is_gpu_buffer_element};
-use crate::type_checker::value_class::{held_value_layout, LayoutScope};
+use crate::type_checker::value_class::bitwise_value_layout;
 use crate::type_checker::TypeChecker;
+use std::collections::HashMap;
 
 impl TypeChecker {
     /// Whether a storage buffer holds elements of `kind`: a number or vector
@@ -44,8 +45,7 @@ impl TypeChecker {
         let Some(device) = buffer_element_layout(kind, definitions) else {
             return false;
         };
-        held_value_layout(kind, LayoutScope::program(definitions))
-            .is_some_and(|host| host.stride() == device.stride())
+        bitwise_value_layout(kind, definitions).is_some_and(|host| host.stride() == device.stride())
     }
 
     /// Whether `collection` is a buffer of structs a buffer holds as their
@@ -112,9 +112,7 @@ impl TypeChecker {
                 span,
                 help,
             );
-        } else if let Some(field) =
-            referenced_enum_field(&element.kind, LayoutScope::program(definitions), "")
-        {
+        } else if let Some(field) = referenced_enum_field(&element.kind, definitions, "") {
             let (message, help) = referenced_enum_refusal(&element, &field);
             self.report_error_with_help(
                 DiagnosticCode::TarGpuTypeNotAccelerable,
@@ -148,13 +146,13 @@ impl TypeChecker {
 /// `drop` hook, or with an equality of its own.
 fn referenced_enum_field<'d>(
     kind: &'d TypeKind,
-    scope: LayoutScope<'d>,
+    definitions: &'d HashMap<String, TypeDefinition>,
     prefix: &str,
 ) -> Option<UnbufferedField<'d>> {
     let TypeKind::Custom(name, None) = kind else {
         return None;
     };
-    let DeclaredShape::Struct(fields) = scope.definitions.declared_shape(name) else {
+    let DeclaredShape::Struct(fields) = definitions.declared_shape(name) else {
         return None;
     };
     fields.into_iter().find_map(|(field, field_kind)| {
@@ -164,15 +162,15 @@ fn referenced_enum_field<'d>(
             format!("{prefix}.{field}")
         };
         let is_referenced_enum = matches!(field_kind, TypeKind::Custom(enum_name, None)
-            if scope.definitions.declared_shape(enum_name) == DeclaredShape::FieldlessEnum)
-            && held_value_layout(field_kind, scope).is_none();
+            if definitions.declared_shape(enum_name) == DeclaredShape::FieldlessEnum)
+            && bitwise_value_layout(field_kind, definitions).is_none();
         if is_referenced_enum {
             return Some(UnbufferedField {
                 path,
                 kind: field_kind,
             });
         }
-        referenced_enum_field(field_kind, scope, &path)
+        referenced_enum_field(field_kind, definitions, &path)
     })
 }
 

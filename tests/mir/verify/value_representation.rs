@@ -28,6 +28,7 @@ use miri::mir::{
 };
 use miri::runtime_effects::{ElementRole, ParamUse};
 use miri::type_checker::context::{EnumDefinition, GenericDefinition, TypeDefinition};
+use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -121,7 +122,7 @@ fn body_of(kinds: &[TypeKind], arg_count: usize, blocks: Vec<BasicBlockData>) ->
         body.new_local(LocalDecl::new(ty(kind.clone()), span()));
     }
     body.basic_blocks.extend(blocks);
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions()));
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::SHIPPED);
     body
 }
 
@@ -212,6 +213,34 @@ fn assert_count_flagged(statement: StatementKind, fragments: &[&str]) {
     }
 }
 
+/// A tuple with a counted member, held as its bytes, has the count of that
+/// member adjusted, whole or by the member's own place; it is no block, so
+/// nothing deallocates it, and a scalar member has no count.
+#[test]
+fn a_value_with_a_counted_member_is_counted_and_never_deallocated() {
+    let findings = |statement: StatementKind| {
+        let mut body = body_of(&count_kinds(), 0, vec![ret_block(vec![stmt(statement)])]);
+        body.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::Inline);
+        verify_value_representation(&body, &definitions())
+    };
+    for counted in [
+        StatementKind::IncRef(place(2)),
+        StatementKind::DecRef(place(2)),
+        StatementKind::IncRef(field(2, 1)),
+        StatementKind::DecRef(field(2, 1)),
+    ] {
+        let found = findings(counted);
+        assert!(found.is_empty(), "{}", messages(&found));
+    }
+    let freed = messages(&findings(StatementKind::Dealloc(place(2))));
+    assert!(
+        freed.contains("Dealloc(`_2`)") && freed.contains("counted members held as its bytes"),
+        "{freed}"
+    );
+    let scalar = messages(&findings(StatementKind::DecRef(field(2, 0))));
+    assert!(scalar.contains("a scalar"), "{scalar}");
+}
+
 #[test]
 fn increment_of_a_scalar_local_is_flagged() {
     assert_count_flagged(
@@ -243,7 +272,7 @@ fn adjusting_a_counted_place_is_clean() {
 #[test]
 fn a_counted_optional_of_a_scalar_answers_as_its_classifier_says() {
     let body = body_of(&count_kinds(), 0, Vec::new());
-    let is_counted = body.is_counted(&count_kinds()[4]);
+    let is_counted = body.holds_counted(&count_kinds()[4]);
     let violations = count_findings(vec![stmt(StatementKind::IncRef(place(4)))]);
     assert_eq!(
         violations.is_empty(),
@@ -478,8 +507,8 @@ fn call_matching_its_callee_classes_is_clean() {
 fn value_call_mismatch_is_flagged_as_every_program_is_classified() {
     let mut caller = caller_body(TypeKind::String, TypeKind::Void);
     let mut callee = callee_body(pair(), TypeKind::Void);
-    caller.rc_classifier = RcClassifier::new(Rc::new(definitions()));
-    callee.rc_classifier = RcClassifier::new(Rc::new(definitions()));
+    caller.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::SHIPPED);
+    callee.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::SHIPPED);
     let text = call_findings(caller, callee);
     assert!(
         text.contains("argument 0") && text.contains("held as its bytes"),
@@ -643,7 +672,8 @@ fn an_unsettled_enum_argument_is_bound_only_at_its_position_and_in_its_arm_bindi
         0,
         vec![ret_block(vec![arm])],
     );
-    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
+    body.rc_classifier =
+        RcClassifier::new(Rc::new(outcome_definitions()), CountedAggregates::SHIPPED);
     let text = messages(&verify_bound_names(&body));
     assert!(
         !text.contains("`_1`"),
@@ -688,7 +718,8 @@ fn an_open_enum_argument_is_bound_only_at_its_position_and_in_its_arm_binding() 
         vec![ret_block(vec![arm])],
     );
     body.generics.bound_params.insert("B".to_string());
-    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
+    body.rc_classifier =
+        RcClassifier::new(Rc::new(outcome_definitions()), CountedAggregates::SHIPPED);
     let text = messages(&verify_bound_names(&body));
     assert!(
         !text.contains("`_1`"),
@@ -734,7 +765,8 @@ fn a_call_given_an_unsettled_value_returns_at_its_open_arguments_only() {
             vec![block(Vec::new(), call), ret_block(vec![passed_on])],
         );
         body.generics.bound_params.insert("B".to_string());
-        body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
+        body.rc_classifier =
+            RcClassifier::new(Rc::new(outcome_definitions()), CountedAggregates::SHIPPED);
         messages(&verify_bound_names(&body))
     };
 
@@ -813,7 +845,8 @@ fn an_aggregate_built_from_an_unsettled_value_is_bound_at_the_names_its_operands
         0,
         vec![ret_block(statements)],
     );
-    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
+    body.rc_classifier =
+        RcClassifier::new(Rc::new(outcome_definitions()), CountedAggregates::SHIPPED);
     let text = messages(&verify_bound_names(&body));
     for bound in ["`_3`", "`_4`", "`_5`", "`_10`"] {
         assert!(
@@ -926,7 +959,8 @@ fn a_collection_a_runtime_call_stores_an_unsettled_value_into_is_bound_at_its_na
             ret_block(Vec::new()),
         ],
     );
-    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
+    body.rc_classifier =
+        RcClassifier::new(Rc::new(outcome_definitions()), CountedAggregates::SHIPPED);
     let text = messages(&verify_bound_names(&body));
     assert!(
         !text.contains("`_3`"),
@@ -969,7 +1003,7 @@ fn a_function_signature_is_checked_with_a_private_type_written_by_its_name() {
     if let Some(private) = definitions.get("Outcome").cloned() {
         definitions.insert("local.k.a.Hidden".to_string(), private);
     }
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions));
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions), CountedAggregates::SHIPPED);
     let text = messages(&verify_bound_names(&body));
     assert!(
         text.contains("`_1` is declared at `Function() -> U`"),

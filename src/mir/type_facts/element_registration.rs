@@ -17,8 +17,9 @@
 //! register the same ones.
 
 use super::{
-    held_value_layout, is_unresolved_element, CopiedCollection, ElementCopy, ElementIdentity,
-    ElementQuestion, EqualityThunks, FloatWidth, TypeFacts, ValueLayout,
+    held_value_layout, holding, is_unresolved_element, slot_release, CopiedCollection, ElementCopy,
+    ElementIdentity, ElementQuestion, EqualityThunks, FloatWidth, Holding, SlotRelease, TypeFacts,
+    ValueLayout,
 };
 use crate::abi::layout as abi;
 use crate::ast::type_arguments::TypeArguments;
@@ -84,9 +85,14 @@ impl CallbackRole {
 /// one has nothing to release or copy.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallbackBody {
-    /// Releases one reference to the element, by the release plan of its
-    /// type.
+    /// Releases what the slot holds of the element, by the release plan of
+    /// its type: one reference to the block its word names, or each counted
+    /// member of the bytes of a value held as them.
     Release,
+    /// Retains each counted member of the bytes the slot holds, by the
+    /// release plan of their type. A copy of the container has copied the
+    /// bytes, so every block they name has one more holder.
+    Retain,
     /// Copies an inner collection in its slot through this runtime entry
     /// point, which copies each of its own elements through the callbacks it
     /// holds.
@@ -257,13 +263,17 @@ impl TypeFacts {
         }
         Ok(ElementCallbacks {
             drop: self.element_drop_callback(kind, code)?,
-            clone: self.element_clone_callback(kind),
+            clone: self.element_clone_callback(kind, code)?,
             order: self.element_order(kind, code.open),
         })
     }
 
     /// The function releasing one element of `kind`, or `None` when the
     /// element holds no reference to release.
+    ///
+    /// An element held as its bytes is released through the thunk of its own
+    /// type too: the thunk is handed the slot, and the type decides whether it
+    /// holds a word or counted members.
     ///
     /// A recorded instantiation of a generic class (`Box<String>`) routes to
     /// its per-instantiation decref thunk, so the concrete counted field is
@@ -276,9 +286,9 @@ impl TypeFacts {
         kind: &TypeKind,
         code: RegisteringCode<'_>,
     ) -> Result<Option<ElementCallback>, String> {
-        // A value held as its bytes holds no reference to release.
-        if held_value_layout(kind, self.scope(code.open)).is_some() {
-            return Ok(None);
+        match holding(kind, self.scope(code.open)) {
+            Holding::Bitwise(_) => return Ok(None),
+            Holding::Nothing | Holding::Open | Holding::Block | Holding::Inline(_) => {}
         }
         let release = |name: String| {
             Some(ElementCallback::new(
@@ -323,13 +333,24 @@ impl TypeFacts {
                  not yet concrete, as the others do"
             ));
         }
-        let thunk = self
-            .drop_thunk(class, custom_type_args(kind), code.open, code.bound)
-            .map_err(|refusal| refusal.0)?;
-        let per_instantiation = thunk.per_instantiation();
-        let symbol =
-            Symbol::type_thunk(ThunkKind::Decref, class, per_instantiation.iter().flatten());
+        let symbol = self.instantiated_thunk(ThunkKind::Decref, class, kind, code)?;
         Ok(symbol.link_name())
+    }
+
+    /// The `thunk` of the declared type `name` at the instantiation `kind`
+    /// spells, or the shared one where its drop thunk is.
+    fn instantiated_thunk(
+        &self,
+        thunk: ThunkKind,
+        name: &str,
+        kind: &TypeKind,
+        code: RegisteringCode<'_>,
+    ) -> Result<Symbol, String> {
+        let drop = self
+            .drop_thunk(name, custom_type_args(kind), code.open, code.bound)
+            .map_err(|refusal| refusal.0)?;
+        let arguments = drop.per_instantiation();
+        Ok(Symbol::type_thunk(thunk, name, arguments.iter().flatten()))
     }
 
     /// The function copying one element of `kind` for a copy of its
@@ -340,7 +361,49 @@ impl TypeFacts {
     /// A recorded instantiation of a generic class is cloned through the
     /// `clone` compiled for its concrete type, and one whose `clone` lowering
     /// withheld keeps the default path too: nothing that runs copies it.
-    pub fn element_clone_callback(&self, kind: &TypeKind) -> Option<ElementCallback> {
+    ///
+    /// The runtime shares an element by retaining the one word its slot
+    /// holds, which an element held as its bytes with counted members has
+    /// not, so such an element always registers the callback retaining them.
+    pub fn element_clone_callback(
+        &self,
+        kind: &TypeKind,
+        code: RegisteringCode<'_>,
+    ) -> Result<Option<ElementCallback>, String> {
+        match slot_release(kind, self.scope(code.open)) {
+            SlotRelease::Members => self.members_clone_callback(kind, code).map(Some),
+            SlotRelease::Word | SlotRelease::Nothing => Ok(self.word_clone_callback(kind)),
+        }
+    }
+
+    /// The callback retaining the counted members of an element of `kind`
+    /// held as its bytes, known by the clone thunk of its type.
+    fn members_clone_callback(
+        &self,
+        kind: &TypeKind,
+        code: RegisteringCode<'_>,
+    ) -> Result<ElementCallback, String> {
+        let thunk = match (Symbol::structural_thunk_of(ThunkKind::Clone, kind), kind) {
+            (Some(thunk), _) => thunk,
+            (None, TypeKind::Custom(name, _)) => {
+                self.instantiated_thunk(ThunkKind::Clone, name, kind, code)?
+            }
+            (None, _) => {
+                return Err(format!(
+                    "a `{kind}` held as its bytes has no name for the thunk copying it"
+                ))
+            }
+        };
+        Ok(ElementCallback::new(
+            thunk.link_name(),
+            CallbackRole::Clone,
+            CallbackBody::Retain,
+        ))
+    }
+
+    /// The function copying one element of `kind` held as a word; see
+    /// [`Self::element_clone_callback`].
+    fn word_clone_callback(&self, kind: &TypeKind) -> Option<ElementCallback> {
         let name = match self.element_copy(kind) {
             ElementCopy::Shared => return None,
             ElementCopy::Collection(collection) => {
@@ -480,7 +543,7 @@ impl TypeFacts {
     }
 
     fn scope<'s>(&'s self, open: &'s HashSet<String>) -> LayoutScope<'s> {
-        LayoutScope::new(self.definitions(), open)
+        self.layout_scope().opening(open)
     }
 }
 

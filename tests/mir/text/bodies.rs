@@ -10,8 +10,10 @@ use std::rc::Rc;
 
 use super::statements::PROGRAM;
 use super::{bodies, runtime};
+use miri::mir::rc::RcClassifier;
 use miri::mir::text::{body_without_spans, parse_body, print_body, ProgramTables};
 use miri::mir::{Body, ConstantTable, Rvalue, StatementKind};
+use miri::type_checker::value_class::CountedAggregates;
 
 /// The tables a body read back from `body`'s text answers from: `body`'s own.
 fn tables_of(body: &Body) -> ProgramTables {
@@ -144,7 +146,7 @@ fn clearing_spans_clears_a_table_read_in_many_places_once() {
 /// The tables no parsed body has: an empty program-wide set.
 fn empty_tables() -> ProgramTables {
     ProgramTables {
-        rc_classifier: Default::default(),
+        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
         resource_types: Default::default(),
     }
 }
@@ -300,7 +302,7 @@ fn main()
 fn a_malformed_body_is_an_error_at_its_line_and_column() {
     let text = "body \"f\" cpu args 0 {\n  let _1: int\n}\n";
     let tables = ProgramTables {
-        rc_classifier: Default::default(),
+        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
         resource_types: Default::default(),
     };
     let error = parse_body(text, &runtime, &tables).expect_err("a local out of order");

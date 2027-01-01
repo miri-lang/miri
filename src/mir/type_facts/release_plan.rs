@@ -9,13 +9,19 @@
 //! released through the drop thunk its [`super::DropPlan`] describes. A
 //! [`ReleasePlan`] names the shape and every counted member, so a backend
 //! emits the release and decides nothing.
+//!
+//! A value held as its bytes has no count of its own. What a copy of it
+//! retains and its end releases is each counted word among its bytes, which
+//! [`ReleasePlan::Inline`] lists by offset.
 
 use super::drop_plan::CountedSlot;
-use crate::ast::type_arguments::TypeArgKind;
-use crate::ast::type_arguments::TypeArgument;
+use crate::ast::type_arguments::{argument_type_marked, TypeArgKind, TypeArgument};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::mir::instantiation::field_types;
 use crate::mir::option_layout::{resolve_alias, LayoutScope};
-use crate::type_checker::value_class::{slot_release, SlotRelease};
+use crate::type_checker::value_class::{
+    holding, slot_release, FieldRepr, Holding, LayoutShape, SlotRelease, ValueLayout,
+};
 
 /// How a value of one type is freed once its count reaches zero.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,12 +58,32 @@ pub enum ReleasePlan {
     /// names (see [`super::ClosureEnv`]), or freed in place when the header
     /// names none.
     Closure,
+    /// A value held as its bytes: each counted member is released in place,
+    /// and there is no block to free.
+    Inline { members: Vec<InlineMember> },
     /// Anything else: the block is freed.
     Block,
 }
 
-/// A value released with a type argument that names no type, so the counted
-/// references it holds cannot be found; releasing it anyway would leak them.
+/// One counted word among the bytes of a value held as them: what a copy of
+/// the value retains and its end releases. The word is null where the member
+/// is an absent optional or was moved out, and then neither touches anything.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineMember {
+    /// Where the word sits, from the value's first byte.
+    pub offset: u32,
+    /// Where the presence tag of each optional around the word sits, from the
+    /// value's first byte, outermost first. The word is a member only while
+    /// every one of them is set: the bytes of an absent optional's payload
+    /// are unspecified.
+    pub present_when: Vec<u32>,
+    /// The type of the block the word names, as whose value it is released.
+    pub ty: Type,
+}
+
+/// A value whose counted references cannot be found, for the reason given: a
+/// type argument it is released with names no type, or a member of its bytes
+/// has no type the program declares. Releasing it anyway would leak them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnresolvedArgument(pub String);
 
@@ -69,7 +95,11 @@ pub fn release_plan(
 ) -> Result<ReleasePlan, UnresolvedArgument> {
     let resolved = resolve_alias(kind, scope.definitions);
     let kind = resolved.as_ref().map_or(kind, |target| &target.kind);
-    let counted = |ty: &Type| released_word(ty, scope).cloned();
+    if let Holding::Inline(layout) = holding(kind, scope) {
+        let members = inline_members(kind, &layout, scope)?;
+        return Ok(ReleasePlan::Inline { members });
+    }
+    let counted = |ty: &Type| released_slot(ty, scope).cloned();
     let plan = match kind.as_builtin_collection() {
         Some(BuiltinCollectionKind::Map) => ReleasePlan::Map {
             counted_value: counted(argument_type(kind, 1)?),
@@ -97,7 +127,7 @@ fn plan_of_other(
         },
         TypeKind::Option(payload) => ReleasePlan::Optional {
             payload: (**payload).clone(),
-            payload_counted: released_word(payload, scope).is_some(),
+            payload_counted: released_slot(payload, scope).is_some(),
         },
         TypeKind::String => ReleasePlan::String,
         TypeKind::Custom(name, args) => ReleasePlan::Named {
@@ -148,7 +178,7 @@ fn counted_slots(
     let mut counted = Vec::new();
     for (index, element) in elements.iter().enumerate() {
         let ty = resolved_type(Some(element), kind)?;
-        if let Some(ty) = released_word(ty, scope) {
+        if let Some(ty) = released_slot(ty, scope) {
             counted.push(CountedSlot {
                 index,
                 ty: ty.clone(),
@@ -158,13 +188,113 @@ fn counted_slots(
     Ok(counted)
 }
 
-/// `ty` when a slot holding a value of it releases the one counted word it
-/// holds ([`slot_release`]); `None` when the slot releases nothing.
-fn released_word<'t>(ty: &'t Type, scope: LayoutScope<'_>) -> Option<&'t Type> {
+/// `ty` when a slot holding a value of it releases what it holds, one counted
+/// word or the counted members of the value's bytes ([`slot_release`]); `None`
+/// when the slot releases nothing.
+fn released_slot<'t>(ty: &'t Type, scope: LayoutScope<'_>) -> Option<&'t Type> {
     match slot_release(&ty.kind, scope) {
-        SlotRelease::Word => Some(ty),
+        SlotRelease::Word | SlotRelease::Members => Some(ty),
         SlotRelease::Nothing => None,
     }
+}
+
+/// Every counted word among the bytes of a value of `kind`, laid out as
+/// `layout`, in the order the bytes hold them.
+fn inline_members(
+    kind: &TypeKind,
+    layout: &ValueLayout,
+    scope: LayoutScope<'_>,
+) -> Result<Vec<InlineMember>, UnresolvedArgument> {
+    let mut members = Vec::new();
+    let site = MemberSite {
+        offset: 0,
+        present_when: Vec::new(),
+    };
+    collect_inline_members(kind, layout, &site, scope, &mut members)?;
+    Ok(members)
+}
+
+/// Where a value nested in the one whose members are listed sits.
+struct MemberSite {
+    offset: u32,
+    present_when: Vec<u32>,
+}
+
+/// Append the counted words of the value of `kind` at `site`, laid out as
+/// `layout`, to `members`.
+fn collect_inline_members(
+    kind: &TypeKind,
+    layout: &ValueLayout,
+    site: &MemberSite,
+    scope: LayoutScope<'_>,
+    members: &mut Vec<InlineMember>,
+) -> Result<(), UnresolvedArgument> {
+    if !layout.holds_counted() {
+        return Ok(());
+    }
+    let resolved = resolve_alias(kind, scope.definitions);
+    let kind = resolved.as_ref().map_or(kind, |target| &target.kind);
+    let types = member_types(kind, scope)?;
+    let mut present_when = site.present_when.clone();
+    let fields = match &layout.shape {
+        LayoutShape::Record => layout.fields.as_slice(),
+        LayoutShape::Optional => {
+            let (tag, payload) = (layout.fields.split_first())
+                .ok_or_else(|| unlisted(kind, "its layout holds no presence tag"))?;
+            present_when.push(site.offset + tag.offset);
+            payload
+        }
+        LayoutShape::Enum { .. } => {
+            return Err(unlisted(
+                kind,
+                "an enum's counted payloads are not laid out inline",
+            ))
+        }
+    };
+    if fields.len() != types.len() {
+        return Err(unlisted(kind, "its members and its bytes do not match"));
+    }
+    for (field, ty) in fields.iter().zip(types) {
+        let offset = site.offset + field.offset;
+        match &field.repr {
+            FieldRepr::Counted => members.push(InlineMember {
+                offset,
+                present_when: present_when.clone(),
+                ty,
+            }),
+            FieldRepr::Value(inner) => {
+                let nested = MemberSite {
+                    offset,
+                    present_when: present_when.clone(),
+                };
+                collect_inline_members(&ty.kind, inner, &nested, scope, members)?;
+            }
+            FieldRepr::Scalar(_) | FieldRepr::OptionTag | FieldRepr::Overlay(_) => {}
+        }
+    }
+    Ok(())
+}
+
+/// The type each member of the struct, tuple or optional `kind` holds, in
+/// declaration order.
+fn member_types(kind: &TypeKind, scope: LayoutScope<'_>) -> Result<Vec<Type>, UnresolvedArgument> {
+    let types = if let TypeKind::Option(payload) = kind {
+        Some(vec![(**payload).clone()])
+    } else if let TypeKind::Tuple(elements) = kind {
+        elements.iter().map(argument_type_marked).collect()
+    } else if let TypeKind::Custom(name, args) = kind {
+        field_types(scope.definitions, name, args.as_deref())
+    } else {
+        None
+    };
+    types.ok_or_else(|| unlisted(kind, "its members have no types the program declares"))
+}
+
+/// The refusal to list the counted words of a `kind` value, for `reason`.
+fn unlisted(kind: &TypeKind, reason: &str) -> UnresolvedArgument {
+    UnresolvedArgument(format!(
+        "the counted members of a `{kind}` held as its bytes cannot be listed: {reason}"
+    ))
 }
 
 /// The type argument at `position` of the built-in collection `kind`.

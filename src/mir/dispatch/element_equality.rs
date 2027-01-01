@@ -18,7 +18,6 @@
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::instantiation::monomorphized_arguments;
-use crate::mir::option_layout::LayoutScope;
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::thunk_methods::{thunk_body, ThunkQuestion};
@@ -158,7 +157,7 @@ fn tuple_thunk_symbol(
         return None;
     };
     monomorphized_arguments(members, members.len(), type_defs)?;
-    let held = crate::mir::type_facts::held_value_layout(ty, LayoutScope::program(type_defs));
+    let held = crate::type_checker::value_class::bitwise_value_layout(ty, type_defs);
     if held.is_some_and(|layout| layout.is_compared_by_bytes()) {
         return None;
     }

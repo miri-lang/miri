@@ -18,6 +18,7 @@ use crate::mir::type_facts::payload_layout::{numbered_variant, variant_number};
 use crate::mir::{AggregateKind, Body, Operand, Place};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::utils::ResourceTypes;
+use crate::type_checker::value_class::{slot_release, SlotRelease};
 
 /// How a value on a write's path is made its own before the write.
 pub enum Unsharing {
@@ -35,7 +36,8 @@ pub enum Unsharing {
 /// value of that type is never shared or is shared by design.
 ///
 /// A value held as its bytes is copied whenever a binding, a field, an element
-/// or a closure takes it, so no second holder of it ever exists. Any other
+/// or a closure takes it, each counted member among the bytes retained, so no
+/// second holder of the bytes ever exists. Any other
 /// struct is a reference-counted allocation that a copy shares, and a write
 /// copies it first.
 pub fn unsharing(body: &Body, ty: &Type) -> Option<Unsharing> {
@@ -76,7 +78,7 @@ pub fn variant_unsharing(body: &Body, ty: &Type, variant: usize) -> Option<Varia
         return None;
     };
     if body.value_layout(&ty.kind).is_some()
-        || !body.is_counted(&ty.kind)
+        || !body.is_block(&ty.kind)
         || body.resource_types.holds(&ty.kind)
     {
         return None;
@@ -208,6 +210,20 @@ pub fn is_copied_on_write(body: &Body, ty: &Type) -> bool {
     unsharing(body, ty).is_some()
 }
 
+/// Whether a body of the program that writes a parameter of type `ty`, held
+/// in `body`, writes a copy of it that it binds on entry and owns: a value a
+/// write copies, and a value whose bytes hold counted members, since a store
+/// over one of those releases a reference the caller still holds.
+///
+/// A value whose bytes hold no reference needs no such copy of its own: a
+/// body writing one is handed a copy of the bytes (`value_arguments`).
+pub fn is_copied_on_entry(body: &Body, ty: &Type) -> bool {
+    match slot_release(&ty.kind, body.layout_scope()) {
+        SlotRelease::Members => true,
+        SlotRelease::Word | SlotRelease::Nothing => is_copied_on_write(body, ty),
+    }
+}
+
 /// Whether a value of type `ty`, held in `body`, is a class instance that a
 /// second binding shares and that a write through either name changes for
 /// both: one that is no resource (`resources` says which types are) and
@@ -222,7 +238,7 @@ pub fn is_shared_on_assignment(body: &Body, ty: &Type, resources: &ResourceTypes
     };
     let definition = body.rc_classifier.definitions().get(name.as_str());
     matches!(definition, Some(TypeDefinition::Class(_)))
-        && body.is_counted(&ty.kind)
+        && body.is_block(&ty.kind)
         && !is_copied_on_write(body, ty)
         && !resources.holds(&ty.kind)
 }

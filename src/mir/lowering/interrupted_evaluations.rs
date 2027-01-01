@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::mir::option_layout::is_nullable_pointer_payload;
+use crate::mir::option_layout::is_whole_payload;
 use crate::mir::visitor::Visitor;
 use crate::mir::{lent_entry, BasicBlock, Body, Local, Operand, Place, StatementKind};
 
@@ -202,7 +202,7 @@ fn join_into(into: &mut Holders, from: &Holders) -> bool {
 }
 
 /// Takes each local a `move` names out of the holders: a whole local, or an
-/// optional whose payload is its only reference.
+/// optional whose payload, which it names, holds all its references.
 struct MovedLocals<'a> {
     body: &'a Body,
     holders: &'a mut Holders,
@@ -211,7 +211,7 @@ struct MovedLocals<'a> {
 impl Visitor for MovedLocals<'_> {
     fn visit_operand(&mut self, operand: &Operand, _location: BasicBlock) {
         if let Operand::Move(place) = operand {
-            if place.projection.is_empty() || is_nullable_pointer_payload(place, self.body) {
+            if place.projection.is_empty() || is_whole_payload(place, self.body) {
                 self.holders.remove(&place.local);
             }
         }

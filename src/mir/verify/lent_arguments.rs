@@ -94,7 +94,7 @@ fn body_violations(
                 && declared
                     .as_ref()
                     .is_some_and(|ty| is_copied_on_write(body, ty));
-            let is_counted = declared.is_some_and(|ty| body.is_counted(&ty.kind));
+            let is_counted = declared.is_some_and(|ty| body.holds_counted(&ty.kind));
             if made_unique {
                 continue;
             }

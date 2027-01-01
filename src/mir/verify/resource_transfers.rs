@@ -216,7 +216,7 @@ fn is_owned_resource_binding(
         && decl.is_user_variable
         && !body.captures.env_capture_locals.contains(&local)
         && !ownership.is_borrowed(local)
-        && body.is_counted_local(local)
+        && body.holds_counted_local(local)
         && hooks.may_run_drop_hook(&decl.ty)
 }
 

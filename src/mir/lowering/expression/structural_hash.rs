@@ -190,7 +190,7 @@ fn emit_option_hash(
     // if hashing is ever lowered inline, release it with `emit_temp_drop`
     // where the branch converges, as structural equality does. The member
     // reads further down share the same shape.
-    if ctx.is_counted(&inner_ty.kind) {
+    if ctx.holds_counted(&inner_ty.kind) {
         ctx.register_scope_temp(payload);
     }
     let hashed = emit_structural_hash(
@@ -309,7 +309,7 @@ fn emit_enum_hash(
                 &payload_ty.kind,
                 Operand::Copy(Place::new(payload)),
             )?;
-            if ctx.is_counted(&payload_ty.kind) {
+            if ctx.holds_counted(&payload_ty.kind) {
                 ctx.emit_temp_drop(payload, watermark, span);
             }
             hash = combine(ctx, hash, part, span)?;
@@ -362,7 +362,7 @@ fn emit_members_hash(
     let mut hash = int_constant(ctx, member_types.len() as i128, span);
     for (index, member_ty) in member_types.iter().enumerate() {
         let member = materialize_field(ctx, &place, PlaceElem::Field(index), member_ty, span);
-        if ctx.is_counted(&member_ty.kind) {
+        if ctx.holds_counted(&member_ty.kind) {
             ctx.register_scope_temp(member);
         }
         let part = emit_structural_hash(

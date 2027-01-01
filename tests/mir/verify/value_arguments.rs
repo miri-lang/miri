@@ -2,15 +2,19 @@
 // Copyright (c) Viacheslav Shynkarenko
 
 //! Tests for the rule that a value held as its bytes is handed to a call as a
-//! whole local the call does not also write, and is never handed over owned.
+//! whole local the call does not also write, and is handed over owned only
+//! when it holds a count.
 //!
 //! Each broken fixture is checked twice: as built, and as the copy pass
 //! leaves it.
 
 use crate::mir::value_bodies::*;
+use miri::ast::types::TypeKind;
+use miri::mir::rc::RcClassifier;
 use miri::mir::value_arguments::copy_value_arguments;
 use miri::mir::verify::{verify_value_arguments, VerificationViolation};
 use miri::mir::{ArgMode, Body, Operand};
+use miri::type_checker::value_class::CountedAggregates;
 
 fn messages(violations: &[VerificationViolation]) -> String {
     violations
@@ -75,6 +79,19 @@ fn a_value_argument_the_call_writes_through_out_is_flagged() {
 fn a_value_argument_passed_owned_is_flagged() {
     let body = caller(call(vec![copy(1)], vec![ArgMode::Owned], place(0)));
     assert_one_finding(&body, "passed owned");
+}
+
+/// A value with a counted member among its bytes has references a callee can
+/// take over.
+#[test]
+fn a_value_argument_with_a_counted_member_is_passed_owned() {
+    let labelled = TypeKind::Tuple(vec![type_expr(TypeKind::String), type_expr(TypeKind::Int)]);
+    let handing = call(vec![copy(1)], vec![ArgMode::Owned], place(0));
+    let kinds = [TypeKind::Int, labelled];
+    let mut body = body_over(&kinds, 0, block(Vec::new(), handing));
+    body.rc_classifier = RcClassifier::new(Default::default(), CountedAggregates::Inline);
+    let violations = verify_value_arguments(&body);
+    assert!(violations.is_empty(), "{}", messages(&violations));
 }
 
 #[test]

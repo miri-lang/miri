@@ -105,7 +105,7 @@ use super::returned_places::ReturnedPlaces;
 use super::statements::returns::collect_tail_statements;
 use super::type_identities::DeclaredNames;
 use super::utils::{Instantiations, ResourceTypes};
-use super::value_class::{holding, LayoutScope};
+use super::value_class::holds_no_reference;
 use super::TypeChecker;
 
 /// Zero-based index of a parameter in a function's parameter list.
@@ -1369,8 +1369,7 @@ impl<'a> ReturnFlowAnalyzer<'a> {
         match self.types.get(&expr.id) {
             Some(ty) => {
                 matches!(ty.kind, TypeKind::Function(_))
-                    || !holding(&ty.kind, LayoutScope::program(self.type_definitions))
-                        .holds_no_reference()
+                    || !holds_no_reference(&ty.kind, self.type_definitions)
                     || self.resources.holds(&ty.kind)
             }
             None => false,

@@ -21,6 +21,7 @@ use miri::mir::{
     Body, Constant, Discriminant, EndCause, ExecutionModel, FlagOf, Local, LocalDecl, Operand,
     Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
+use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 
 fn span() -> Span {
@@ -673,7 +674,8 @@ fn enum_payload_body(statements: Vec<Statement>) -> Body {
     });
     let definitions = HashMap::from([("Holder".to_string(), holder)]);
     let mut body = Body::new(0, span(), ExecutionModel::Cpu);
-    body.rc_classifier = RcClassifier::new(std::rc::Rc::new(definitions));
+    body.rc_classifier =
+        RcClassifier::new(std::rc::Rc::new(definitions), CountedAggregates::SHIPPED);
     body.new_local(LocalDecl::new(Type::new(TypeKind::Void, span()), span()));
     let enum_ty = Type::new(TypeKind::Custom("Holder".to_string(), None), span());
     body.new_local(LocalDecl::new(enum_ty, span()));

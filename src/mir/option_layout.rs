@@ -206,9 +206,9 @@ pub fn is_nullable_pointer_optional(kind: &TypeKind, scope: LayoutScope<'_>) -> 
 /// A field of an enum place names no variant, so the optional it holds is
 /// read off `moved`, the type of the local the take moves it into.
 ///
-/// `None` for every other place: one crossing no box (the payload of an
-/// optional held as its payload's own pointer moves the optional's own
-/// reference, [`is_nullable_pointer_payload`]), one crossing a layer held as
+/// `None` for every other place: one crossing no box (that payload holds
+/// every reference its optional does, and moving it moves the optional's own,
+/// [`is_whole_payload`]), one crossing a layer held as
 /// bytes, the value a box holds when no optional layer is left to empty, a
 /// place past an enum's field, and an enum payload held as bytes.
 pub fn taken_payload_hole(
@@ -293,20 +293,25 @@ pub fn filled_take<'s>(
         .then_some(taken)
 }
 
-/// Whether `place` is the payload of an optional `body` holds in a local of
-/// its own as its payload's own pointer ([`is_nullable_pointer_optional`]):
-/// a projection a `move` may name on its own, since that payload is the
-/// optional's only reference and moving it hands on the optional's. The only
-/// other one is a take, which empties its hole next
-/// ([`taken_payload_hole`]).
-pub fn is_nullable_pointer_payload(place: &crate::mir::Place, body: &crate::mir::Body) -> bool {
-    matches!(
-        place.projection.as_slice(),
-        [crate::mir::place::PlaceElem::Field(0)]
-    ) && is_nullable_pointer_optional(
-        &body.local_decls[place.local.0].ty.kind,
-        body.layout_scope(),
-    )
+/// Whether `place` is a payload holding every reference the optional `body`
+/// holds in a local of its own does: a projection a `move` may name on its
+/// own, since moving it hands on all the optional held. The optional is its
+/// payload's own pointer ([`is_nullable_pointer_optional`]), or it is held as
+/// its bytes, whose tags hold no reference; a box on the way is a block of
+/// its own, which stays behind. The only other projection a `move` may name
+/// is a take, which empties its hole next ([`taken_payload_hole`]).
+pub fn is_whole_payload(place: &crate::mir::Place, body: &crate::mir::Body) -> bool {
+    use crate::mir::place::PlaceElem;
+    let depth = place.projection.len();
+    if depth == 0 || !(place.projection.iter()).all(|elem| matches!(elem, PlaceElem::Field(0))) {
+        return false;
+    }
+    let kind = &body.local_decls[place.local.0].ty.kind;
+    let layers = OptionalLayers::of(kind, body.layout_scope()).reprs();
+    let crosses_no_box = layers
+        .get(..depth)
+        .is_some_and(|crossed| !crossed.contains(&LayerRepr::Boxed));
+    crosses_no_box && body.holds_counted(kind)
 }
 
 /// The type the alias `kind` names stands for, with the alias's parameters

@@ -1,0 +1,27 @@
+// The same copy after a retain of the field it reads: the string is held
+// once more, by the local, until the local releases it.
+// run: verify
+// aggregates: inline
+// expect: clean
+// declare {
+// struct Record
+//     name String
+//     count int
+//
+// class Holder
+//     var record Record
+// }
+body "take" cpu args 1 source 0 {
+  let _0: int
+  let _1: Holder name "h" user
+  let _2: Record name "r" user
+  bb0: {
+    live _2;
+    incref _1.0;
+    _2 = use copy _1.0;
+    decref _2;
+    dead _2 scope;
+    _0 = use const i64 0: int;
+    return
+  }
+}

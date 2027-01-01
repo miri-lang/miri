@@ -21,6 +21,7 @@ use miri::error::syntax::Span;
 use miri::type_checker::context::{
     ClassDefinition, GenericDefinition, MethodInfo, TraitDefinition,
 };
+use miri::type_checker::value_class::{CountedAggregates, LayoutScope};
 use std::collections::BTreeMap;
 
 fn span() -> Span {
@@ -486,7 +487,9 @@ fn vtable_instance_at_spelled_arguments_names_its_instantiation_bodies() {
     };
     assert_eq!(instance.symbol(), "miri.Impl$String.$vtable");
     assert_eq!(
-        slot_target_names(instance.slot_targets(&defs)),
+        slot_target_names(
+            instance.slot_targets(LayoutScope::closed(&defs, CountedAggregates::SHIPPED))
+        ),
         vec![
             ("describe", Some("miri.Impl$String.describe".to_string())),
             ("name", Some("miri.Impl$String.name".to_string())),
@@ -510,7 +513,9 @@ fn vtable_instance_without_spelled_arguments_names_the_shared_bodies() {
     };
     assert_eq!(instance.symbol(), "miri.Impl.$vtable");
     assert_eq!(
-        slot_target_names(instance.slot_targets(&defs)),
+        slot_target_names(
+            instance.slot_targets(LayoutScope::closed(&defs, CountedAggregates::SHIPPED))
+        ),
         vec![
             ("describe", Some("miri.Op.describe".to_string())),
             ("name", Some("miri.Impl.name".to_string())),

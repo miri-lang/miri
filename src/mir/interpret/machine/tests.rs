@@ -8,8 +8,10 @@
 use super::{At, Machine};
 use crate::mir::interpret::frame::{Frame, POINTER};
 use crate::mir::interpret::scalar::{Value, Width};
+use crate::mir::rc::RcClassifier;
 use crate::mir::text::{parse_program, ProgramTables};
 use crate::mir::{Local, Place, Rvalue};
+use crate::type_checker::value_class::CountedAggregates;
 
 /// A body with a local to take the address of and a slot to hold it.
 const ADDRESSED: &str = r#"
@@ -27,7 +29,7 @@ body "main" cpu args 0 {
 #[test]
 fn a_reference_to_a_local_is_a_pointer_word_never_a_block_address() {
     let tables = ProgramTables {
-        rc_classifier: Default::default(),
+        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
         resource_types: Default::default(),
     };
     let bodies = parse_program(ADDRESSED, &|_| None, &tables).expect("the body reads");

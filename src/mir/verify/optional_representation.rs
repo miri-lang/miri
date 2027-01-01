@@ -110,7 +110,10 @@ impl<'a> Layouts<'a> {
     /// What this body's optionals are laid out against: the type table and the
     /// parameters the body leaves open.
     fn scope(&self) -> LayoutScope<'a> {
-        LayoutScope::new(self.definitions, &self.body.generics.type_params)
+        LayoutScope {
+            definitions: self.definitions,
+            ..self.body.layout_scope()
+        }
     }
 
     /// The violations one statement raises.
@@ -362,7 +365,10 @@ impl<'a> Layouts<'a> {
     where
         'a: 'b,
     {
-        LayoutScope::new(self.definitions, &callee.generics.type_params)
+        LayoutScope {
+            definitions: self.definitions,
+            ..callee.layout_scope()
+        }
     }
 
     /// The type `operand` reads, unless it is the absent value, whose type

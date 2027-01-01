@@ -12,6 +12,7 @@ use miri::mir::type_facts::{
     ClassDefinition, ElementIdentity, FloatWidth, TypeDefinition, TypeFacts,
 };
 use miri::type_checker::context::{EnumDefinition, StructDefinition, TraitDefinition};
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 fn ty(kind: TypeKind) -> Type {
@@ -71,7 +72,14 @@ fn defs_with_copy_trait<const N: usize>(
 
 /// The settled facts over `table`, with no instantiations and no bodies.
 fn facts_of(table: HashMap<String, TypeDefinition>) -> TypeFacts {
-    TypeFacts::new(table, HashMap::new(), Default::default(), []).unwrap()
+    TypeFacts::new(
+        table,
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [],
+    )
+    .unwrap()
 }
 
 fn enum_def<const N: usize>(variants: [(&str, Vec<TypeKind>); N]) -> EnumDefinition {

@@ -40,6 +40,8 @@ pub mod rc_insertion;
 pub mod stable_collections;
 pub mod unshare_elision;
 
+pub(crate) use lent_arguments::end_after_call;
+
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::{Body, ExecutionModel};
 use rc_elision::RcElision;

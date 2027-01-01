@@ -13,6 +13,7 @@ use miri::mir::rc::RcClassifier;
 use miri::mir::types::MirType;
 use miri::mir::{ExecutionModel, Local, LocalDecl};
 use miri::type_checker::context::{StructDefinition, TypeDefinition};
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -108,7 +109,7 @@ fn test_ty_projected_custom_struct_field() {
         module: String::new(),
     });
     let definitions = HashMap::from([("Point".to_string(), point)]);
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions));
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions), CountedAggregates::SHIPPED);
     let local = new_local_with_mir_ty(&mut body, MirType::Custom("Point".to_string()));
 
     let place = Place {

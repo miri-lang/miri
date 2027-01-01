@@ -9,8 +9,10 @@
 use std::collections::HashMap;
 
 use miri::mir::interpret::{Machine, Trap, Value};
+use miri::mir::rc::RcClassifier;
 use miri::mir::text::{parse_program, ProgramTables};
 use miri::mir::type_facts::TypeFacts;
+use miri::type_checker::value_class::CountedAggregates;
 
 /// The body of a closure capturing one integer, which it hands back.
 const LAMBDA: &str = r#"
@@ -32,13 +34,14 @@ body "lambda" cpu args 1 {
 #[test]
 fn a_closure_body_handed_a_word_that_names_no_closure_faults_naming_it() {
     let tables = ProgramTables {
-        rc_classifier: Default::default(),
+        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
         resource_types: Default::default(),
     };
     let bodies =
         parse_program(LAMBDA, &crate::mir::text::runtime, &tables).expect("the body reads");
     let facts = TypeFacts::new(
         HashMap::new(),
+        CountedAggregates::SHIPPED,
         HashMap::new(),
         Default::default(),
         bodies.iter().map(|(_, body)| body),

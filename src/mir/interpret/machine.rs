@@ -20,7 +20,7 @@ use crate::ast::types::{Type, TypeKind};
 use crate::error::syntax::Span;
 use crate::mir::dispatch::VtableInstance;
 use crate::mir::place_type::PlaceTypes;
-use crate::mir::type_facts::TypeFacts;
+use crate::mir::type_facts::{slot_release, SlotRelease, TypeFacts};
 use crate::mir::{
     AggregateKind, BinOp, Body, Local, Operand, Place, Rvalue, Statement, StatementKind,
     TerminatorKind,
@@ -374,12 +374,18 @@ impl<'p> Machine<'p> {
                 Ok(())
             }
             StatementKind::IncRef(place) => {
+                if let Some(held) = self.held_inline(body, frame, place, at)? {
+                    return self.retain_members(body, &held.ty.kind, held.address, at);
+                }
                 let address = self.read_address(body, frame, place, at)?;
                 self.heap
                     .retain(address)
                     .map_err(|fault| heap_trap(fault, at))
             }
             StatementKind::DecRef(place) => {
+                if let Some(held) = self.held_inline(body, frame, place, at)? {
+                    return self.release_members(body, &held.ty.kind, held.address, at);
+                }
                 let address = self.read_address(body, frame, place, at)?;
                 if self
                     .heap
@@ -400,8 +406,29 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// Where `place`, whose count a statement changes, is held when it holds
+    /// counted members among its bytes; `None` when it names a block.
+    fn held_inline(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        place: &Place,
+        at: &At,
+    ) -> Result<Option<Held>, Trap> {
+        let held = self.held_for_count(body, frame, place, at)?;
+        match slot_release(&held.ty.kind, body.layout_scope()) {
+            SlotRelease::Members if frame.is_written(place.local) => Ok(Some(held)),
+            SlotRelease::Members => {
+                Err(at.fault(format!("a count of {place}, which holds no value")))
+            }
+            SlotRelease::Word | SlotRelease::Nothing => Ok(None),
+        }
+    }
+
     /// `destination = rvalue`: a value held as its bytes is copied or built
-    /// in place, any other one computed and stored.
+    /// in place, any other one computed and stored. An element the write
+    /// replaces releases its counted members first, as [`Self::assign_word`]
+    /// releases a counted word.
     fn assign(
         &mut self,
         body: &Body,
@@ -432,6 +459,14 @@ impl<'p> Machine<'p> {
         let held = self.held_as(body, frame, destination, writer.as_ref(), at)?;
         if body.value_layout(&held.ty.kind).is_none() {
             return self.assign_word(body, frame, (destination, rvalue), &held, at);
+        }
+        if is_element_write(destination) {
+            match slot_release(&held.ty.kind, body.layout_scope()) {
+                SlotRelease::Members => {
+                    self.release_members(body, &held.ty.kind, held.address, at)?
+                }
+                SlotRelease::Word | SlotRelease::Nothing => {}
+            }
         }
         match rvalue {
             Rvalue::Use(operand) if values::is_absent(operand) => {
@@ -475,7 +510,7 @@ impl<'p> Machine<'p> {
         at: &At,
     ) -> Result<(), Trap> {
         let value = self.evaluate(body, frame, (rvalue, destination), at)?;
-        if is_element_write(destination) && body.is_counted(&held.ty.kind) {
+        if is_element_write(destination) && body.is_block(&held.ty.kind) {
             self.release_member(body, &held.ty.kind, held.address, at)?;
         }
         self.write_place_as(body, frame, destination, (value, Some(&held.ty)), at)

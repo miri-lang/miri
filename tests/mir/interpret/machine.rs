@@ -21,6 +21,8 @@ use miri::type_checker::context::{
     ClassDefinition, EnumDefinition, GenericDefinition, MethodInfo, TypeDefinition,
 };
 use miri::type_checker::resource_types::ResourceTypes;
+use miri::type_checker::value_class::CountedAggregates;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -42,7 +44,7 @@ body "main" cpu args 0 {
 #[test]
 fn a_constant_table_read_is_refused_as_a_form_the_interpreter_does_not_run() {
     let tables = ProgramTables {
-        rc_classifier: Default::default(),
+        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
         resource_types: Default::default(),
     };
     let bodies =
@@ -118,7 +120,7 @@ body "main" cpu args 0 {{
 "#
     );
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Rc::new(class_definitions())),
+        rc_classifier: RcClassifier::new(Rc::new(class_definitions()), CountedAggregates::SHIPPED),
         resource_types: Default::default(),
     };
     let bodies =
@@ -127,10 +129,13 @@ body "main" cpu args 0 {{
     machine.run("main", Vec::new())
 }
 
-/// A runtime that hands out zeroed blocks and frees none.
+/// A runtime that hands out zeroed blocks and frees none, counting the blocks
+/// it hands out and the blocks the interpreter reports as laid out.
 #[derive(Default)]
 struct Blocks {
     held: Vec<Box<[u64]>>,
+    handed: Rc<Cell<usize>>,
+    reported: Rc<Cell<usize>>,
 }
 
 impl RuntimeCalls for Blocks {
@@ -144,9 +149,13 @@ impl RuntimeCalls for Blocks {
                 let block = vec![0u64; bytes.div_ceil(8) as usize].into_boxed_slice();
                 let address = block.as_ptr() as u64;
                 self.held.push(block);
+                self.handed.set(self.handed.get() + 1);
                 Ok(Some(address))
             }
-            ("miri_rt_class_alloc_track", [_]) => Ok(None),
+            ("miri_rt_class_alloc_track", [_]) => {
+                self.reported.set(self.reported.get() + 1);
+                Ok(None)
+            }
             (other, _) => Err(format!("the stand-in runs no `{other}`")),
         }
     }
@@ -179,6 +188,48 @@ fn instances_of_a_class_carrying_no_class_word_are_not_compared() {
         matches!(&result, Err(Trap::Fault { reason, .. }) if reason.contains("no class word")),
         "{result:?}"
     );
+}
+
+/// The blocks a run building an instance of `Plain`, and a tuple holding it
+/// beside an `int`, asks the runtime for and reports to it, each once, in a
+/// program holding such a tuple as `aggregates` says.
+fn blocks_of_a_tuple_with_an_instance(aggregates: CountedAggregates) -> usize {
+    let program = r#"
+body "main" cpu args 0 {
+  let _0: int
+  let _1: Plain
+  let _2: (Plain, int)
+  bb0: {
+    _1 = aggregate class<Plain> ();
+    _2 = aggregate tuple<(Plain, int)>(move _1, const i64 7: int);
+    _0 = use copy _2.1;
+    return
+  }
+}
+"#;
+    let tables = ProgramTables {
+        rc_classifier: RcClassifier::new(Rc::new(class_definitions()), aggregates),
+        resource_types: Default::default(),
+    };
+    let bodies =
+        parse_program(program, &crate::mir::text::runtime, &tables).expect("the body reads");
+    let runtime = Blocks::default();
+    let (handed, reported) = (Rc::clone(&runtime.handed), Rc::clone(&runtime.reported));
+    let mut machine = Machine::new(&bodies, 1_000).with_runtime(Box::new(runtime));
+    let result = machine.run("main", Vec::new());
+    assert_eq!(result.map(|value| value.integer()), Ok(Some(7)));
+    assert_eq!(reported.get(), handed.get(), "each block is reported once");
+    handed.get()
+}
+
+/// A tuple held as its bytes lives where it is built and asks for no block;
+/// held as a block it asks for one beside its member's.
+#[test]
+fn a_tuple_held_as_its_bytes_allocates_no_block() {
+    let inline = blocks_of_a_tuple_with_an_instance(CountedAggregates::Inline);
+    assert_eq!(inline, 1, "the instance alone");
+    let blocks = blocks_of_a_tuple_with_an_instance(CountedAggregates::Blocks);
+    assert_eq!(blocks, 2, "the instance and the tuple");
 }
 
 /// The enum `name`, its variants each with its payload types.
@@ -261,7 +312,7 @@ body "main" cpu args 0 {{
     );
     let definitions = Rc::new(enum_definitions());
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Rc::clone(&definitions)),
+        rc_classifier: RcClassifier::new(Rc::clone(&definitions), CountedAggregates::SHIPPED),
         resource_types: Rc::new(ResourceTypes::of(&definitions, &Default::default())),
     };
     let bodies =

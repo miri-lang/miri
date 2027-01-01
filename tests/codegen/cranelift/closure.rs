@@ -26,6 +26,7 @@ use miri::mir::{
     AggregateKind, BasicBlockData, Body, ExecutionModel, Local, LocalDecl, Operand, Place, Rvalue,
     Statement, StatementKind, Terminator, TerminatorKind,
 };
+use miri::type_checker::value_class::CountedAggregates;
 use std::collections::HashMap;
 
 fn span() -> Span {
@@ -107,6 +108,7 @@ fn compiled_closure(id: usize, captures: &[TypeKind]) -> (Symbol, Vec<u8>) {
     let creator = creating(&closure);
     let facts = TypeFacts::new(
         HashMap::new(),
+        CountedAggregates::SHIPPED,
         HashMap::new(),
         Default::default(),
         [&creator, &lambda],

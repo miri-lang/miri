@@ -34,7 +34,9 @@ use crate::mir::type_facts::payload_layout::{
     aggregate_layout, class_payload_layout, enum_payload_field_kind, enum_payload_layout,
     field_layout, word_of, Member, Word,
 };
-use crate::mir::type_facts::{release_steps, DroppedMembers, ReleasePlan, TypeDefinition};
+use crate::mir::type_facts::{
+    release_steps, slot_release, DroppedMembers, ReleasePlan, SlotRelease, TypeDefinition,
+};
 use crate::mir::{AggregateKind, Body, FilledFields, Operand};
 use crate::runtime_fns::rt;
 
@@ -407,7 +409,8 @@ impl Machine<'_> {
             | ReleasePlan::Set
             | ReleasePlan::List { .. }
             | ReleasePlan::Array { .. }
-            | ReleasePlan::Closure => {
+            | ReleasePlan::Closure
+            | ReleasePlan::Inline { .. } => {
                 return Err(at.unsupported(&format!("the release of a `{kind}`")))
             }
         }
@@ -423,8 +426,7 @@ impl Machine<'_> {
         address: u64,
         at: &At,
     ) -> Result<(), Trap> {
-        let definitions = body.rc_classifier.definitions();
-        let (hook, members) = release_steps(definitions, name, args);
+        let (hook, members) = release_steps(body.layout_scope(), name, args);
         if let Some(hook) = hook {
             (self.heap.hold_for_hook(address)).map_err(|fault| heap_trap(fault, at))?;
             self.run_hook(&hook.link_name(), address)?;
@@ -480,7 +482,9 @@ impl Machine<'_> {
         self.call_passed(name, args).map(|_| ())
     }
 
-    /// Releases the counted member of type `kind` held at `address`.
+    /// Releases what the counted member of type `kind` held at `address`
+    /// holds: the block its word names, or the counted members of the bytes of
+    /// a value held as them.
     pub(super) fn release_member(
         &mut self,
         body: &Body,
@@ -488,6 +492,10 @@ impl Machine<'_> {
         address: u64,
         at: &At,
     ) -> Result<(), Trap> {
+        match slot_release(kind, body.layout_scope()) {
+            SlotRelease::Members => return self.release_members(body, kind, address, at),
+            SlotRelease::Word | SlotRelease::Nothing => {}
+        }
         // SAFETY: the member is a counted word of a live block's payload.
         let Value::Addr(block) = (unsafe { frame::load(address, kind, true) }) else {
             return Ok(());

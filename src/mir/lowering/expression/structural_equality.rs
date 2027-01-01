@@ -856,7 +856,7 @@ fn emit_variant_payload_equality(
             true,
         )?;
 
-        if ctx.is_counted(&payload_ty.kind) {
+        if ctx.holds_counted(&payload_ty.kind) {
             ctx.emit_temp_drop(lhs_payload, vctx.watermark, span);
             ctx.emit_temp_drop(rhs_payload, vctx.watermark, span);
         }

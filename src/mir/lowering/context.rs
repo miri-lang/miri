@@ -344,8 +344,10 @@ impl<'a> LoweringContext<'a> {
         is_release: bool,
     ) -> Self {
         // Reference counting reads the program's type table, shared by every body.
-        body.rc_classifier =
-            crate::mir::rc::RcClassifier::new(type_checker.shared_type_definitions());
+        body.rc_classifier = crate::mir::rc::RcClassifier::new(
+            type_checker.shared_type_definitions(),
+            type_checker.counted_aggregates,
+        );
         body.resource_types = type_checker.shared_resource_types();
 
         let source = type_checker.entry_source.as_deref();
@@ -1004,7 +1006,8 @@ impl<'a> LoweringContext<'a> {
         scope.owned_temps.push(local);
         let opening = scope.opening;
         let built_on_every_path = opening.block == self.current_block;
-        if !built_on_every_path && local.0 >= opening.locals && self.body.is_counted_local(local) {
+        if !built_on_every_path && local.0 >= opening.locals && self.body.holds_counted_local(local)
+        {
             self.start_storage_at(index, local);
         }
     }
@@ -1082,7 +1085,7 @@ impl<'a> LoweringContext<'a> {
     /// statement no pass reads.
     pub(crate) fn emit_managed_temp_dead(&mut self, local: Local, span: Span) {
         let kind = self.body.local_decls[local.0].ty.kind.clone();
-        if self.is_counted(&kind) {
+        if self.holds_counted(&kind) {
             self.push_statement(crate::mir::Statement {
                 kind: StatementKind::storage_dead(Place::new(local)),
                 span,
@@ -1190,7 +1193,7 @@ impl<'a> LoweringContext<'a> {
         !declaration.is_user_variable
             && declaration.holds_for.is_none()
             && self.is_released_by_expression(local, 0)
-            && self.body.is_counted_local(local)
+            && self.body.holds_counted_local(local)
     }
 
     pub fn push_local(&mut self, name: String, ty: Type, span: Span) -> Local {
@@ -1437,10 +1440,16 @@ impl<'a> LoweringContext<'a> {
         LocalDecl::new(self.resolve_self_in(&ty), span)
     }
 
-    /// Returns `true` if `kind` requires reference-count management, as the
-    /// body's classifier decides it (see [`crate::mir::rc::RcClassifier`]).
-    pub fn is_counted(&self, kind: &crate::ast::types::TypeKind) -> bool {
-        self.body.is_counted(kind)
+    /// Whether a value of `kind` holds a reference of its own, which its copy
+    /// takes and its end releases ([`Body::holds_counted`]).
+    pub fn holds_counted(&self, kind: &crate::ast::types::TypeKind) -> bool {
+        self.body.holds_counted(kind)
+    }
+
+    /// Whether a value of `kind` is one word naming a counted block
+    /// ([`Body::is_block`]).
+    pub fn is_block(&self, kind: &crate::ast::types::TypeKind) -> bool {
+        self.body.is_block(kind)
     }
 
     /// Emits `StorageDead` for `local` if it was created at or after `watermark`
@@ -1463,7 +1472,7 @@ impl<'a> LoweringContext<'a> {
             return;
         }
         let kind = self.body.local_decls[local.0].ty.kind.clone();
-        if self.is_counted(&kind) {
+        if self.holds_counted(&kind) {
             self.push_statement(crate::mir::Statement {
                 kind: StatementKind::storage_dead(Place::new(local)),
                 span,

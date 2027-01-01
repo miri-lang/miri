@@ -18,6 +18,7 @@ use miri::error::syntax::Span;
 use miri::mir::symbol::Symbol;
 use miri::mir::type_facts::TypeFacts;
 use miri::type_checker::context::{ClassDefinition, MethodInfo, TypeDefinition};
+use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::{BTreeMap, HashMap};
 
@@ -74,7 +75,14 @@ fn defs<const N: usize>(entries: [(&str, TypeDefinition); N]) -> HashMap<String,
 
 /// The settled facts over `table`, with no instantiations and no bodies.
 fn facts_of(table: HashMap<String, TypeDefinition>) -> TypeFacts {
-    TypeFacts::new(table, HashMap::new(), Default::default(), []).unwrap()
+    TypeFacts::new(
+        table,
+        CountedAggregates::SHIPPED,
+        HashMap::new(),
+        Default::default(),
+        [],
+    )
+    .unwrap()
 }
 
 #[test]
