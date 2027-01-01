@@ -8,6 +8,7 @@
 
 use super::statements::PROGRAM;
 use super::{bodies, runtime};
+use miri::mir::analysis::heap_effects::call_flags;
 use miri::mir::text::{parse_terminator, print_terminator, terminator_without_spans};
 use miri::mir::{Body, Terminator, TerminatorKind};
 
@@ -123,4 +124,39 @@ fn a_malformed_terminator_is_an_error_at_its_line_and_column() {
     let error = parse_terminator("call _0 = copy _1() flags [loud] -> bb1", &runtime)
         .expect_err("an unknown flag");
     assert!(error.message.contains("expected `quiet`"), "{error}");
+}
+
+/// The fields a call's callee may overwrite read back, and so does a callee
+/// overwriting none, which is not one nothing is known of.
+#[test]
+fn what_a_call_overwrites_reads_back() {
+    let source = "
+class Node
+    public var val int
+    fn drop()
+        println(\"dropped\")
+
+class Probe
+    public var count int
+    public var held Node
+
+    fn replaced(n Node)
+        self.held = Node(n.val)
+
+    fn counted(n Node)
+        self.count = self.count + n.val
+
+fn main()
+    var p = Probe(count: 0, held: Node(1))
+    let n = Node(2)
+    p.replaced(n)
+    p.counted(n)
+";
+    let terminators = assert_terminators_read_back(&bodies(source));
+    let overwritten: Vec<Vec<usize>> = (terminators.iter())
+        .filter_map(|terminator| call_flags(terminator).overwrites)
+        .map(|fields| fields.iter().collect())
+        .collect();
+    assert!(overwritten.contains(&vec![1]), "{overwritten:?}");
+    assert!(overwritten.contains(&Vec::new()), "{overwritten:?}");
 }

@@ -82,7 +82,7 @@ pub use rvalue::{
 };
 pub use statement::{EndCause, HeaderRead, Statement, StatementKind};
 pub use terminator::{
-    arg_mode, lent_entry, ArgMode, CallFlags, Discriminant, GpuLaunchArgs, GpuLaunchArgsError,
-    Terminator, TerminatorKind,
+    arg_mode, lent_entry, ArgMode, CallFlags, Discriminant, FieldSet, GpuLaunchArgs,
+    GpuLaunchArgsError, Terminator, TerminatorKind,
 };
 pub use types::MirType;

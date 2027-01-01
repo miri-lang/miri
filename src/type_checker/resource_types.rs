@@ -183,13 +183,20 @@ impl ResourceTypes {
         false
     }
 
-    /// Whether every value held at the named type `kind` is a resource,
-    /// whichever class extending it the value is: an instance of exactly
-    /// that type is one, and every class below it holds what it holds. A
-    /// value held at a class only some subclass of which is a resource is
-    /// not, though [`Self::holds`] counts it one. A type `kind` does not
-    /// name is not.
+    /// Whether every value held at the type `kind` is a resource, whichever
+    /// class extending it the value is: an instance of exactly that type is
+    /// one, and every class below it holds what it holds. A value held at a
+    /// class only some subclass of which is a resource is not, though
+    /// [`Self::holds`] counts it one. An optional is one when its payload is,
+    /// and a tuple or a collection when a part it holds is ([`held_parts`]):
+    /// a value of such a type moves, whatever it holds now.
     pub fn holds_at_every_instance(&self, kind: &TypeKind) -> bool {
+        if let Some(mut parts) = held_parts(kind) {
+            return parts.any(|part| self.holds_at_every_instance(part));
+        }
+        if let TypeKind::Option(payload) = kind {
+            return self.holds_at_every_instance(&payload.kind);
+        }
         let TypeKind::Custom(name, args) = kind else {
             return false;
         };

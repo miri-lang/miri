@@ -49,7 +49,15 @@
 //! of quiet bodies stays quiet. Bodies are told apart by their link name, so
 //! the program before reference counting, keyed by symbol, and after it,
 //! keyed by the name each body is emitted under, are read alike.
+//!
+//! Which of its receiver's fields a loud method may overwrite, and that it
+//! overwrites nothing else, is a second answer ([`CallFlags::overwrites`],
+//! worked out in `receiver_overwrites`): an argument held beside those
+//! fields is lent with no reference of its own.
 
+mod receiver_overwrites;
+
+use self::receiver_overwrites::ReceiverOverwrites;
 use crate::ast::types::{Type, TypeKind};
 use crate::mir::analysis::element_matching::{
     element_matching, matched_element, Matching, Question,
@@ -247,10 +255,10 @@ impl<'b> BodyNoise<'b> {
     /// here, though a body making one through a parameter is no quiet callee
     /// ([`HeapEffects`]): a quiet callee stores nothing rooted at a
     /// parameter, so a borrow lent to it at any position is only read.
-    // TODO: a store of a counted value through a class field stays loud
-    // whatever it releases, so a payload binding read out of a lent optional
-    // parameter with `self.name = f".."` in its range takes a counted copy,
-    // though a string's release cannot reach the node the binding reads.
+    /// A store of a counted value through a class field is loud whatever it
+    /// releases; a borrow that can tell the slot it overwrites from the ones
+    /// it reads through keeps standing past it
+    /// (`optimization::local_borrows`).
     pub fn is_loud_statement(&self, kind: &StatementKind) -> bool {
         self.classifier.is_loud_statement(kind) && !self.classifier.stores_no_reference(kind)
     }
@@ -280,6 +288,32 @@ impl<'b> BodyNoise<'b> {
         self.classifier.release_may_run_drop_hook(place)
     }
 
+    /// Whether what `place` holds may be, or hold, an instance of `class` or
+    /// of a class extending it; a place whose type cannot be read may.
+    pub fn may_hold_instance(&self, place: &Place, class: &str) -> bool {
+        (self.classifier.types.declared(place))
+            .is_none_or(|ty| self.classifier.hooks.may_hold_instance(&ty, class))
+    }
+
+    /// The places the call `terminator` makes may overwrite of what its
+    /// arguments reach, when they are all it overwrites: the fields stamped
+    /// on a call to a method ([`CallFlags::overwrites`]), or what a runtime
+    /// entry point writes in place. `None` when it may overwrite more.
+    pub fn overwritten_by_call(&self, terminator: &Terminator) -> Option<Vec<Place>> {
+        if let Some(written) = self.classifier.written_in_place(terminator) {
+            return Some(written.into_iter().cloned().collect());
+        }
+        let fields = call_flags(terminator).overwrites?;
+        let TerminatorKind::Call { args, .. } = &terminator.kind else {
+            return None;
+        };
+        let receiver = args.first().and_then(Operand::place);
+        fields
+            .iter()
+            .map(|field| Some(receiver?.field(field)))
+            .collect()
+    }
+
     /// Whether `terminator` may release a value another name holds.
     pub fn is_loud_terminator(&self, terminator: &Terminator) -> bool {
         match self.classifier.noise(terminator) {
@@ -301,10 +335,18 @@ pub fn stamp_quiet_calls(
     hooks: &DropHookReach,
 ) {
     let effects = HeapEffects::of(program, facts, Symbol::link_name, Phase::Lowered, hooks);
-    for ((_, body), body_facts) in program.iter_mut().zip(facts.iter()) {
-        let facts = effects.call_facts(body, body_facts.ownership(), Phase::Lowered, hooks);
+    let calls: Vec<CallFacts> = (program.iter().zip(facts.iter()))
+        .map(|((_, body), facts)| {
+            effects.call_facts(body, facts.ownership(), Phase::Lowered, hooks)
+        })
+        .collect();
+    let overwrites = ReceiverOverwrites::of(program, facts, (&effects, &calls), hooks);
+    for ((_, body), facts) in program.iter_mut().zip(&calls) {
         for (index, data) in body.basic_blocks.iter_mut().enumerate() {
             let at = BasicBlock(index);
+            let overwritten = (data.terminator.as_ref())
+                .filter(|_| !facts.quiet.contains(&at))
+                .and_then(|terminator| overwrites.by_callee(&effects, terminator));
             if let Some(Terminator {
                 kind: TerminatorKind::Call { flags, .. },
                 ..
@@ -313,6 +355,7 @@ pub fn stamp_quiet_calls(
                 *flags = CallFlags {
                     quiet: facts.quiet.contains(&at),
                     unique_receiver: facts.unique_receivers.contains(&at),
+                    overwrites: overwritten,
                     lends_result: flags.lends_result,
                     unshares: flags.unshares,
                 };
@@ -381,10 +424,10 @@ fn summarize(
     }
     let classifier = Classifier::of(body, ownership, phase, hooks);
     for block in &body.basic_blocks {
-        // TODO: one flag answers both "may release what it is lent" and
-        // "only reads what it is lent", so a method storing only words
-        // through its receiver is loud and its caller retains a field it
-        // lends it (`p.look(p.opt)`): a resource payload has two holders.
+        // This one flag answers both "may release what it is lent" and "only
+        // reads what it is lent", so a method storing only words through its
+        // receiver is loud. What a loud method does release is told apart by
+        // `receiver_overwrites`.
         summary.is_loud |= (block.statements.iter()).any(|s| classifier.is_loud_statement(&s.kind));
         let noise = (block.terminator.as_ref()).map_or(Noise::Quiet, |t| classifier.noise(t));
         match noise {
@@ -596,6 +639,12 @@ impl<'b> Classifier<'b> {
         let (StatementKind::Assign(dest, _) | StatementKind::Reassign(dest, _)) = kind else {
             return false;
         };
+        self.is_slot_holding_no_reference(dest)
+    }
+
+    /// Whether `dest` is a slot of its own holding a value with no reference
+    /// ([`Self::stores_no_reference`]).
+    fn is_slot_holding_no_reference(&self, dest: &Place) -> bool {
         let holds_fields_apart_at = |depth: usize| {
             let holder = Place {
                 local: dest.local,

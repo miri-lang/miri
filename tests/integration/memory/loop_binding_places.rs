@@ -96,6 +96,43 @@ fn a_write_through_a_binding_over_a_calls_result_is_lost() {
     );
 }
 
+/// A method that hands its receiver to a call reading it writes nothing, so
+/// it loses nothing on a binding over no place. One handing it to a method
+/// that writes it does.
+#[test]
+fn a_method_lending_its_receiver_on_loses_no_write() {
+    let rows = |body: &str| {
+        format!(
+            "use system.collections.list
+
+class Row
+    public var n int
+    fn bump()
+        self.n += 1
+    fn total(extra int) int
+        {body}
+
+fn shown(r Row) int
+    return r.n
+
+fn rows() [Row]
+    return List([Row(n: 1), Row(n: 2)])
+
+fn main()
+    for r in rows()
+        println(f\"{{r.total(10)}}\")
+"
+        )
+    };
+    assert_runs_with_output(&rows("return shown(self) + extra"), "11\n12");
+    assert_only_refusal(
+        LOST_WRITE,
+        &rows("self.bump()\n        return self.n + extra"),
+        "r.total(10)",
+        "'r.total(10)' writes the loop binding 'r', but 'rows()' is no place a write can reach, so the write would be lost when the pass ends",
+    );
+}
+
 #[test]
 fn a_write_through_a_binding_an_indexed_class_hands_out_is_lost() {
     let diagnostic = assert_only_refusal(

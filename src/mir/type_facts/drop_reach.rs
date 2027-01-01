@@ -44,7 +44,7 @@ use crate::mir::instantiation::member_type_at;
 use crate::mir::instantiation::shape::constructor_parts;
 use crate::mir::symbol::token::MAX_TOKEN_DEPTH;
 use crate::mir::symbol::{Symbol, ThunkKind};
-use crate::type_checker::context::TypeDefinition;
+use crate::type_checker::context::{class_is_or_extends, TypeDefinition};
 use crate::type_checker::generics::{extract_value_generic_kind, generic_parameter_name};
 use crate::type_checker::utils::ResourceTypes;
 use std::collections::{HashMap, HashSet};
@@ -92,6 +92,13 @@ impl<'d> DropHookReach<'d> {
     pub fn may_run_drop_hook(&self, ty: &Type) -> bool {
         self.resources.holds(&ty.kind) || self.held.may_reach_closure(ty)
     }
+
+    /// Whether a `ty` value may be, or hold at any depth, an instance of the
+    /// class `class` or of one extending it. A value whose type does not pin
+    /// what it holds may.
+    pub fn may_hold_instance(&self, ty: &Type, class: &str) -> bool {
+        self.held.may_hold_instance(ty, class)
+    }
 }
 
 /// The program's type definitions, walked for what a value may hold beyond
@@ -133,6 +140,16 @@ impl<'d> HeldReach<'d> {
         .reaches(ty, 0)
     }
 
+    /// See [`DropHookReach::may_hold_instance`].
+    fn may_hold_instance(&self, ty: &Type, class: &str) -> bool {
+        Walk {
+            reach: self,
+            visited: HashSet::new(),
+            sought: Sought::ClassOrBelow(class.to_string()),
+        }
+        .reaches(ty, 0)
+    }
+
     /// Whether releasing the instance of `name` at `args` may release another
     /// value of that same instance from inside itself, directly or through
     /// other types: the only way a release's depth can follow data.
@@ -159,6 +176,9 @@ impl<'d> HeldReach<'d> {
 enum Sought {
     /// The instance whose thunk is named by this symbol.
     Instance(Symbol),
+    /// An instance of this class, or of a class extending it, at any
+    /// arguments.
+    ClassOrBelow(String),
     /// A closure, which every function-typed value may be. No named type is
     /// one, so the walk finds it only where a function type, or a type that
     /// may stand for one, is held.
@@ -219,7 +239,7 @@ impl Walk<'_, '_> {
             }
             TypeDefinition::Struct(_) | TypeDefinition::Class(_) | TypeDefinition::Enum(_) => {
                 let instance = instance_symbol(name, ty);
-                if self.is_sought(&instance) {
+                if self.is_sought(&instance, name) {
                     return true;
                 }
                 if !self.visited.insert(instance) {
@@ -231,10 +251,12 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// Whether the instance `instance` is what this walk is looking for.
-    fn is_sought(&self, instance: &Symbol) -> bool {
+    /// Whether `instance`, an instance of the type `name`, is what this walk
+    /// is looking for.
+    fn is_sought(&self, instance: &Symbol, name: &str) -> bool {
         match &self.sought {
             Sought::Instance(sought) => sought == instance,
+            Sought::ClassOrBelow(class) => class_is_or_extends(name, class, self.reach.definitions),
             Sought::Closure => false,
         }
     }

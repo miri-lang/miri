@@ -297,6 +297,14 @@ impl<'b> BodyHarm<'b> {
         is_lent_copy || self.runs_no_drop_hook(place)
     }
 
+    /// Whether what `place` holds may be, or hold, an instance of `class` or
+    /// of a class extending it; a place whose type cannot be read may.
+    pub(super) fn may_hold_instance(&self, place: &Place, class: &str) -> bool {
+        (self.places)
+            .declared(place)
+            .is_none_or(|ty| self.hooks.may_hold_instance(&ty, class))
+    }
+
     /// Whether what `place` holds is of a type whose release runs no drop
     /// hook; a place whose type cannot be read may run one.
     fn runs_no_drop_hook(&self, place: &Place) -> bool {

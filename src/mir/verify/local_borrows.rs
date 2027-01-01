@@ -62,7 +62,12 @@
 //!   word, or a local no operation ties to an owner ([`super::owner_paths`]),
 //!   its result stored into none ([`hands_over_an_owner`]) — leaves the value
 //!   where it was, and a release of a value no owner roots, or a store into a
-//!   whole local of the body's own, is harmless;
+//!   whole local of the body's own, is harmless. So is a store through any
+//!   other name, and a call whose overwritten slots are known
+//!   ([`super::receiver_overwrites`]), when the types show that no slot it
+//!   overwrites is one the borrow reads through
+//!   ([`Range::leaves_read_path`]): a method replacing its own field while it
+//!   reads a resource it is lent;
 //! - an entry a runtime getter lends out of a collection
 //!   ([`RuntimeEffect::hands_back_a_borrow`]) holds no reference of its own: a
 //!   borrow read out of one counts the locals holding the collection among
@@ -89,10 +94,12 @@
 //! untracked, as it does a borrowed parameter. One that fails is a violation.
 
 use super::borrow_reach::{
-    is_reference_by_design, parts_at_own_field, reach_of, steps_only_through_resources, Reach,
+    instance_fields, is_reference_by_design, may_share_an_instance, parts_at_own_field, reach_of,
+    steps_only_through_resources, Reach,
 };
 use super::callee_effects::BodyHarm;
 use super::owner_paths::{names_nothing, OwnerPaths};
+use super::receiver_overwrites::CreditedCalls;
 use super::{local_display_name, VerificationViolation};
 use crate::ast::literal::Literal;
 use crate::ast::types::{Type, TypeKind};
@@ -165,13 +172,13 @@ enum Access {
 }
 
 /// Every local `body` records as borrowing that the body bears out, and a
-/// violation for each record it does not. `harmless_calls` are the calls to
-/// the program found harmless by [`super::callee_effects`]; `None` takes
-/// every such call as harmful.
+/// violation for each record it does not. `credited` is what the verifiers'
+/// own rules found of the body's calls; `None` takes every call to the
+/// program as harmful.
 pub(super) fn held_borrows(
     body: &Body,
     ownership: &OwnershipFacts,
-    harmless_calls: Option<&HashSet<BasicBlock>>,
+    credited: Option<&CreditedCalls>,
 ) -> (HashSet<Local>, Vec<VerificationViolation>) {
     let mut held = HashSet::new();
     let mut violations = Vec::new();
@@ -182,7 +189,8 @@ pub(super) fn held_borrows(
     let mut checker = Checker {
         body,
         ownership,
-        harm: BodyHarm::of(body, &hooks, harmless_calls),
+        harm: BodyHarm::of(body, &hooks, credited.map(|calls| &calls.harmless)),
+        overwritten: credited.map(|calls| &calls.overwritten),
         paths: OwnerPaths::of(body),
         entries: entry_collections(body),
         decided: HashMap::new(),
@@ -209,13 +217,13 @@ pub(super) fn held_borrows(
 }
 
 /// Every record of a borrowed local in `body` the body does not bear out,
-/// with `harmless_calls` as for [`held_borrows`].
+/// with `credited` as for [`held_borrows`].
 pub fn verify_local_borrows(
     body: &Body,
     ownership: &OwnershipFacts,
-    harmless_calls: Option<&HashSet<BasicBlock>>,
+    credited: Option<&CreditedCalls>,
 ) -> Vec<VerificationViolation> {
-    held_borrows(body, ownership, harmless_calls).1
+    held_borrows(body, ownership, credited).1
 }
 
 /// The owners a borrow's value is held by, the places read out of them on
@@ -240,6 +248,8 @@ struct Checker<'b> {
     ownership: &'b OwnershipFacts,
     /// Which operations are harmless.
     harm: BodyHarm<'b>,
+    /// The slots each call overwrites, where they are known.
+    overwritten: Option<&'b HashMap<BasicBlock, Vec<Place>>>,
     /// Which locals may name an owner's value.
     paths: OwnerPaths<'b>,
     /// Each local holding an entry a collection lends, with the places of
@@ -425,7 +435,10 @@ impl Checker<'_> {
             borrowed: &borrowed,
             read: &read,
         };
-        let others = read_exposed.then_some(&self.paths);
+        let others = read_exposed.then_some(OtherPaths {
+            names: &self.paths,
+            overwritten: self.overwritten,
+        });
         if !stays_over_range(body, self.ownership, &range, &self.harm, others) {
             return None;
         }
@@ -752,6 +765,43 @@ impl Range<'_> {
             if place.projection.is_empty() && self.borrowed.contains(&place.local))
     }
 
+    /// Whether overwriting the slot `slot` leaves every place the range reads
+    /// as it was: beside them all, when it is rooted at an owner; otherwise
+    /// when the last class field on its way is one no place read goes
+    /// through, by any name — another field, or a field of a class no
+    /// instance of which is one the places go through — and what it held
+    /// cannot hold an instance they go through.
+    fn leaves_read_path(&self, (body, harm): (&Body, &BodyHarm), slot: &Place) -> bool {
+        if self.owners.contains(&slot.local) {
+            return is_beside(body, slot, (self.owners, self.read));
+        }
+        let Some((class, field)) = instance_fields(body, slot).and_then(|mut steps| steps.pop())
+        else {
+            return false;
+        };
+        self.read.iter().all(|read| {
+            instance_fields(body, read).is_some_and(|steps| {
+                steps.iter().all(|(read_class, read_field)| {
+                    let is_apart =
+                        *read_field != field || !may_share_an_instance(body, read_class, &class);
+                    is_apart && !harm.may_hold_instance(slot, read_class)
+                })
+            })
+        })
+    }
+
+    /// Whether `statement` stores into a slot rooted at no owner that leaves
+    /// every place the range reads as it was, by any name.
+    fn is_stored_past(&self, (body, harm): (&Body, &BodyHarm), statement: &Statement) -> bool {
+        let (StatementKind::Assign(slot, _) | StatementKind::Reassign(slot, _)) = &statement.kind
+        else {
+            return false;
+        };
+        !self.owners.contains(&slot.local)
+            && self.is_out_of_hook_reach(body)
+            && self.leaves_read_path((body, harm), slot)
+    }
+
     /// Whether no drop hook run beside the places the range reads can reach
     /// them: each owner is reached only through a place read out of it and
     /// is no parameter, whose caller may lend it from a place the hook can
@@ -781,7 +831,7 @@ fn stays_over_range(
     ownership: &OwnershipFacts,
     range: &Range,
     harm: &BodyHarm,
-    others: Option<&OwnerPaths>,
+    others: Option<OtherPaths>,
 ) -> bool {
     let Range {
         local,
@@ -789,7 +839,7 @@ fn stays_over_range(
         owners,
         ..
     } = *range;
-    let loud = others.map(|_| harm);
+    let loud = others.as_ref().map(|_| harm);
     let ahead = ReadAhead::of(body, local);
     let mut pending = vec![(site.0, site.1 + 1)];
     let mut visited = HashSet::new();
@@ -814,13 +864,8 @@ fn stays_over_range(
         };
         let at = BasicBlock(block);
         let is_loud = loud.is_some_and(|harm| !harm.is_harmless_terminator(at, terminator));
-        let leaves_range = || match others {
-            None => is_call_beside(body, terminator, (owners, range.read)),
-            Some(paths) => {
-                range.is_out_of_hook_reach(body)
-                    && !hands_over_an_owner(body, ownership, (at, terminator), (range, paths))
-            }
-        };
+        let leaves_range =
+            || call_leaves_range((body, ownership, harm), (at, terminator), range, &others);
         if matches!(terminator.kind, TerminatorKind::Return)
             || ((is_loud
                 || changes_owner(
@@ -842,6 +887,58 @@ fn stays_over_range(
         );
     }
     true
+}
+
+/// The ways code may reach a value a borrow reads that the body's own names
+/// for its owners do not show.
+struct OtherPaths<'p> {
+    /// Which locals may name an owner's value.
+    names: &'p OwnerPaths<'p>,
+    /// The slots each call overwrites, where they are known.
+    overwritten: Option<&'p HashMap<BasicBlock, Vec<Place>>>,
+}
+
+/// Whether the call `terminator` ending block `at` leaves what the range
+/// reads as it was: the call lies beside every owner, or, when other code may
+/// reach the value through the locals `others` finds, no hook it runs reaches
+/// the read places, and it overwrites none of them or is handed no owner.
+fn call_leaves_range(
+    (body, ownership, harm): (&Body, &OwnershipFacts, &BodyHarm),
+    (at, terminator): (BasicBlock, &Terminator),
+    range: &Range,
+    others: &Option<OtherPaths>,
+) -> bool {
+    let Some(paths) = others else {
+        return is_call_beside(body, terminator, (range.owners, range.read));
+    };
+    range.is_out_of_hook_reach(body)
+        && (overwrites_off_read_path((body, harm), (at, terminator), range, paths)
+            || !hands_over_an_owner(body, ownership, (at, terminator), (range, paths.names)))
+}
+
+/// Whether the call `terminator` ending block `at` overwrites only slots off
+/// every place the range reads ([`Range::leaves_read_path`]), takes no owner
+/// by move and writes its results into none.
+fn overwrites_off_read_path(
+    (body, harm): (&Body, &BodyHarm),
+    (at, terminator): (BasicBlock, &Terminator),
+    range: &Range,
+    paths: &OtherPaths,
+) -> bool {
+    let TerminatorKind::Call { args, .. } = &terminator.kind else {
+        return false;
+    };
+    let takes_an_owner = args
+        .iter()
+        .any(|arg| matches!(arg, Operand::Move(place) if range.owners.contains(&place.local)));
+    let writes_an_owner =
+        (terminator.written_places()).any(|place| range.owners.contains(&place.local));
+    let slots = paths.overwritten.and_then(|calls| calls.get(&at));
+    !takes_an_owner
+        && !writes_an_owner
+        && slots.is_some_and(|slots| {
+            (slots.iter()).all(|slot| range.leaves_read_path((body, harm), slot))
+        })
 }
 
 /// Whether the statement at `index` of `statements` writes back into a
@@ -973,6 +1070,7 @@ fn statement_breaks_range(
             !harm.is_harmless_in_range(&statement.kind)
                 && !(releases_off_owners(statement, range.owners)
                     && range.is_out_of_hook_reach(body))
+                && !range.is_stored_past((body, harm), statement)
         }
     });
     let accesses = match &beside {

@@ -337,6 +337,13 @@ impl ReceiverWrites {
         self.stated.fields_of(owners, method)
     }
 
+    /// Whether a body a call of `method` on `receiver` may run states a write
+    /// of it ([`Self::stated_fields`]): a body handing its receiver on to a
+    /// call that lends it states none.
+    pub(crate) fn states_write(&self, receiver: &CalledReceiver, method: &str) -> bool {
+        self.stated_fields(receiver, method).is_some()
+    }
+
     /// Adds the writes the method bodies state, found by
     /// [`MethodBodies::settle_stated_writes`].
     pub(crate) fn add_stated_writes(&mut self, stated: StatedWrites) {

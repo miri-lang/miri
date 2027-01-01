@@ -32,6 +32,16 @@ impl Place {
         }
     }
 
+    /// The place of field `field` of the value this place holds.
+    pub fn field(&self, field: usize) -> Self {
+        let mut projection = self.projection.clone();
+        projection.push(PlaceElem::Field(field));
+        Self {
+            local: self.local,
+            projection,
+        }
+    }
+
     /// Every local this place indexes by, outermost first.
     pub fn index_locals(&self) -> impl Iterator<Item = Local> + '_ {
         self.projection.iter().filter_map(|elem| match elem {

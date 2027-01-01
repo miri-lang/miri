@@ -594,9 +594,40 @@ impl GpuLaunchArgs {
     }
 }
 
+/// Some fields of a class instance, each by its position. A field past the
+/// last position a set holds belongs to no set ([`FieldSet::of`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct FieldSet(u64);
+
+impl FieldSet {
+    /// The set holding `field` alone; `None` for a position it cannot hold.
+    pub fn of(field: usize) -> Option<Self> {
+        let bit = u32::try_from(field).ok()?;
+        1u64.checked_shl(bit).map(Self)
+    }
+
+    /// Every field of either set, when both are known.
+    pub fn union_known(first: Option<Self>, second: Option<Self>) -> Option<Self> {
+        Some(Self(first?.0 | second?.0))
+    }
+
+    pub fn contains(self, field: usize) -> bool {
+        Self::of(field).is_some_and(|set| self.0 & set.0 != 0)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The fields of the set, lowest position first.
+    pub fn iter(self) -> impl Iterator<Item = usize> {
+        (0..u64::BITS as usize).filter(move |&field| self.contains(field))
+    }
+}
+
 /// What the program-wide heap-effects analysis found of one call to a
-/// function of the program, stamped before reference counting. Both default
-/// to false: a call nothing has stamped may release what it is lent.
+/// function of the program, stamped before reference counting. Nothing is
+/// known by default: a call nothing has stamped may release what it is lent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct CallFlags {
     /// The callee may release nothing its caller lends it, so an argument
@@ -606,6 +637,12 @@ pub struct CallFlags {
     /// caller copies on write: the caller made it unique for the call, so it
     /// is never retained for it.
     pub unique_receiver: bool,
+    /// For a call that is not quiet, the fields of the receiver passed first
+    /// whose value the callee may overwrite, when it overwrites nothing else
+    /// its caller can read: an argument held beside those fields is lent
+    /// without a retain. `None` when more may be overwritten, or nothing is
+    /// known.
+    pub overwrites: Option<FieldSet>,
     /// The callee returns a borrow of its receiver, passed first
     /// ([`crate::mir::Signature::lends_result`]): the destination holds no
     /// reference of its own, and the receiver keeps the result alive.

@@ -25,9 +25,13 @@
 //!
 //! Both read the one walk ([`super::BodyWrites`]) and the one rule of what
 //! writes ([`super::parameters::writes_through`]), with a method call
-//! counted only when its method is shown to write its receiver
-//! ([`super::ReceiverWrites::shows_value_change`]): a refusal never rests on a write nothing
-//! shows. A write refused where it is checked — an assignment or an `out`
+//! counted only when its method is shown to write its receiver: a refusal never
+//! rests on a write nothing shows. A lost write is one a body the call runs
+//! states ([`super::ReceiverWrites::states_write`]), so a method that hands
+//! its receiver to a call reading it is none. A change to the walked place is
+//! one shown the way the loop's own verdict is
+//! ([`super::ReceiverWrites::shows_value_change`]), since the loop then reads
+//! its elements in place. A write refused where it is checked — an assignment or an `out`
 //! argument into a binding nothing may write through, a write to a
 //! constant — is not refused a second time here. An assignment or an `out`
 //! argument through the binding of a loop over a value that is no place is
@@ -121,7 +125,7 @@ fn lost_write(
     };
     let walked = writes.loops.get(&unplaced.variable.statement)?;
     if walked.owner != mention.owner
-        || !writes_through(checker, mention, ReceiverWrites::shows_value_change)
+        || !writes_through(checker, mention, ReceiverWrites::states_write)
     {
         return None;
     }

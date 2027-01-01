@@ -126,7 +126,12 @@
 //!   itself, a value read out of it, a word, a place beside the read, a local
 //!   no operation ties to an owner — leaves the borrow standing. A second
 //!   name for an owner (`let box = o.box`, then `refill(box)` past `let h =
-//!   o.box.h`) ends it, whatever else the call is handed.
+//!   o.box.h`) ends it, whatever else the call is handed. On the same terms
+//!   a store through any other name, and a call whose overwritten slots are
+//!   known, leave the borrow standing when the types tell each slot they
+//!   overwrite from every slot it is read through
+//!   ([`Watch::is_off_read_path`]): a method replaces `self.held` while it
+//!   reads `s.node` out of the shelf it is lent.
 //! - **An entry a collection lends is no owner on its own.** A runtime getter
 //!   that hands back an entry as a borrow
 //!   ([`crate::runtime_effects::RuntimeEffect::hands_back_a_borrow`], `m[k]`
@@ -156,7 +161,7 @@ use crate::mir::{
     AggregateKind, BasicBlock, Body, Local, Operand, Place, PlaceElem, Rvalue, Statement,
     StatementKind,
 };
-use crate::type_checker::context::TypeDefinition;
+use crate::type_checker::context::{class_is_or_extends, TypeDefinition};
 use crate::type_checker::reference_sharing::{sharing, Sharing};
 use crate::type_checker::utils::ResourceTypes;
 use std::cell::RefCell;
@@ -1376,7 +1381,73 @@ impl Watch<'_> {
             || (self.other_code).is_some_and(|other| {
                 (other.noise).is_loud_statement_after(previous, &statement.kind)
                     && !self.releases_out_of_hook_reach(statement)
+                    && !self.stores_off_read_path(statement, other)
             })
+    }
+
+    /// Whether `statement` stores into a slot the borrow's read path does not
+    /// pass through ([`Watch::is_off_read_path`]), whatever name it is reached
+    /// by: a method replacing a field of its receiver while the borrow reads a
+    /// resource the method is lent.
+    fn stores_off_read_path(&self, statement: &Statement, other: &OtherCode) -> bool {
+        (statement.written_place()).is_some_and(|slot| {
+            !self.owners.contains(&slot.local)
+                && self.is_out_of_hook_reach()
+                && self.is_off_read_path(slot, other)
+        })
+    }
+
+    /// Whether overwriting the slot `slot` leaves what the borrow reads where
+    /// it was. Rooted at an owner, it lies beside every place read out of that
+    /// owner. Rooted elsewhere it may name a value the borrow reads through,
+    /// unless the types say otherwise: the last class field on its way is not
+    /// one the read path takes — two classes neither of which extends the
+    /// other, or two fields of one class — and the value it held cannot hold
+    /// an instance the path goes through, whose own hook could replace what
+    /// the path reads.
+    ///
+    /// A path through no class instance stays inside the owner's own value,
+    /// which its caller holds for the whole call in a place of its own.
+    // TODO: a method reading the field it overwrites out of a lent instance
+    // of its own class (`fn absorb(other Probe)` reading `other.held` past
+    // `self.held = ..`) keeps a count, since `ps[i].absorb(ps[j])` may hand
+    // it one instance twice.
+    fn is_off_read_path(&self, slot: &Place, other: &OtherCode) -> bool {
+        if self.owners.contains(&slot.local) {
+            return self.is_beside(slot);
+        }
+        let declared = |place: &Place| self.types.declared(place);
+        if reach_of(slot, declared, self.types.definitions).is_none() {
+            return false;
+        }
+        let Some((holder, field)) = class_fields(slot, self.types).pop() else {
+            return false;
+        };
+        let definitions = self.types.definitions;
+        let is_one_slot = |(class, read_field): &(String, usize)| {
+            let is_related = class_is_or_extends(class, &holder, definitions)
+                || class_is_or_extends(&holder, class, definitions);
+            is_related && *read_field == field
+        };
+        (self.read.iter())
+            .flat_map(|read| class_fields(read, self.types))
+            .all(|step| !is_one_slot(&step) && !other.noise.may_hold_instance(slot, &step.0))
+    }
+
+    /// Whether `terminator` is a call that overwrites only slots the borrow's
+    /// read path does not pass through ([`Watch::is_off_read_path`]), is lent
+    /// each owner it is handed, and writes its results into none.
+    fn overwrites_off_read_path(&self, terminator: &Terminator, other: &OtherCode) -> bool {
+        let Some(Called { args, .. }) = called(terminator) else {
+            return false;
+        };
+        let Some(overwritten) = other.noise.overwritten_by_call(terminator) else {
+            return false;
+        };
+        let gives_up_an_owner = |arg: &Operand| matches!(arg, Operand::Move(place) if self.owners.contains(&place.local));
+        !args.iter().any(gives_up_an_owner)
+            && !(terminator.written_places()).any(|place| self.owners.contains(&place.local))
+            && (overwritten.iter()).all(|slot| self.is_off_read_path(slot, other))
     }
 
     /// Whether `statement` copies one of the owners whole into another
@@ -1625,7 +1696,8 @@ impl Watch<'_> {
             None => self.is_call_beside(terminator),
             Some(other) => {
                 self.is_out_of_hook_reach()
-                    && !self.hands_a_way_back(terminator, &other.links_before(block))
+                    && (self.overwrites_off_read_path(terminator, other)
+                        || !self.hands_a_way_back(terminator, &other.links_before(block)))
             }
         }
     }
@@ -1875,7 +1947,7 @@ enum WriteBeside<'s> {
 /// was. Two payload fields of an enum, or an optional's, may share a slot
 /// between variants; a place inside the other, or a step this rule cannot
 /// type, parts at no field.
-fn parts_at_own_field(written: &Place, read: &Place, types: &PlaceTypes) -> bool {
+pub(super) fn parts_at_own_field(written: &Place, read: &Place, types: &PlaceTypes) -> bool {
     let shared = (written.projection.iter())
         .zip(&read.projection)
         .take_while(|(w, r)| w == r)
@@ -1901,10 +1973,38 @@ fn runs_through(read: &Place, place: &Place) -> bool {
         && read.projection.starts_with(&place.projection)
 }
 
+/// The class and the field of every step `place` takes through a field of a
+/// class instance, outermost first.
+fn class_fields(place: &Place, types: &PlaceTypes) -> Vec<(String, usize)> {
+    (place.projection.iter().enumerate())
+        .filter_map(|(depth, step)| {
+            let PlaceElem::Field(field) = step else {
+                return None;
+            };
+            let holder = Place {
+                local: place.local,
+                projection: place.projection[..depth].to_vec(),
+            };
+            let kind = types.declared(&holder)?.kind;
+            if !is_class_instance(&kind, types.definitions) {
+                return None;
+            }
+            let TypeKind::Custom(class, _) = kind else {
+                return None;
+            };
+            Some((class, *field))
+        })
+        .collect()
+}
+
 /// Whether every class instance `place` steps through a field of, on its
 /// way from its root, is a resource, which no other name holds. A step this
 /// rule cannot type is taken through an instance others may hold.
-fn reads_through_resources(place: &Place, types: &PlaceTypes, resources: &ResourceTypes) -> bool {
+pub(super) fn reads_through_resources(
+    place: &Place,
+    types: &PlaceTypes,
+    resources: &ResourceTypes,
+) -> bool {
     (0..place.projection.len()).all(|depth| {
         let container = Place {
             local: place.local,
