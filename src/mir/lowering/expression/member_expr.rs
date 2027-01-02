@@ -193,13 +193,7 @@ fn lower_enum_unit_variant(
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
     let ty = ctx.resolved_type(expr);
-    let discr_op = Operand::Constant(Box::new(Constant {
-        span: expr.span,
-        ty: Type::new(TypeKind::Int, expr.span),
-        literal: crate::ast::literal::Literal::Integer(crate::ast::literal::IntegerLiteral::I32(
-            discriminant as i32,
-        )),
-    }));
+    let discr_op = super::enumvalue_expr::enum_discriminant_operand(discriminant, expr.span);
 
     let enum_type_rc: Rc<str> = Rc::from(type_name);
     let enum_variant_rc: Rc<str> = Rc::from(variant_name);
@@ -523,14 +517,8 @@ fn enum_unit_variant(
     let ExpressionKind::Identifier(variant_name, _) = &prop.node else {
         return None;
     };
-    let (discriminant, (_, associated_types)) = enum_def
-        .variants
-        .iter()
-        .enumerate()
-        .find(|(_, (name, _))| name.as_str() == variant_name)?;
-    associated_types
-        .is_empty()
-        .then(|| (type_name.to_string(), discriminant))
+    let discriminant = enum_def.variants.tag_of(variant_name)?;
+    (enum_def.variants.get(variant_name)?.is_empty()).then(|| (type_name.to_string(), discriminant))
 }
 
 pub(crate) fn lower_member_expr(

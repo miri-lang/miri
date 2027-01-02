@@ -164,7 +164,7 @@ fn main()
         &[
             r#"let _1: Color name "c" user"#,
             r#"let _5: string name "x" user"#,
-            "switch copy _4 to [2: bb2, 1: bb3, 0: bb4] otherwise bb5",
+            "switch copy _4 to [0: bb2, 1: bb3, 2: bb4] otherwise bb5",
         ],
     );
 }

@@ -77,8 +77,10 @@ fn structure() -> TypeDefinition {
 /// An enum whose one variant carries `payload`: none, or a string.
 fn enumeration(payload: Vec<Type>) -> TypeDefinition {
     TypeDefinition::Enum(EnumDefinition {
-        declared_order: vec!["A".to_string()],
-        variants: BTreeMap::from([("A".to_string(), payload)]),
+        variants: miri::type_checker::enum_variants::EnumVariants::from([(
+            "A".to_string(),
+            payload,
+        )]),
         generics: None,
         methods: BTreeMap::new(),
         module: String::new(),

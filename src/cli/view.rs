@@ -1180,7 +1180,7 @@ fn collect_members(
             }
         }
         TypeDefinition::Enum(enumeration) => {
-            for (variant, payload) in &enumeration.variants {
+            for (variant, payload) in enumeration.variants.iter() {
                 if seen.insert(variant.clone()) {
                     out.push_str(&variant_line(owner, variant, payload));
                 }

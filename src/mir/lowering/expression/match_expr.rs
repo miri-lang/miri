@@ -18,7 +18,7 @@ use crate::mir::lowering::expression::binary_expr::{
 };
 use crate::mir::lowering::expression::lower_expression;
 use crate::mir::lowering::helpers::{
-    bind_pattern, literal_to_u128, lower_to_local, pattern_enum_identity, resolve_type,
+    bind_pattern, literal_to_u128, lower_to_local, pattern_enum_identity, resolve_type, variant_tag,
 };
 use crate::type_checker::expressions::constant_guards::AlternativeTest;
 
@@ -328,24 +328,15 @@ pub(super) fn bind_arm_patterns(
     }
 }
 
-/// The discriminant of `variant_name` in the enum the match subject, of type
+/// The tag of `variant_name` in the enum the match subject, of type
 /// `subject_ty`, is: the enum a variant pattern on it names.
-fn subject_variant_index(
+fn subject_variant_tag(
     ctx: &LoweringContext,
     subject_ty: &Type,
     variant_name: &str,
 ) -> Option<u128> {
     let enum_name = pattern_enum_identity(&subject_ty.kind)?;
-    let Some(crate::type_checker::context::TypeDefinition::Enum(enum_def)) =
-        ctx.type_checker.type_definitions().get(enum_name)
-    else {
-        return None;
-    };
-    let index = enum_def
-        .variants
-        .keys()
-        .position(|name| name == variant_name)?;
-    u128::try_from(index).ok()
+    u128::try_from(variant_tag(ctx, enum_name, variant_name)?).ok()
 }
 
 /// What a pattern written at the top of an arm decides by the value the
@@ -467,10 +458,10 @@ fn variant_head(
     variant_name: &str,
     subject_ty: &Type,
 ) -> ArmHead {
-    let index = matches!(type_pattern, Pattern::Identifier(_))
-        .then(|| subject_variant_index(ctx, subject_ty, variant_name))
+    let tag = matches!(type_pattern, Pattern::Identifier(_))
+        .then(|| subject_variant_tag(ctx, subject_ty, variant_name))
         .flatten();
-    ArmHead::Values(index.into_iter().collect())
+    ArmHead::Values(tag.into_iter().collect())
 }
 
 /// The head of `pattern` over an optional, when it names `None` or `Some`:

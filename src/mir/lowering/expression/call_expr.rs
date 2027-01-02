@@ -13,7 +13,7 @@ use crate::error::lowering::LoweringError;
 use crate::mir::backend::gpu::GpuAtomicOp;
 use crate::mir::backend::BackendMetadata;
 use crate::mir::{
-    AggregateKind, Constant, Dimension, GpuIntrinsic, Local, Operand, Place, PlaceElem, Rvalue,
+    AggregateKind, Dimension, GpuIntrinsic, Local, Operand, Place, PlaceElem, Rvalue,
     StatementKind as MirStatementKind,
 };
 use crate::type_checker::atomic_buffers::atomic_buffer_mismatch;
@@ -29,7 +29,7 @@ use crate::mir::lowering::expression::index_expr::ensure_index_local;
 use crate::mir::lowering::expression::testing_intrinsic;
 use crate::mir::lowering::expression::unshare::TemporaryRoot;
 use crate::mir::lowering::expression::vector_builtins;
-use crate::mir::lowering::helpers::{ensure_place, index_at_int, resolve_type};
+use crate::mir::lowering::helpers::{ensure_place, index_at_int, resolve_type, variant_tag};
 use crate::mir::lowering::sequencing::lower_operand;
 use crate::mir::lowering::variable;
 
@@ -580,32 +580,12 @@ fn try_lower_enum_variant(
     let Some(type_name) = ctx.type_checker.type_identity_named_by(enum_expr) else {
         return Ok(None);
     };
-    let Some(discriminant) = enum_call_discriminant(ctx, type_name, variant_name) else {
+    let Some(discriminant) = variant_tag(ctx, type_name, variant_name) else {
         return Ok(None);
     };
 
     let op = emit_enum_variant_call(ctx, type_name, variant_name, discriminant, args, expr, dest)?;
     Ok(Some(op))
-}
-
-/// Find the discriminant index of `variant_name` within enum `type_name`.
-fn enum_call_discriminant(
-    ctx: &LoweringContext,
-    type_name: &str,
-    variant_name: &str,
-) -> Option<usize> {
-    let Some(crate::type_checker::context::TypeDefinition::Enum(enum_def)) = ctx
-        .type_checker
-        .type_table
-        .global_type_definitions
-        .get(type_name)
-    else {
-        return None;
-    };
-    enum_def
-        .variants
-        .iter()
-        .position(|(name, _)| name.as_str() == variant_name)
 }
 
 /// Lower the variant args and emit the enum `Aggregate`, dropping each fresh
@@ -619,13 +599,7 @@ fn emit_enum_variant_call(
     expr: &Expression,
     dest: Option<Place>,
 ) -> Result<Operand, LoweringError> {
-    let discr_op = Operand::Constant(Box::new(Constant {
-        span: expr.span,
-        ty: Type::new(TypeKind::Int, expr.span),
-        literal: crate::ast::literal::Literal::Integer(crate::ast::literal::IntegerLiteral::I32(
-            discriminant as i32,
-        )),
-    }));
+    let discr_op = super::enumvalue_expr::enum_discriminant_operand(discriminant, expr.span);
 
     let arg_watermark = ctx.body.local_decls.len();
     let instance = resolve_type(ctx.type_checker, expr);

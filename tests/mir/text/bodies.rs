@@ -215,6 +215,34 @@ fn main()
     );
 }
 
+/// An enum declared out of the order of its names: the number a payload field
+/// names its variant by is the one the value is built with, its declared
+/// position.
+#[test]
+fn a_payload_field_names_its_variant_by_the_tag_it_is_built_with() {
+    let source = "
+enum Shape
+    Rect(int, int)
+    Circle(int)
+
+fn main()
+    var s = Shape.Rect(2, 3)
+    match s
+        Shape.Rect(w, var h)
+            h += w
+        default
+            println(\"other\")
+";
+    let texts = assert_read_back(&bodies(source));
+    let main = (texts.iter())
+        .find(|text| text.contains(".<0>1"))
+        .unwrap_or_else(|| panic!("the slot is `Rect`'s field 1: {texts:?}"));
+    assert!(
+        main.contains(r#"aggregate enum "Shape" "Rect"(const i32 0: int"#),
+        "{main}"
+    );
+}
+
 #[test]
 fn generic_bodies_and_closures_read_back() {
     let source = "

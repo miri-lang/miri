@@ -40,10 +40,9 @@ pub(super) fn lower_cast_expr(
 
         let source_type = ctx.resolved_type(value_expr);
         match position_cast(ctx, &source_type, &target_type) {
-            Some(PositionCast::ToPosition(positions)) => lower_to_position(
+            Some(PositionCast::ToPosition) => lower_to_position(
                 ctx,
                 (value_operand, &source_type),
-                &positions,
                 (target, &target_type),
                 expr.span,
             ),

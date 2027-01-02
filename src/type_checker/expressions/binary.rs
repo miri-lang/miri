@@ -696,6 +696,8 @@ impl TypeChecker {
                 return help;
             }
         }
+        // NOTE: on an enum this suggests implementing `Comparable`, which an enum
+        // cannot do; the help should say what an enum can do instead.
         let implement = format!(
             "Implement Comparable on '{}' with `public fn compare(other Self) int` \
              (negative sorts self first, zero ties, positive sorts self last)",

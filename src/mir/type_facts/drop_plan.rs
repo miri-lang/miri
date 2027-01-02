@@ -181,8 +181,8 @@ pub(crate) fn dropped_members_in(
         Some(TypeDefinition::Enum(def)) => {
             let type_args = args.map(|_| arg_exprs.as_slice());
             DroppedMembers::Variants(
-                (def.variants.values().enumerate())
-                    .filter_map(|(variant, payloads)| {
+                (def.variants.by_tag())
+                    .filter_map(|(variant, _, payloads)| {
                         let counted: Vec<CountedSlot> = (payloads.iter().enumerate())
                             .filter_map(|(index, declared)| {
                                 let ty =

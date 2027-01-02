@@ -632,8 +632,7 @@ fn a_local_naming_an_unbound_parameter_is_flagged() {
 fn outcome_definitions() -> HashMap<String, TypeDefinition> {
     let generic = |name: &str| GenericDefinition::unbounded(name.to_string());
     let outcome = TypeDefinition::Enum(EnumDefinition {
-        declared_order: vec!["Good".to_string(), "Bad".to_string()],
-        variants: BTreeMap::from([
+        variants: miri::type_checker::enum_variants::EnumVariants::from([
             ("Good".to_string(), vec![ty(custom("A"))]),
             ("Bad".to_string(), vec![ty(custom("B"))]),
         ]),

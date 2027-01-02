@@ -14,7 +14,6 @@
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::option_layout::{resolve_alias, OptionalLayers};
 use crate::mir::place::PlaceElem;
-use crate::mir::type_facts::payload_layout::{numbered_variant, variant_number};
 use crate::mir::{AggregateKind, Body, Operand, Place};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::utils::ResourceTypes;
@@ -83,7 +82,7 @@ pub fn variant_unsharing(body: &Body, ty: &Type, variant: usize) -> Option<Varia
     {
         return None;
     }
-    let (variant_name, payloads) = numbered_variant(definition, variant)?;
+    let (variant_name, payloads) = definition.variants.tagged(variant)?;
     Some(VariantUnsharing {
         enum_name: name.as_str().into(),
         variant_name: variant_name.into(),
@@ -187,7 +186,7 @@ fn builds_variant_of(
     else {
         return false;
     };
-    let names_variant = variant_number(definition, variant_name) == Some(variant);
+    let names_variant = definition.variants.tag_of(variant_name) == Some(variant);
     let holds_enum = crate::mir::place_type::PlaceTypes::of(body)
         .declared(place)
         .is_some_and(

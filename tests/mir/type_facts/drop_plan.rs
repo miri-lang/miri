@@ -79,7 +79,6 @@ fn defs<const N: usize>(entries: [(&str, TypeDefinition); N]) -> HashMap<String,
 
 fn enum_def<const N: usize>(variants: [(&str, Vec<TypeKind>); N]) -> EnumDefinition {
     EnumDefinition {
-        declared_order: variants.iter().map(|(name, _)| name.to_string()).collect(),
         variants: variants
             .into_iter()
             .map(|(name, kinds)| (name.to_string(), kinds.into_iter().map(ty).collect()))
@@ -195,10 +194,10 @@ fn a_partly_bound_result_releases_the_bound_payload_and_skips_the_unbound_one() 
     let plan = facts
         .drop_plan("Result", Some(&[string(), unbound]))
         .unwrap();
-    // Variants are numbered in name order: `Err` is 0, `Ok` is 1.
+    // Variants are numbered as declared: `Ok` is 0, `Err` is 1.
     assert_eq!(
         released_variants(plan),
-        vec![(1, vec![(0, TypeKind::String)])]
+        vec![(0, vec![(0, TypeKind::String)])]
     );
 }
 

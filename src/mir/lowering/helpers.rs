@@ -10,7 +10,6 @@ use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types::{Type, TypeKind};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
-use crate::mir::type_facts::payload_layout::variant_number;
 use crate::mir::types::MirType;
 use crate::mir::{
     Discriminant, ExecutionModel, Operand, Place, PlaceElem, Rvalue,
@@ -543,11 +542,25 @@ pub(crate) fn variant_payload_slots(
     else {
         return None;
     };
-    let discriminant = variant_number(enum_def, variant_name)?;
+    let discriminant = enum_def.variants.tag_of(variant_name)?;
     let declared = enum_def.variants.get(variant_name.as_str())?;
     let type_args = enum_instantiation_args(subject_kind);
     let types = substitute_variant_field_types(declared, type_args.as_deref(), enum_def);
     Some((discriminant, types))
+}
+
+/// The tag a value built as `variant` of the enum `enum_name` stores; `None`
+/// when `enum_name` is no enum or declares no such variant.
+pub(crate) fn variant_tag(ctx: &LoweringContext, enum_name: &str, variant: &str) -> Option<usize> {
+    let Some(crate::type_checker::context::TypeDefinition::Enum(definition)) = ctx
+        .type_checker
+        .type_table
+        .global_type_definitions
+        .get(enum_name)
+    else {
+        return None;
+    };
+    definition.variants.tag_of(variant)
 }
 
 /// The type arguments of an enum instantiation, in the order the enum declares

@@ -251,10 +251,7 @@ fn integer_tiles(size: u32) -> Vec<(u32, ScalarKind)> {
     tiles
 }
 
-/// The discriminant of `variant` of the enum `enum_name`: its position among
-/// the variants in the order the definition keeps them, sorted by name — not
-/// the order they are declared in — the numbering every enum is built and
-/// matched by.
+/// The tag of `variant` of the enum `enum_name`.
 fn variant_discriminant(
     enum_name: &str,
     variant: &str,
@@ -263,10 +260,7 @@ fn variant_discriminant(
     let Some(TypeDefinition::Enum(definition)) = type_ctx.facts.definitions().get(enum_name) else {
         return Err(enum_error(&format!("`{enum_name}` names no enum")));
     };
-    definition
-        .variants
-        .keys()
-        .position(|name| name == variant)
+    (definition.variants.tag_of(variant))
         .ok_or_else(|| enum_error(&format!("`{enum_name}` has no variant `{variant}`")))
 }
 

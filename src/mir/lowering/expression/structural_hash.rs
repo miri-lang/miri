@@ -282,8 +282,8 @@ fn emit_enum_hash(
     let generics = enum_def.generics.clone();
     let variants: Vec<Vec<Type>> = enum_def
         .variants
-        .values()
-        .map(|payloads| substituted_member_types(payloads, type_args, generics.as_ref()))
+        .by_tag()
+        .map(|(_, _, payloads)| substituted_member_types(payloads, type_args, generics.as_ref()))
         .collect();
 
     let watermark = ctx.body.local_decls.len();

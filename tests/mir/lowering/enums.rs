@@ -5,8 +5,8 @@ use crate::mir::utils::{mir_lower_code, mir_snapshot_contains_test, mir_snapshot
 
 #[test]
 fn test_enum_unit_variant() {
-    // Unit variant is represented as Enum aggregate with discriminant
-    // (1-indexed due to BTreeMap ordering: Error=0, Ok=1)
+    // A unit variant is an enum aggregate of its tag alone: its declared
+    // position, `Ok` 0 and `Error` 1.
     mir_snapshot_test(
         r#"
 enum Status: Ok, Error
@@ -25,7 +25,7 @@ fn main()
               let _1: Status name "x" user
               bb0: {
                 live _1;
-                _1 = aggregate enum "Status" "Ok"(const i32 1: int);
+                _1 = aggregate enum "Status" "Ok"(const i32 0: int);
                 dead _1 scope;
                 return
               }
@@ -44,7 +44,7 @@ fn main()
 "#,
         &[
             r#"let _1: Event name "x" user"#,
-            r#"_1 = aggregate enum "Event" "KeyPress"(const i32 0: int, const i8 5: int)"#,
+            r#"_1 = aggregate enum "Event" "KeyPress"(const i32 1: int, const i8 5: int)"#,
         ],
     );
 }
@@ -78,7 +78,7 @@ fn main()
 "#,
         &[
             r#"let _1: Status name "s" user"#,
-            "switch copy _4 to [1: bb2, 0: bb3] otherwise bb4",
+            "switch copy _4 to [0: bb2, 1: bb3] otherwise bb4",
             r#"_5 = use const str "ok": string"#,
             r#"_6 = use const str "error": string"#,
         ],
@@ -99,7 +99,7 @@ fn main()
 "#,
         &[
             r#"let _1: Color name "c" user"#,
-            "switch copy _4 to [2: bb2, 1: bb3, 0: bb4] otherwise bb5",
+            "switch copy _4 to [0: bb2, 1: bb3, 2: bb4] otherwise bb5",
             "bb2:",
             "bb3:",
             "bb4:",
@@ -154,6 +154,57 @@ fn main()
             r#"_1 = aggregate enum "Event" "Scroll"(const i32 3: int, const i8 10: int)"#,
         ],
     );
+}
+
+/// An enum whose names sorted would give `Circle`, `Empty`, `Text`: each
+/// variant, built with a payload or without, carries the position it is
+/// declared at, and a `match` tests for the same number whatever order its
+/// arms are written in, in a pattern nested in another as in the outer one.
+#[test]
+fn a_variant_is_built_and_matched_by_its_declared_position() {
+    mir_snapshot_contains_test(
+        r#"
+enum Shape
+    Text(String)
+    Circle(int)
+    Empty
+
+enum Outer
+    Wrap(Shape)
+    Bare
+
+fn main()
+    let text = Shape.Text("t")
+    let circle = Shape.Circle(5)
+    let empty = Shape.Empty
+    let outer = Outer.Wrap(Shape.Empty)
+    match circle
+        Shape.Empty: println("empty")
+        Shape.Text(_): println("text")
+        Shape.Circle(_): println("circle")
+    match outer
+        Outer.Bare: println("bare")
+        Outer.Wrap(Shape.Empty): println("nested")
+        _: println("other")
+"#,
+        &[
+            r#"aggregate enum "Shape" "Text"(const i32 0: int, "#,
+            r#"aggregate enum "Shape" "Circle"(const i32 1: int, "#,
+            r#"aggregate enum "Shape" "Empty"(const i32 2: int)"#,
+            r#"aggregate enum "Outer" "Wrap"(const i32 0: int, "#,
+            "to [2: bb",
+        ],
+    );
+}
+
+/// `kind as int` reads the tag a value stores and converts it: no branch
+/// picks the position from the tag.
+#[test]
+fn an_enum_converts_to_its_position_without_a_branch() {
+    let body = mir_lower_code(
+        "enum Kind\n    Scout\n    Brute\n    Darter\n\nfn main()\n    let k = Kind.Brute\n    let n = k as int\n",
+    );
+    assert_eq!(body.basic_blocks.len(), 1, "{body}");
 }
 
 /// The block each call to a runtime function that never returns continues in.

@@ -21,6 +21,7 @@ use crate::mir::{
     BasicBlock, Constant, Operand, Place, PlaceElem, Rvalue, StatementKind as MirStatementKind,
     Terminator, TerminatorKind,
 };
+use crate::type_checker::enum_variants::EnumVariants;
 
 /// Bundle of parameters that flow together through variant rendering functions.
 struct VariantRenderContext {
@@ -276,7 +277,7 @@ fn emit_option_some_block(
 /// Generate blocks for each variant of an enum, rendering their string representations.
 fn emit_enum_variant_blocks(
     ctx: &mut LoweringContext,
-    enum_variants: &std::collections::BTreeMap<String, Vec<Type>>,
+    enum_variants: &EnumVariants,
     type_args: Option<&[TypeArgument]>,
     generics: Option<&Vec<crate::type_checker::context::GenericDefinition>>,
     variant_blocks: &[crate::mir::BasicBlock],
@@ -284,7 +285,7 @@ fn emit_enum_variant_blocks(
     render_ctx: VariantRenderContext,
 ) -> Result<(), LoweringError> {
     // Generate code for each variant.
-    for (variant_idx, (variant_name, payload_types)) in enum_variants.iter().enumerate() {
+    for (variant_idx, variant_name, payload_types) in enum_variants.by_tag() {
         ctx.set_current_block(variant_blocks[variant_idx]);
 
         // Substitute generic type parameters if present.
@@ -300,7 +301,7 @@ fn emit_enum_variant_blocks(
                 })
                 .collect::<Vec<_>>()
         } else {
-            payload_types.clone()
+            payload_types.to_vec()
         };
 
         let variant_str = emit_enum_variant_string(
@@ -385,8 +386,8 @@ pub(super) fn emit_enum_to_string(
 
     // Switch on the discriminant.
     let mut targets = Vec::with_capacity(variant_count);
-    for (i, _) in enum_def.variants.iter().enumerate() {
-        targets.push((Discriminant::new(i as u128), variant_blocks[i]));
+    for (tag, _, _) in enum_def.variants.by_tag() {
+        targets.push((Discriminant::new(tag as u128), variant_blocks[tag]));
     }
     ctx.set_terminator(Terminator::new(
         TerminatorKind::SwitchInt {

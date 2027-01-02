@@ -229,7 +229,7 @@ impl TypeChecker {
         else {
             return true;
         };
-        let count = definition.declared_order.len();
+        let count = definition.variants.len();
         let last = count.saturating_sub(1) as i128;
         if integer_fits_width(last, &sides.target.kind) {
             return true;

@@ -14,6 +14,7 @@ use crate::type_checker::context::{
     Context, EnumDefinition, GenericDefinition, MethodInfo, SymbolInfo, TypeDefinition,
 };
 use crate::type_checker::diagnostics::shown_type_name;
+use crate::type_checker::enum_variants::EnumVariants;
 use crate::type_checker::statements::declarations::method_names::DeclaredMethods;
 use crate::type_checker::statements::declarations::FunctionDeclarationInfo;
 use crate::type_checker::TypeChecker;
@@ -73,14 +74,12 @@ impl TypeChecker {
         let self_type = self.own_type(&name, generics, is_marked_optional, context);
         context.enter_class(name.clone(), None, self_type);
 
-        let (variant_map, declared_order) =
-            self.collect_enum_variants(&name, declaration.variants, context);
+        let variants = self.collect_enum_variants(&name, declaration.variants, context);
         let (method_map, method_statements) =
-            self.collect_enum_methods(declaration.methods, &variant_map, &generic_defs, context);
+            self.collect_enum_methods(declaration.methods, &variants, &generic_defs, context);
 
         let enum_def = EnumDefinition {
-            variants: variant_map,
-            declared_order,
+            variants,
             generics: (!generic_defs.is_empty()).then_some(generic_defs),
             methods: method_map,
             module: self.modules.current_module.clone(),
@@ -187,19 +186,17 @@ impl TypeChecker {
         generic_defs
     }
 
-    /// The payload of each variant the enum `enum_name` declares, and the
-    /// variant names in the order they are written. A name declared twice is
-    /// refused at the second declaration; which of the two the program meant
-    /// is not known, so the variant is left with a payload of the error type,
-    /// at the position of the first.
+    /// The variants the enum `enum_name` declares, in the order they are
+    /// written. A name declared twice is refused at the second declaration;
+    /// which of the two the program meant is not known, so the variant is left
+    /// with a payload of the error type, at the position of the first.
     fn collect_enum_variants(
         &mut self,
         enum_name: &str,
         variants: &[Expression],
         context: &mut Context,
-    ) -> (BTreeMap<String, Vec<Type>>, Vec<String>) {
-        let mut variant_map = BTreeMap::new();
-        let mut declared_order = Vec::with_capacity(variants.len());
+    ) -> EnumVariants {
+        let mut collected = EnumVariants::new();
         let mut declared: HashMap<&str, Span> = HashMap::with_capacity(variants.len());
         for variant in variants {
             if let ExpressionKind::EnumValue(variant_name_expr, associated_types) = &variant.node {
@@ -214,9 +211,8 @@ impl TypeChecker {
                         types = vec![make_type(TypeKind::Error)];
                     } else {
                         declared.insert(variant_name, span);
-                        declared_order.push(variant_name.clone());
                     }
-                    variant_map.insert(variant_name.clone(), types);
+                    collected.declare(variant_name.clone(), types);
                 } else {
                     self.report_error(
                         DiagnosticCode::TypEnumVariant,
@@ -232,7 +228,7 @@ impl TypeChecker {
                 );
             }
         }
-        (variant_map, declared_order)
+        collected
     }
 
     fn report_variant_declared_twice(
@@ -263,7 +259,7 @@ impl TypeChecker {
     fn collect_enum_methods<'a>(
         &mut self,
         methods: &'a [Statement],
-        variants: &BTreeMap<String, Vec<Type>>,
+        variants: &EnumVariants,
         enum_parameters: &[GenericDefinition],
         context: &mut Context,
     ) -> (BTreeMap<String, MethodInfo>, Vec<&'a Statement>) {

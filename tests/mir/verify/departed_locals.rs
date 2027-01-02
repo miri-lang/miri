@@ -663,8 +663,10 @@ fn enum_payload_body(statements: Vec<Statement>) -> Body {
     use std::collections::{BTreeMap, HashMap};
     let optional = Type::new(TypeKind::Option(Box::new(string_ty())), span());
     let holder = TypeDefinition::Enum(EnumDefinition {
-        declared_order: vec!["A".to_string()],
-        variants: BTreeMap::from([("A".to_string(), vec![optional.clone()])]),
+        variants: miri::type_checker::enum_variants::EnumVariants::from([(
+            "A".to_string(),
+            vec![optional.clone()],
+        )]),
         generics: None,
         methods: BTreeMap::new(),
         module: String::new(),

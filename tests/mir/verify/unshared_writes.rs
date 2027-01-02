@@ -138,8 +138,7 @@ fn definitions() -> HashMap<String, TypeDefinition> {
         has_equality: false,
     };
     let label = EnumDefinition {
-        declared_order: vec!["Blank".to_string(), "Named".to_string()],
-        variants: BTreeMap::from([
+        variants: miri::type_checker::enum_variants::EnumVariants::from([
             ("Blank".to_string(), Vec::new()),
             ("Named".to_string(), vec![ty(list())]),
         ]),

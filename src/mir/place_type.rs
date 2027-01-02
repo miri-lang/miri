@@ -25,7 +25,6 @@ use crate::mir::lowering::type_argument;
 use crate::mir::rvalue::AggregateKind;
 use crate::mir::symbol::Symbol;
 use crate::mir::terminator::TerminatorKind;
-use crate::mir::type_facts::payload_layout::numbered_variant;
 use crate::mir::types::MirType;
 use crate::mir::{Body, LocalDecl, Operand, Place, PlaceElem};
 use crate::runtime_effects::{ElementRole, RuntimeEffect};
@@ -454,7 +453,7 @@ impl<'a> PlaceTypes<'a> {
         let Some(TypeDefinition::Enum(definition)) = self.definitions.get(enum_name) else {
             return None;
         };
-        let (variant_name, _) = numbered_variant(definition, variant)?;
+        let (variant_name, _) = definition.variants.tagged(variant)?;
         self.variant_field(enum_name, variant_name, declared, field)
     }
 

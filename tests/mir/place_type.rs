@@ -89,16 +89,14 @@ fn nothing_is_read_behind_a_dereference() {
 }
 
 /// `enum Slot<T>`: `Empty` (discriminant 0) and `Held(T, int)`
-/// (discriminant 1), the variants numbered in the order the definition keeps
-/// them.
+/// (discriminant 1), the variants numbered in the order they are declared.
 fn slot_definitions(
 ) -> std::collections::HashMap<String, miri::type_checker::context::TypeDefinition> {
     use miri::type_checker::context::{EnumDefinition, GenericDefinition, TypeDefinition};
     use std::collections::BTreeMap;
     let parameter = GenericDefinition::unbounded("T");
     let slot = TypeDefinition::Enum(EnumDefinition {
-        declared_order: vec!["Empty".to_string(), "Held".to_string()],
-        variants: BTreeMap::from([
+        variants: miri::type_checker::enum_variants::EnumVariants::from([
             ("Empty".to_string(), Vec::new()),
             (
                 "Held".to_string(),
@@ -250,11 +248,11 @@ fn a_payload_slot_written_through_a_var_binding_is_a_typed_variant_field_the_ver
     let places = variant_field_places(main);
     let spelled: Vec<String> = places.iter().map(ToString::to_string).collect();
     assert!(
-        spelled.iter().any(|place| place.ends_with(".<1>0")),
+        spelled.iter().any(|place| place.ends_with(".<0>0")),
         "the token slot is `Held`'s field 0: {spelled:?}"
     );
     assert!(
-        spelled.iter().any(|place| place.ends_with(".<1>0.<1>0.0")),
+        spelled.iter().any(|place| place.ends_with(".<0>0.<1>0.0")),
         "the element slot is field 0 of the tuple `Pair` holds inside `Top`: {spelled:?}"
     );
     for place in &places {

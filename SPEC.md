@@ -471,6 +471,8 @@ An enum declares each variant once, whatever the payloads: a second `Circle` bes
 
 An enum whose variants carry no payload converts to the position of its variant with `as`, to any integer type, on the host and in device code: the position is the order the declaration writes the variants in, from `0`, so `Color.Green as int` is `1` and `SIZE[c as int]` reads a table by colour. An integer type that cannot hold the last position is refused as the target (MER_TYP_063), so `t as u8` on an enum of 300 variants names a wider type such as `u16` instead of wrapping. The way back is the cast to the enum's optional: `n as Color?` is `Some` of the variant at position `n`, at any integer width, and `None` when no variant is there, a negative number included, so it never traps; device code holds no optional, so it is refused there. `n as Color` is refused (MER_TYP_063), since not every number is a position, with the repair `n as Color?` and a match on `None`; so is `as` to or from an enum whose variants carry payloads, such as `Shape`, whose values are more than a position.
 
+The position is also the number a value of an enum stores, in a field, a device buffer or a web bundle. Zeroed storage of an enum without payloads therefore holds the variant declared first: each element of `Array<Color, 4>()` starts as the first colour, and so does a `Color` field of a zeroed struct. An enum whose variants carry payloads has no zeroed value, so the sized constructor refuses it (MER_TYP_052).
+
 ---
 
 ## Tuples
