@@ -34,6 +34,7 @@ use crate::error::diagnostic::{Diagnostic, RelatedNote, Severity};
 use crate::error::syntax::Span;
 use crate::error::type_error::{TypeError, TypeErrorKind};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use super::body_writes::ReceiverWrites;
 use super::call_targets::{
@@ -65,6 +66,8 @@ use super::utils::{hands_on_a_reference, runs_drop_hook, ResourceTypes};
 use super::vtable_selectors::DispatchTable;
 use super::ModuleId;
 use crate::ast::captures::collect_lambda_captures;
+use held_by_path::Holding;
+use loop_holdings::PathState;
 
 mod closure_out_places;
 mod copy_sites;
@@ -73,6 +76,7 @@ mod kept_defaults;
 mod kept_range_bounds;
 mod lending;
 mod lent_captures;
+mod loop_holdings;
 mod matched_writes;
 mod parameter_method_arguments;
 mod stored_branches;
@@ -504,15 +508,6 @@ type Shadowed = HashMap<String, Option<ConsumedInfo>>;
 /// the scope bound that name: past that point the name is the scope's own.
 type HeldWhenShadowed = HashMap<String, Option<Holding>>;
 
-/// What a variable of the scope's own holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Holding {
-    /// A value of its own, which the variable releases.
-    Owns,
-    /// A value read out of a place, which the place releases.
-    Borrows,
-}
-
 /// The control-flow question the analysis asks of the type checker: whether
 /// any path reaches the point after a statement or an expression.
 pub trait Reachability {
@@ -538,9 +533,12 @@ impl Reachability for super::TypeChecker {
 /// `forall` or `gpu frame` ends its index's pass, so it reaches the next pass
 /// too.
 struct LoopExits {
-    breaks: Vec<Consumed>,
-    continues: Vec<Consumed>,
+    breaks: Vec<PathState>,
+    continues: Vec<PathState>,
     return_ends_pass: bool,
+    /// The variables in force where the loop is entered, by the span each
+    /// is declared by: a jump records what these hold.
+    entered_with: HashMap<String, Span>,
 }
 
 /// What one pass of a loop runs: a condition before the body (`while`), the
@@ -559,8 +557,8 @@ struct LoopPass<'e> {
 /// Where one pass of a loop goes: the state it starts the next pass in, if
 /// any path goes on, and the state on each path that leaves the loop.
 struct PassOutcome {
-    next: Option<Consumed>,
-    leaves: Vec<Consumed>,
+    next: Option<PathState>,
+    leaves: Vec<PathState>,
 }
 
 /// Add to `into` every resource `from` consumed: consumed on some path is
@@ -1333,6 +1331,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         self.fn_bindings.insert(decl.name.clone());
         self.lent_functions.remove(&decl.name);
         self.forget_matched_binding(&decl.name);
+        self.shadow_holding(&decl.name);
         (self.holdings.declarations).insert(decl.name.clone(), decl.name_span);
         self.bind_held_value(&decl.name, decl.initializer.as_deref(), None);
     }
@@ -1372,17 +1371,13 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// or read out of a place still holding it when `borrows`, or else a
     /// value of its own.
     fn bind_holding(&mut self, name: &str, borrowed: Option<BorrowedPlace>, borrows: bool) {
-        let holding = if borrows {
-            Holding::Borrows
-        } else {
-            Holding::Owns
+        let holding = match (borrowed, borrows) {
+            (Some(place), _) => Holding::Borrows(Some(Rc::new(place))),
+            (None, true) => Holding::Borrows(None),
+            (None, false) => Holding::Owns,
         };
+        holding.bind(name, &mut self.places);
         self.declared_locals.insert(name.to_string(), holding);
-        match (borrowed, borrows) {
-            (Some(place), _) => self.places.bind_borrowed(name, place),
-            (None, true) => self.places.bind_held(name),
-            (None, false) => self.places.forget(name),
-        }
     }
 
     fn check_if_stmt(
@@ -1397,7 +1392,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let mut then_consumed = consumed.clone();
         self.check_stmt(then, &mut then_consumed);
         let then_exit = self.branch_exit(is_block(then), self.finishes(then));
-        self.declared_locals = before.clone();
+        self.hold(before.clone());
         let mut else_consumed = consumed.clone();
         let else_exit = match else_ {
             Some(e) => {
@@ -1423,20 +1418,28 @@ impl<'a> UseAfterMoveChecker<'a> {
     fn note_loop_exit(
         &mut self,
         consumed: &Consumed,
-        jumps: impl FnOnce(&mut LoopExits) -> &mut Vec<Consumed>,
+        jumps: impl FnOnce(&mut LoopExits) -> &mut Vec<PathState>,
     ) {
-        if let Some(exits) = self.loop_exits.last_mut() {
-            jumps(exits).push(consumed.clone());
-        }
+        let Some(mut exits) = self.loop_exits.pop() else {
+            return;
+        };
+        let state = self.jump_state(&exits.entered_with, consumed);
+        jumps(&mut exits).push(state);
+        self.loop_exits.push(exits);
     }
 
     /// Record the state at a `return` with the innermost pass body it ends, if
     /// one encloses it: the next index's pass starts from there.
     fn note_pass_return(&mut self, consumed: &Consumed) {
-        let pass = (self.loop_exits.iter_mut().rev()).find(|exits| exits.return_ends_pass);
-        if let Some(exits) = pass {
-            exits.continues.push(consumed.clone());
-        }
+        let Some(pass) = self
+            .loop_exits
+            .iter()
+            .rposition(|exits| exits.return_ends_pass)
+        else {
+            return;
+        };
+        let state = self.jump_state(&self.loop_exits[pass].entered_with, consumed);
+        self.loop_exits[pass].continues.push(state);
     }
 
     /// A `while` or `until` tests its condition before every pass, a
@@ -1475,6 +1478,11 @@ impl<'a> UseAfterMoveChecker<'a> {
     /// (`break`, any other `return`) right after consuming starts no next
     /// pass.
     ///
+    /// What each variable holds where a pass starts is settled first, over
+    /// every pass ([`Self::settle_holdings_over_passes`]): one body reads
+    /// them all, so a variable any pass leaves borrowing borrows from the
+    /// first pass on.
+    ///
     /// After the loop, what was consumed on any path out of it is consumed:
     /// a failed condition, the end of a pass that goes on, or a `break`.
     /// Only the second pass's new use-after-consume errors are kept; anything
@@ -1485,25 +1493,35 @@ impl<'a> UseAfterMoveChecker<'a> {
         loop_variables: &HashSet<String>,
         consumed: &mut Consumed,
     ) {
+        self.settle_holdings_over_passes(pass, consumed);
+        let entered_holding = self.declared_locals.clone();
         let before = std::mem::take(consumed);
         let mut declared: Vec<String> = loop_variables.iter().cloned().collect();
         names_declared_in(pass.body, &mut declared);
         declared.retain(|name| !before.contains_key(name));
         let PassOutcome { mut next, leaves } = self.check_pass(pass, before.clone());
         if let Some(next) = next.as_mut() {
-            forget_names(next, &declared);
-            if !self.rechecking && next.keys().any(|name| !before.contains_key(name)) {
-                let mut entry = next.clone();
+            forget_names(&mut next.consumed, &declared);
+            let consumes_more =
+                (next.consumed.keys()).any(|name| !before.contains_key(name.as_str()));
+            if !self.rechecking && consumes_more {
+                let mut entry = next.consumed.clone();
                 merge_consumed_from(&mut entry, &before);
+                self.hold(entered_holding.clone());
                 self.check_next_pass(pass, entry);
             }
         }
-        let mut after = before;
+        let mut after = PathState {
+            consumed: before,
+            holdings: entered_holding,
+        };
         for state in leaves.into_iter().chain(next) {
-            merge_consumed(&mut after, state);
+            after.join(state);
         }
-        forget_names(&mut after, &declared);
-        *consumed = after;
+        forget_names(&mut after.consumed, &declared);
+        (after.holdings).retain(|name, _| self.declared_locals.contains_key(name));
+        self.hold(after.holdings);
+        *consumed = after.consumed;
     }
 
     /// Check one pass of a loop from `state`: the leading condition, the
@@ -1512,26 +1530,36 @@ impl<'a> UseAfterMoveChecker<'a> {
         let mut leaves = Vec::new();
         if let Some(test) = pass.leading {
             self.check_expr(test, &mut state);
-            leaves.push(state.clone());
+            leaves.push(PathState {
+                consumed: state.clone(),
+                holdings: self.declared_locals.clone(),
+            });
         }
         self.loop_exits.push(LoopExits {
             breaks: Vec::new(),
             continues: Vec::new(),
             return_ends_pass: pass.return_ends_pass,
+            entered_with: self.holdings.declarations.clone(),
         });
         self.check_stmt(pass.body, &mut state);
+        let (holdings, finishes) = self.branch_exit(is_block(pass.body), self.finishes(pass.body));
         let (breaks, mut going_on) = (self.loop_exits.pop())
             .map_or_else(Default::default, |exits| (exits.breaks, exits.continues));
         leaves.extend(breaks);
-        if self.finishes(pass.body) {
-            going_on.push(state);
+        if finishes {
+            going_on.push(PathState {
+                consumed: state,
+                holdings,
+            });
         }
         let mut next = going_on.into_iter().reduce(|mut joined, state| {
-            merge_consumed(&mut joined, state);
+            joined.join(state);
             joined
         });
         if let (Some(test), Some(next)) = (pass.trailing, next.as_mut()) {
-            self.check_expr(test, next);
+            self.hold_also(&next.holdings);
+            self.check_expr(test, &mut next.consumed);
+            next.holdings = self.declared_locals.clone();
             leaves.push(next.clone());
         }
         PassOutcome { next, leaves }
@@ -1669,6 +1697,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         for d in decls {
             self.lent_functions.remove(&d.name);
             self.fn_bindings.insert(d.name.clone());
+            self.shadow_holding(&d.name);
             self.declared_locals.remove(d.name.as_str());
             self.holdings.declarations.remove(d.name.as_str());
             match &walked {
@@ -1693,11 +1722,11 @@ impl<'a> UseAfterMoveChecker<'a> {
         self.fn_bindings = prev_bindings;
         self.gpu_bindings = prev_gpu;
         let held_when_shadowed = (loop_variables.iter())
-            .map(|name| (name.clone(), prev_declared.get(name).copied()))
+            .map(|name| (name.clone(), prev_declared.get(name).cloned()))
             .collect();
-        self.join_declared_locals(prev_declared, &held_when_shadowed);
         self.holdings.declarations = prev_declarations;
         self.places.restore(places_mark);
+        self.join_declared_locals(prev_declared, &held_when_shadowed);
     }
 
     /// Processes a block's statement list with scope-exit warning for unconsumed resource vars.
@@ -1730,7 +1759,7 @@ impl<'a> UseAfterMoveChecker<'a> {
                 self.check_initializer(decl, consumed);
                 shadow(&mut shadowed, &decl.name, consumed);
                 if prev_declared.contains_key(&decl.name) {
-                    let held = self.declared_locals.get(&decl.name).copied();
+                    let held = self.declared_locals.get(&decl.name).cloned();
                     held_when_shadowed.entry(decl.name.clone()).or_insert(held);
                 }
                 self.bind_declared_name(decl);
@@ -1741,9 +1770,9 @@ impl<'a> UseAfterMoveChecker<'a> {
         if let Some(value) = value {
             self.check_expr(value, consumed);
         }
-        self.join_declared_locals(prev_declared, &held_when_shadowed);
         self.holdings.declarations = prev_declarations;
         self.places.restore(places_mark);
+        self.join_declared_locals(prev_declared, &held_when_shadowed);
         self.warn_unconsumed_resources(&scope_resources, consumed);
         restore_shadowed(consumed, shadowed);
     }
@@ -1761,13 +1790,12 @@ impl<'a> UseAfterMoveChecker<'a> {
         consumed: &mut Consumed,
     ) {
         let rebinding = self.rebound_variable(stmt, declared_here);
-        let held_before = rebinding.and_then(|(_, name)| self.declared_locals.get(name).copied());
+        let borrowed_before = rebinding.is_some_and(|(_, name)| self.borrows(name));
         self.check_stmt(stmt, consumed);
         let Some((assignment, name)) = rebinding else {
             return;
         };
-        let held_after = self.declared_locals.get(name).copied();
-        if held_before == Some(Holding::Borrows) || held_after == Some(Holding::Borrows) {
+        if borrowed_before || self.borrows(name) {
             (self.consumed_arguments.rebound_variables).insert(assignment);
         }
     }
@@ -1807,38 +1835,6 @@ impl<'a> UseAfterMoveChecker<'a> {
         is_own_resource.then_some((expr.id, name))
     }
 
-    /// Restores the variables `before` records once a scope that may not run
-    /// on every path ends: each holds what it held before the scope, unless
-    /// the scope gave it a borrowed value, which it may then hold on some
-    /// path — read where the scope bound a name shadowing it, if it did
-    /// (`held_when_shadowed`).
-    fn join_declared_locals(
-        &mut self,
-        before: HashMap<String, Holding>,
-        held_when_shadowed: &HeldWhenShadowed,
-    ) {
-        let after = std::mem::take(&mut self.declared_locals);
-        let mut exit = HashMap::new();
-        self.declared_locals = (before.into_iter())
-            .map(|(name, held)| {
-                let inner = match held_when_shadowed.get(&name) {
-                    Some(&at_shadow) => at_shadow,
-                    None => after.get(&name).copied(),
-                };
-                if let Some(inner) = inner {
-                    exit.insert(name.clone(), inner);
-                }
-                let joined = if inner == Some(Holding::Borrows) {
-                    Holding::Borrows
-                } else {
-                    held
-                };
-                (name, joined)
-            })
-            .collect();
-        self.holdings.scope_exit = exit;
-    }
-
     /// The resources `decls` declare a binding of their own for, each with
     /// its type as Miri spells it (`Conn`, `T`, `(Conn, int)`) and `span`: a
     /// binding borrowing its value leaves releasing it to the place it was
@@ -1858,7 +1854,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             .filter_map(|decl| {
                 let init = decl.initializer.as_ref()?;
                 let ty = self.types.get(&init.id)?;
-                let borrows = self.declared_locals.get(&decl.name) == Some(&Holding::Borrows);
+                let borrows = self.borrows(&decl.name);
                 let held_at_copies = self.held_at_copies(ty)?;
                 if borrows {
                     return None;
@@ -2036,14 +2032,22 @@ impl<'a> UseAfterMoveChecker<'a> {
         consumed: &mut Consumed,
     ) {
         self.check_expr(cond, consumed);
-        let mut then_consumed = consumed.clone();
-        self.check_expr(then, &mut then_consumed);
-        let mut else_consumed = consumed.clone();
-        if let Some(e) = else_ {
-            self.check_expr(e, &mut else_consumed);
-        }
         let then_ends = !self.flow.never_ends(then);
         let else_ends = else_.is_none_or(|e| !self.flow.never_ends(e));
+        let before = self.declared_locals.clone();
+        let mut then_consumed = consumed.clone();
+        self.check_expr(then, &mut then_consumed);
+        let then_exit = self.branch_exit(is_block_value(then), then_ends);
+        self.hold(before.clone());
+        let mut else_consumed = consumed.clone();
+        let else_exit = match else_ {
+            Some(e) => {
+                self.check_expr(e, &mut else_consumed);
+                self.branch_exit(is_block_value(e), else_ends)
+            }
+            None => (before.clone(), true),
+        };
+        self.join_branch_exits(before, &[then_exit, else_exit]);
         *consumed = join_arms(
             consumed,
             [(then_consumed, then_ends), (else_consumed, else_ends)],
@@ -2327,7 +2331,8 @@ impl<'a> UseAfterMoveChecker<'a> {
                 parameter,
                 expression: capture.expression,
             });
-            if capture.hands_on || open.is_some() {
+            let hands_on = capture.hands_on && !self.borrows(&capture.name);
+            if hands_on || open.is_some() {
                 let taken = self.consumed_arguments.captures.entry(lambda).or_default();
                 taken.push(TakenCapture {
                     name: capture.name.clone(),
@@ -2523,7 +2528,7 @@ impl<'a> UseAfterMoveChecker<'a> {
         let mut exits = Vec::with_capacity(branches.len());
         let mut arms: Vec<(Consumed, bool)> = Vec::with_capacity(branches.len());
         for branch in branches {
-            self.declared_locals = before.clone();
+            self.hold(before.clone());
             let arm = self.check_match_arm((scrutinee, branch), &origin, consumed);
             exits.push(self.branch_exit(true, arm.1));
             arms.push(arm);
@@ -2549,11 +2554,12 @@ impl<'a> UseAfterMoveChecker<'a> {
             collect_pattern_bindings(pat, &mut arm_bindings);
         }
         let held_when_shadowed: HeldWhenShadowed = (arm_bindings.iter())
-            .map(|name| (name.clone(), prev_declared.get(name).copied()))
+            .map(|name| (name.clone(), prev_declared.get(name).cloned()))
             .collect();
         let mut shadowed = Shadowed::new();
         for name in &arm_bindings {
             shadow(&mut shadowed, name, &mut arm_consumed);
+            self.shadow_holding(name);
         }
         (self.declared_locals).retain(|name, _| !arm_bindings.contains(name));
         let prev_declarations = self.holdings.declarations.clone();
@@ -2568,14 +2574,18 @@ impl<'a> UseAfterMoveChecker<'a> {
             self.check_expr(guard, &mut arm_consumed);
         }
         self.check_stmt(&branch.body, &mut arm_consumed);
+        if is_block(&branch.body) {
+            let (left, _) = self.branch_exit(true, true);
+            self.hold_also(&left);
+        }
         if entered {
             self.matched_arms.pop();
         }
         self.lent_functions = prev_lent;
         self.fn_bindings = prev_bindings;
-        self.join_declared_locals(prev_declared, &held_when_shadowed);
         self.holdings.declarations = prev_declarations;
         self.places.restore(places_mark);
+        self.join_declared_locals(prev_declared, &held_when_shadowed);
         restore_shadowed(&mut arm_consumed, shadowed);
         (arm_consumed, self.finishes(&branch.body))
     }
@@ -3091,7 +3101,7 @@ impl<'a> UseAfterMoveChecker<'a> {
             return;
         }
         if let ExpressionKind::Identifier(name, _) = &receiver.node {
-            if self.declared_locals.get(name.as_str()) == Some(&Holding::Owns) {
+            if matches!(self.declared_locals.get(name), Some(Holding::Owns)) {
                 self.consumed_arguments.dropped_bindings.insert(receiver.id);
                 consumed
                     .entry(name.clone())
@@ -3198,19 +3208,21 @@ impl<'a> UseAfterMoveChecker<'a> {
     }
 
     /// Whether consuming the binding `expr` names hands its reference on
-    /// ([`hands_on_a_reference`]).
+    /// ([`hands_on_a_reference`]). A variable borrowing its value, on every
+    /// path or on some, has none of its own to hand on: what it reads is
+    /// released by the place holding it, or by the slot its values of its own
+    /// are kept in ([`held_by_path`]).
     fn hands_on_its_reference(&self, expr: &Expression) -> bool {
-        self.types
-            .get(&expr.id)
-            .is_some_and(|ty| hands_on_a_reference(&ty.kind, self.type_definitions, self.resources))
+        let handed =
+            |ty: &Type| hands_on_a_reference(&ty.kind, self.type_definitions, self.resources);
+        self.types.get(&expr.id).is_some_and(handed) && !self.names_a_borrow(expr)
     }
 
     /// Whether `expr` names a variable of the scope's own that borrows its
     /// value out of a place: binding it to another variable gives that one
     /// the same borrow and moves nothing, the place still releasing it.
     fn names_a_borrow(&self, expr: &Expression) -> bool {
-        named_binding(expr)
-            .is_some_and(|name| self.declared_locals.get(name) == Some(&Holding::Borrows))
+        named_binding(expr).is_some_and(|name| self.borrows(name))
     }
 
     /// Marks the variable `arg` names consumed by `sink` when it is a resource,
@@ -3927,4 +3939,9 @@ fn step(hop: &EscapeNextHop) -> String {
 /// variables holding when it ends.
 fn is_block(stmt: &Statement) -> bool {
     matches!(stmt.node, StatementKind::Block(_))
+}
+
+/// Whether `value` is a block ending on a value, which opens a scope.
+fn is_block_value(value: &Expression) -> bool {
+    matches!(value.node, ExpressionKind::Block(..))
 }
