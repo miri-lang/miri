@@ -27,7 +27,7 @@ use crate::ast::types::{Type, TypeKind};
 use crate::mir::option_layout::is_nullable_pointer_optional;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::type_facts::payload_layout::{
-    field_layout, numbered_variant, variant_field_layout, word_of, Member, Word,
+    field_layout, variant_field_layout, word_of, Member, Word,
 };
 use crate::mir::{Body, Place, PlaceElem};
 use crate::type_checker::context::TypeDefinition;
@@ -427,7 +427,7 @@ fn variant_name<'b>(body: &'b Body, ty: &Type, index: usize) -> Option<&'b str> 
     else {
         return None;
     };
-    numbered_variant(definition, index).map(|(name, _)| name)
+    definition.variants.tagged(index).map(|(name, _)| name)
 }
 
 /// The type of field `index` of a value of `owner` when the layout holds it

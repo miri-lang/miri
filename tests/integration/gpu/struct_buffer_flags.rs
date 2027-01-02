@@ -390,7 +390,7 @@ fn the_web_manifest_carries_bool_and_enum_lanes_at_the_host_offsets() {
     let run = buffer_named(&manifest, "run");
     assert_eq!(run["stride"], 16, "{run:#}");
     assert_eq!(lanes(run), [("phase", "enum", 0), ("clock", "f32", 8)]);
-    assert_eq!(run["initialData"], serde_json::json!([1, 0]), "{run:#}");
+    assert_eq!(run["initialData"], serde_json::json!([0, 0]), "{run:#}");
     let kernels = (manifest["seed"].as_array().into_iter().flatten())
         .chain(manifest["framePasses"].as_array().into_iter().flatten());
     let mut validated = 0;
@@ -428,8 +428,9 @@ gpu forall i in 0..2
     ships[i].fuel = ships[i].fuel + 1.0
 ";
 
-/// The literal's lanes in manifest order: `alive`, `phase` (its stored tag:
-/// `Flying` 0, `Landed` 1, `Waiting` 2), `fuel`, `hits`.
+/// The literal's lanes in manifest order: `alive`, `phase` (its stored tag,
+/// the position the variant is declared at: `Waiting` 0, `Flying` 1, `Landed`
+/// 2), `fuel`, `hits`.
 #[test]
 fn the_web_manifest_carries_a_literal_of_bools_and_enums_lane_by_lane() {
     let manifest = read_manifest(&build_bundle_to_tempdir(WEB_SHIPS));
@@ -446,7 +447,7 @@ fn the_web_manifest_carries_a_literal_of_bools_and_enums_lane_by_lane() {
     );
     assert_eq!(
         ships["initialData"],
-        serde_json::json!([1, 2, 1.5, 3, 0, 0, 2.5, 4]),
+        serde_json::json!([1, 0, 1.5, 3, 0, 1, 2.5, 4]),
         "{ships:#}"
     );
 }
@@ -455,11 +456,24 @@ fn the_web_manifest_carries_a_literal_of_bools_and_enums_lane_by_lane() {
 /// reads the buffer back lane by lane.
 #[test]
 fn the_web_bundle_steps_bools_and_enums_on_the_device() {
-    let Some(deno) = resolve_runtime("MIRI_DENO", "deno") else {
-        eprintln!("skipping: no Deno runtime found (set MIRI_DENO or install deno)");
+    let Some(result) = deno_result(WEB_SHIPS) else {
         return;
     };
-    let bundle = build_bundle(WEB_SHIPS);
+    assert_eq!(
+        result["values"],
+        serde_json::json!([1, 2, 2.5, 3, 1, 1, 3.5, 4]),
+        "{result:#}"
+    );
+}
+
+/// What the headless runner reads back of `source`'s bundle under Deno's
+/// WebGPU; `None`, saying so, where no Deno or no adapter is here.
+fn deno_result(source: &str) -> Option<serde_json::Value> {
+    let Some(deno) = resolve_runtime("MIRI_DENO", "deno") else {
+        eprintln!("skipping: no Deno runtime found (set MIRI_DENO or install deno)");
+        return None;
+    };
+    let bundle = build_bundle(source);
     let output = std::process::Command::new(&deno)
         .arg("run")
         .arg("--allow-read")
@@ -472,17 +486,101 @@ fn the_web_bundle_steps_bools_and_enums_on_the_device() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     if stderr.contains("WebGPU unavailable") || stderr.contains("no adapter") {
         eprintln!("skipping: Deno has no WebGPU adapter here\n{stderr}");
-        return;
+        return None;
     }
     assert!(
         output.status.success(),
         "stdout: {stdout}\nstderr: {stderr}"
     );
-    let result: serde_json::Value =
-        serde_json::from_str(stdout.trim()).expect("the runner prints JSON");
+    Some(serde_json::from_str(stdout.trim()).expect("the runner prints JSON"))
+}
+
+/// A sized buffer starts zeroed, which for an enum without payloads is the
+/// variant it declares first. The kernel matches with its arms in another
+/// order than the declaration's, and moves the odd elements on.
+const ZEROED_RUNS: &str = "
+use system.gpu
+use system.collections.array
+
+enum Phase
+    Waiting
+    Flying
+    Landed
+
+struct Run
+    clock f32
+    phase Phase
+
+fn main()
+    gpu var run = Array<Run, 4>()
+    gpu forall i in 0..4
+        match run[i].phase
+            Phase.Landed: run[i].clock = 3.0
+            Phase.Waiting: run[i].clock = 1.0
+            Phase.Flying: run[i].clock = 2.0
+        if i % 2 == 1
+            run[i].phase = Phase.Landed
+    let r = run
+    println(f'{r[0].phase} {r[0].clock} {r[1].phase} {r[1].clock} {r[2].phase} {r[2].clock} {r[3].phase} {r[3].phase as int}')
+";
+
+const ZEROED_RUNS_OUTPUT: &str = "Waiting 1.0 Landed 1.0 Waiting 1.0 Landed 2";
+
+#[test]
+fn a_zeroed_buffer_holding_an_enum_emits_valid_wgsl() {
+    assert_gpu_wgsl_valid(ZEROED_RUNS);
+}
+
+#[test]
+fn a_zeroed_buffer_holding_an_enum_starts_at_its_first_variant_on_the_host() {
+    assert_runs_with_output(&host_twin(ZEROED_RUNS), ZEROED_RUNS_OUTPUT);
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_zeroed_buffer_holding_an_enum_starts_at_its_first_variant_on_the_device() {
+    assert_gpu_runs_with_output(ZEROED_RUNS, ZEROED_RUNS_OUTPUT);
+}
+
+/// The same in a web bundle: the manifest gives the buffer no initial data,
+/// and the kernel finds the first variant in every element.
+#[test]
+fn a_zeroed_web_buffer_holding_an_enum_starts_at_its_first_variant() {
+    let source = "
+use system.gpu
+use system.collections.array
+
+enum Phase
+    Waiting
+    Flying
+    Landed
+
+struct Run
+    clock f32
+    phase Phase
+
+gpu var run = Array<Run, 2>()
+
+gpu forall i in 0..2
+    match run[i].phase
+        Phase.Landed: run[i].clock = 3.0
+        Phase.Waiting: run[i].clock = 1.0
+        Phase.Flying: run[i].clock = 2.0
+    if i == 1
+        run[i].phase = Phase.Landed
+";
+    let manifest = read_manifest(&build_bundle_to_tempdir(source));
+    let run = buffer_named(&manifest, "run");
+    assert!(run["initialData"].is_null(), "{run:#}");
+    let Some(result) = deno_result(source) else {
+        return;
+    };
     assert_eq!(
         result["values"],
-        serde_json::json!([1, 1, 2.5, 3, 1, 0, 3.5, 4]),
+        serde_json::json!([1, 0, 1, 2]),
         "{result:#}"
     );
 }

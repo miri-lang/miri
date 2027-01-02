@@ -68,6 +68,7 @@ pub mod body_writes;
 pub mod copy_judgement;
 mod copy_trait;
 pub(crate) mod emptying_methods;
+pub mod enum_variants;
 pub(crate) mod generics;
 pub(crate) mod gpu_buffer_init;
 mod gpu_integer_width;
@@ -134,6 +135,7 @@ mod written_branches;
 
 use context::{Context, FunctionSite, SymbolInfo, TypeDefinition};
 use diagnostics::DiagnosticCollector;
+use enum_variants::EnumVariants;
 use escape_analysis::{EscapeSummary, FunctionId};
 use function_analysis::{DeclaredBinding, FunctionAnalysis};
 use hand_off_keeps::TypeBindings;
@@ -2210,8 +2212,7 @@ impl TypeChecker {
         self.register_type_definition(
             name.clone(),
             TypeDefinition::Enum(context::EnumDefinition {
-                variants: BTreeMap::new(),
-                declared_order: Vec::new(),
+                variants: EnumVariants::new(),
                 generics,
                 methods: BTreeMap::new(),
                 module: self.modules.current_module.clone(),

@@ -389,12 +389,11 @@ fn lower_enum_decl(ctx: &mut LoweringContext, name_expr: &Expression) {
     };
     let variants = def
         .variants
-        .iter()
-        .enumerate()
-        .map(|(idx, (variant_name, associated_types))| VariantDecl {
-            name: variant_name.clone(),
-            fields: associated_types.clone(),
-            discriminant: idx,
+        .by_tag()
+        .map(|(tag, variant_name, associated_types)| VariantDecl {
+            name: variant_name.to_string(),
+            fields: associated_types.to_vec(),
+            discriminant: tag,
         })
         .collect();
     let generics = collect_generics(def.generics.as_ref());

@@ -317,8 +317,10 @@ mod drop_hook_reach {
             module: String::new(),
         };
         let wrap = EnumDefinition {
-            declared_order: vec!["Held".to_string()],
-            variants: BTreeMap::from([("Held".to_string(), vec![named("Res")])]),
+            variants: miri::type_checker::enum_variants::EnumVariants::from([(
+                "Held".to_string(),
+                vec![named("Res")],
+            )]),
             generics: None,
             methods: BTreeMap::new(),
             module: String::new(),

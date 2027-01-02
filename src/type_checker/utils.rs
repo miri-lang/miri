@@ -233,17 +233,22 @@ pub use super::resource_types::{add_instantiation, Instantiations, ResourceTypes
 /// for the two wrappers a collection stores inside its own bytes: a vector of
 /// a scalar component, held as those components, and an `Atomic`, which is a
 /// scalar in a struct's clothing. It holds for a struct held as its bytes
-/// when it holds for every field. It does not hold for a value reached through
-/// a reference, whose zero word is a null pointer, so a string, a collection,
-/// a closure, a class and a struct holding any of them are refused, nor for an
-/// enum, whose zero is whichever variant sorts first rather than one the
-/// program wrote.
+/// when it holds for every field, and for an enum without payloads held as its
+/// bytes, whose zero tag is the variant it declares first. It does not hold
+/// for a value reached through a reference, whose zero word is a null pointer,
+/// so a string, a collection, a closure, a class and a struct holding any of
+/// them are refused, nor for an enum whose variants carry payloads, since no
+/// program wrote the payload a zeroed one would hold.
 ///
 /// The answer is read off the type's value class: a scalar, an open type
 /// parameter, an untracked word and a value held as its bytes with no
 /// managed interior are valid at zero; a counted reference or a nullable
 /// pointer to one is not. A bare name the program does not define is a type
 /// parameter (`Self` among them), instantiated at a type answering here.
+///
+/// NOTE: a tuple is answered by its bytes alone, so one holding an enum whose
+/// variants carry payloads is accepted and starts at the variant declared
+/// first with a zeroed payload, where a struct holding the same enum is refused.
 pub fn is_zero_fillable_element(kind: &TypeKind, scope: LayoutScope<'_>) -> bool {
     if vec_type_dim(kind).is_some() && holding(kind, scope).into_bitwise_layout().is_some() {
         return true;
@@ -256,7 +261,7 @@ pub fn is_zero_fillable_element(kind: &TypeKind, scope: LayoutScope<'_>) -> bool
             Some(TypeDefinition::Struct(definition)) => {
                 return is_zero_fillable_struct(kind, definition, args.as_deref(), scope);
             }
-            Some(TypeDefinition::Enum(_)) => return false,
+            Some(TypeDefinition::Enum(definition)) if !definition.is_fieldless() => return false,
             None if args.is_none() => return true,
             Some(_) | None => {}
         }
@@ -701,9 +706,7 @@ impl DeclaredTypes for std::collections::HashMap<String, TypeDefinition> {
                 )
             }
             Some(TypeDefinition::Enum(definition))
-                if is_plain(&definition.generics)
-                    && !definition.variants.is_empty()
-                    && definition.variants.values().all(Vec::is_empty) =>
+                if is_plain(&definition.generics) && definition.is_fieldless() =>
             {
                 DeclaredShape::FieldlessEnum
             }

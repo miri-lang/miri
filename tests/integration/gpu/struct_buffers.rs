@@ -605,10 +605,10 @@ fn main()
     assert_runs_with_output(source, "0 false 0.0 5 0");
 }
 
-/// A struct holding an enum has no zero value of its own: the enum's first
-/// variant is no value a reader wrote, so the constructor is refused.
+/// A struct holding an enum without payloads starts at the variant the enum
+/// declares first.
 #[test]
-fn a_sized_constructor_of_a_struct_holding_an_enum_is_refused() {
+fn a_sized_constructor_of_a_struct_holding_an_enum_starts_at_its_first_variant() {
     let source = "
 use system.collections.array
 
@@ -620,8 +620,9 @@ struct Paint
     color Color
 
 let a = Array<Paint, 4>()
+println(f'{a[0].color} {a[3].color}')
 ";
-    assert_compiler_error(source, "allocates its elements zeroed");
+    assert_runs_with_output(source, "Red Red");
 }
 
 /// The web bundle tells the browser runtime each element's stride and the

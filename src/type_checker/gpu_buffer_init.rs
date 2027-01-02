@@ -450,8 +450,8 @@ fn lane_constant(expr: &Expression, scope: &Scope<'_>) -> Option<f64> {
     if !definition.is_fieldless() {
         return None;
     }
-    let discriminant = u32::try_from(definition.discriminant_of(variant)?).ok()?;
-    Some(f64::from(discriminant))
+    let tag = u32::try_from(definition.variants.tag_of(variant)?).ok()?;
+    Some(f64::from(tag))
 }
 
 /// 1 or 0 for a `bool` literal or a `const` holding one; `None` for any

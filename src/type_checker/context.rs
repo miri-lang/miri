@@ -35,6 +35,7 @@ use crate::error::syntax::Span;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
+use super::enum_variants::EnumVariants;
 use super::escape_analysis::{EscapeSummary, FunctionId, HeldFunctions};
 
 /// Represents information about a symbol (variable, function, etc.) in the scope.
@@ -388,13 +389,9 @@ pub struct StructDefinition {
 /// Definition of an enum type.
 #[derive(Debug, Clone)]
 pub struct EnumDefinition {
-    // Use BTreeMap for deterministic variant order (crucial for discriminants)
-    pub variants: BTreeMap<String, Vec<Type>>,
-    /// The variant names in the order the declaration writes them, each once.
-    /// A variant's index here is its position, the number `as` converts a
-    /// value of an enum without payloads to and from; the discriminant a
-    /// value carries is its index in `variants` instead.
-    pub declared_order: Vec<String>,
+    /// The variants, which number themselves: see [`EnumVariants`] for the
+    /// tag each one's values store.
+    pub variants: EnumVariants,
     pub generics: Option<Vec<GenericDefinition>>,
     pub methods: BTreeMap<String, MethodInfo>,
     /// The module that defines this enum (used for transitive-import filtering).
@@ -420,22 +417,6 @@ impl EnumDefinition {
     /// payload, so a value of it is no more than its variant's position.
     pub(crate) fn is_fieldless(&self) -> bool {
         !self.variants.is_empty() && self.variants.values().all(Vec::is_empty)
-    }
-
-    /// The discriminant a value built as `variant` carries: its index among
-    /// the variants sorted by name. `None` for a variant the enum does not
-    /// declare.
-    pub(crate) fn discriminant_of(&self, variant: &str) -> Option<usize> {
-        self.variants.keys().position(|name| name == variant)
-    }
-
-    /// The discriminant of each variant, by position: entry `p` is the
-    /// discriminant of the variant declared at position `p`.
-    pub(crate) fn discriminants_by_position(&self) -> Vec<usize> {
-        let sorted: Vec<&String> = self.variants.keys().collect();
-        (self.declared_order.iter())
-            .filter_map(|name| sorted.binary_search(&name).ok())
-            .collect()
     }
 }
 

@@ -1394,8 +1394,7 @@ fn shelf_definitions(held: Type) -> HashMap<String, TypeDefinition> {
         module: "test".to_string(),
     };
     let tagged = EnumDefinition {
-        declared_order: vec!["Front".to_string(), "Back".to_string()],
-        variants: BTreeMap::from([
+        variants: miri::type_checker::enum_variants::EnumVariants::from([
             ("Front".to_string(), vec![string_ty(), int_ty()]),
             ("Back".to_string(), vec![int_ty(), string_ty()]),
         ]),

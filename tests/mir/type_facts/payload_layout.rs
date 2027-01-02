@@ -483,15 +483,10 @@ fn test_struct_out_of_range_field_idx() {
 // ═══════════════════════════════════════════════════════════════════════
 
 fn make_enum(variants: Vec<(&str, Vec<TypeKind>)>) -> EnumDefinition {
-    let mut map = BTreeMap::new();
-    let mut declared_order = Vec::with_capacity(variants.len());
-    for (name, types) in variants {
-        declared_order.push(name.to_string());
-        map.insert(name.to_string(), types.into_iter().map(t).collect());
-    }
     EnumDefinition {
-        variants: map,
-        declared_order,
+        variants: (variants.into_iter())
+            .map(|(name, types)| (name.to_string(), types.into_iter().map(t).collect()))
+            .collect(),
         generics: None,
         methods: BTreeMap::new(),
         module: String::new(),

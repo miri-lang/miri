@@ -13,7 +13,7 @@ use crate::mir::{
 use std::rc::Rc;
 
 use crate::mir::lowering::context::LoweringContext;
-use crate::mir::lowering::helpers::resolve_type;
+use crate::mir::lowering::helpers::{resolve_type, variant_tag};
 use crate::mir::lowering::sequencing::lower_operand;
 
 pub(crate) fn lower_enumvalue_expr(
@@ -43,7 +43,7 @@ pub(crate) fn lower_enumvalue_expr(
     let Some(type_name) = ctx.type_checker.type_identity_named_by(type_expr) else {
         return Err(invalid());
     };
-    let Some(discriminant) = enum_variant_discriminant(ctx, type_name, variant_name) else {
+    let Some(discriminant) = variant_tag(ctx, type_name, variant_name) else {
         return Err(invalid());
     };
 
@@ -161,26 +161,6 @@ fn enum_payload_types(
             crate::mir::lowering::variable::canonical_declared_type(ctx.type_checker, &field)
         })
         .collect()
-}
-
-/// Find the discriminant index of `variant_name` within enum `type_name`.
-fn enum_variant_discriminant(
-    ctx: &LoweringContext,
-    type_name: &str,
-    variant_name: &str,
-) -> Option<usize> {
-    let Some(crate::type_checker::context::TypeDefinition::Enum(enum_def)) = ctx
-        .type_checker
-        .type_table
-        .global_type_definitions
-        .get(type_name)
-    else {
-        return None;
-    };
-    enum_def
-        .variants
-        .iter()
-        .position(|(name, _)| name.as_str() == variant_name)
 }
 
 /// Build the i32 discriminant constant operand for an enum aggregate.

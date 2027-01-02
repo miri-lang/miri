@@ -436,11 +436,11 @@ let a = Array<Vec3<bool>, 4>()
     );
 }
 
-/// An enum element is refused for the same reason as a struct one, and with the
-/// same diagnostic rather than an internal codegen error.
+/// An enum without payloads is a valid element: each starts as the variant
+/// the enum declares first.
 #[test]
-fn test_array_sized_enum_element_type_error() {
-    assert_compiler_error(
+fn test_array_sized_enum_element_starts_at_the_first_variant() {
+    assert_runs_with_output(
         "
 use system.collections.array
 
@@ -449,8 +449,9 @@ enum Color
     Green
 
 let a = Array<Color, 4>()
+println(f'{a[0]} {a[3]}')
 ",
-        "allocates its elements zeroed",
+        "Red Red",
     );
 }
 

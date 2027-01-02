@@ -604,8 +604,10 @@ fn emit_enum_equality(
     let generics = enum_def.generics.clone();
     let variants: Vec<Vec<Type>> = enum_def
         .variants
-        .values()
-        .map(|payload_types| substituted_member_types(payload_types, type_args, generics.as_ref()))
+        .by_tag()
+        .map(|(_, _, payload_types)| {
+            substituted_member_types(payload_types, type_args, generics.as_ref())
+        })
         .collect();
 
     emit_tagged_union_equality(ctx, span, enum_name, &variants, lhs_op, rhs_op, is_eq)

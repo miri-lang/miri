@@ -628,20 +628,6 @@ pub fn projected_layout(
     }
 }
 
-/// The variant numbered `variant` of `definition`, by name, with its
-/// payload types: variants are numbered in the order of their names, the
-/// number a tag stores.
-pub fn numbered_variant(definition: &EnumDefinition, variant: usize) -> Option<(&str, &[Type])> {
-    let (name, payloads) = definition.variants.iter().nth(variant)?;
-    Some((name.as_str(), payloads.as_slice()))
-}
-
-/// The number a tag stores for the variant `name` of `definition`
-/// ([`numbered_variant`]).
-pub fn variant_number(definition: &EnumDefinition, name: &str) -> Option<usize> {
-    definition.variants.keys().position(|key| key == name)
-}
-
 /// The kind payload field `field` of the variant numbered `variant` of an
 /// enum value of `enum_type` is stored at: the variant's declared payload at
 /// the enum's arguments ([`enum_payload_field_kind`]); `None` when
@@ -657,7 +643,7 @@ pub fn variant_field_kind(
     let Some(TypeDefinition::Enum(enum_def)) = definitions.get(name) else {
         return None;
     };
-    let declared = numbered_variant(enum_def, variant)?.1.get(field)?;
+    let declared = enum_def.variants.tagged(variant)?.1.get(field)?;
     Some(enum_payload_field_kind(
         enum_def,
         &declared.kind,

@@ -15,6 +15,7 @@ pub mod copy_judgement;
 pub mod device_out_arguments;
 pub mod division_by_zero;
 pub mod element_layout;
+pub mod enum_variants;
 pub mod escape_analysis;
 pub mod float;
 pub mod forall;

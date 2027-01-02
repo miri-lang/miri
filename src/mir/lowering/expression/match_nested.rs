@@ -28,7 +28,7 @@ use crate::mir::lowering::expression::match_expr::{
 };
 use crate::mir::lowering::helpers::{
     bind_pattern, is_option_none_pattern, is_option_some_pattern, literal_to_u128, payload_elem,
-    resolve_argument_type, variant_payload_slots, PayloadOf,
+    resolve_argument_type, variant_payload_slots, variant_tag, PayloadOf,
 };
 use crate::type_checker::expressions::constant_guards::AlternativeTest;
 
@@ -57,28 +57,6 @@ pub(crate) fn has_refutable_payload(pattern: &Pattern) -> bool {
         | Pattern::PlaceBinding(_)
         | Pattern::Default => false,
     }
-}
-
-/// The index of `variant` among the variants the enum `type_name` declares,
-/// which is the discriminant a value built as that variant carries.
-pub(crate) fn variant_discriminant(
-    ctx: &LoweringContext,
-    type_name: &str,
-    variant: &str,
-) -> Option<u128> {
-    let Some(crate::type_checker::context::TypeDefinition::Enum(enum_def)) = ctx
-        .type_checker
-        .type_table
-        .global_type_definitions
-        .get(type_name)
-    else {
-        return None;
-    };
-    enum_def
-        .variants
-        .iter()
-        .position(|(name, _)| name == variant)
-        .map(|idx| idx as u128)
 }
 
 /// Where an arm goes when a pattern nested in its payload does not match: the
@@ -641,7 +619,8 @@ fn enum_variant_index(
         return Err(unsupported_nesting(span));
     };
     crate::mir::lowering::helpers::pattern_enum_identity(&payload_ty.kind)
-        .and_then(|enum_name| variant_discriminant(ctx, enum_name, variant))
+        .and_then(|enum_name| variant_tag(ctx, enum_name, variant))
+        .and_then(|tag| u128::try_from(tag).ok())
         .ok_or_else(|| unsupported_nesting(span))
 }
 

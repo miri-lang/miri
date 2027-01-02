@@ -466,7 +466,7 @@ impl Machine<'_> {
         else {
             return Err(at.fault(format!("`{name}` names no enum")));
         };
-        let discriminant = (definition.variants.keys().position(|key| key == variant))
+        let discriminant = (definition.variants.tag_of(variant))
             .ok_or_else(|| at.fault(format!("`{name}` has no variant `{variant}`")))?;
         let LayoutShape::Enum { variants } = &layout.shape else {
             return Err(at.fault(format!("`{name}` is built into bytes laid out as no enum")));

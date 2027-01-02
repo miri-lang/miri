@@ -358,6 +358,7 @@ mod tests {
     use crate::ast::MemberVisibility;
     use crate::error::syntax::Span;
     use crate::type_checker::context::{ClassDefinition, EnumDefinition, FieldInfo, MethodInfo};
+    use crate::type_checker::enum_variants::EnumVariants;
     use crate::type_checker::utils::{Instantiations, ResourceTypes};
     use std::collections::{BTreeMap, BTreeSet};
 
@@ -429,8 +430,7 @@ mod tests {
     /// variant carries a `Tag`; `Plain` holds a number.
     fn definitions() -> HashMap<String, TypeDefinition> {
         let held = EnumDefinition {
-            variants: BTreeMap::from([("Holding".to_string(), vec![named("Tag")])]),
-            declared_order: vec!["Holding".to_string()],
+            variants: EnumVariants::from([("Holding".to_string(), vec![named("Tag")])]),
             generics: None,
             methods: BTreeMap::new(),
             module: String::new(),

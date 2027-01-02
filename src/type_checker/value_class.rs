@@ -192,10 +192,8 @@ pub enum LayoutShape {
     /// An enum: its tag as member 0, then payload position `k` as member
     /// `k + 1`, each a [`FieldRepr::Overlay`] column.
     ///
-    /// `variants` holds, for each variant in discriminant order — the order
-    /// the definition keeps its variants in, sorted by name, not the order
-    /// they are declared in — which member of each column its fields are:
-    /// field `k` of the variant the tag `d` names is member `variants[d][k]`
+    /// `variants` holds, for each variant in the order of the tags, which
+    /// member of each column its fields are: field `k` of the variant the tag `d` names is member `variants[d][k]`
     /// of column `k + 1`. A column read alone does not say which variant
     /// wrote it; the tag does.
     Enum { variants: Vec<Vec<usize>> },
@@ -794,7 +792,7 @@ impl<'a> Classifier<'a> {
     fn classify_enum(&mut self, definition: &'a EnumDefinition, frame: &Frame<'_, 'a>) -> Verdict {
         let mut columns: Vec<Vec<FieldRepr>> = Vec::new();
         let mut variants = Vec::with_capacity(definition.variants.len());
-        for payloads in definition.variants.values() {
+        for (_, _, payloads) in definition.variants.by_tag() {
             let mut members = Vec::with_capacity(payloads.len());
             for (position, payload) in payloads.iter().enumerate() {
                 let argument = Argument::plain(payload, Names::Definition(frame));

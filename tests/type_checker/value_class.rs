@@ -685,12 +685,12 @@ fn value_class_enum_column_overlays_every_variant_at_its_position() {
     let p_members = vec![FieldRepr::Value(probe.layout_of("p"))];
     let layout = probe.layout_of("token");
     assert_eq!(layout.size, 32);
-    // `Num` stores member 0 of the first column, `Pair` member 1 of it and
-    // the only member of the second, `Real` member 2 of the first.
+    // `Num` stores member 0 of the first column, `Real` member 1 of it, and
+    // `Pair` member 2 of it and the only member of the second.
     assert_eq!(
         layout.shape,
         LayoutShape::Enum {
-            variants: vec![vec![0], vec![1, 0], vec![2]],
+            variants: vec![vec![0], vec![1], vec![2, 0]],
         }
     );
     assert_eq!(
@@ -701,8 +701,8 @@ fn value_class_enum_column_overlays_every_variant_at_its_position() {
                 8,
                 vec![
                     FieldRepr::Scalar(INT),
-                    FieldRepr::Scalar(ScalarKind::Signed(1)),
                     FieldRepr::Scalar(FLOAT),
+                    FieldRepr::Scalar(ScalarKind::Signed(1)),
                 ]
             ),
             overlay_at(16, p_members),

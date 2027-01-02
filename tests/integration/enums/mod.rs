@@ -3,6 +3,7 @@
 
 pub use crate::integration::utils;
 
+pub mod declared_tags;
 pub mod definition;
 pub mod dps;
 pub mod float_payload;
