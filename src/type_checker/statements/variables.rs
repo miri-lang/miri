@@ -139,11 +139,18 @@ impl TypeChecker {
         span: Span,
         keyword_start: Option<usize>,
     ) {
+        let is_at_module_scope = context.scopes.len() == 1;
+        // A binding of a body, not of a module, whose top-level statements
+        // never run.
+        let bound_lambda = (decl.let_bound_lambda())
+            .filter(|_| !is_at_module_scope)
+            .map(|(literal, _)| literal.id);
+        context.let_bound_lambda = bound_lambda.map(|literal| (literal, decl.name.clone()));
         let inferred_type = self.determine_variable_type(decl, context, span);
+        context.let_bound_lambda = None;
         let inferred_type = self.destructured_type(decl, inferred_type, DESTRUCTURING_REPAIR);
         // A binding computed from itself was refused with the cycle it is on,
         // and no type or value of it is right for what reads it.
-        let is_at_module_scope = context.scopes.len() == 1;
         let inferred_type = if is_at_module_scope && self.is_computed_from_itself(&decl.name) {
             make_type(TypeKind::Error)
         } else {
@@ -152,7 +159,11 @@ impl TypeChecker {
         self.refuse_repeated_part(decl);
         self.hold_module_binding(decl, &inferred_type, span, context);
         self.record_classes_bound_in_body(&inferred_type, span, context);
-        self.check_gpu_variable_type(&decl.name, &inferred_type, context, span);
+        // A lambda a `let` of a kernel binds is a function the kernel calls,
+        // not a value it holds.
+        if bound_lambda.is_none() {
+            self.check_gpu_variable_type(&decl.name, &inferred_type, context, span);
+        }
         self.refuse_buffer_copy_in_kernel(decl, &inferred_type, context);
         if let (true, Some(type_expr)) = (context.in_gpu_function, &decl.typ) {
             self.reject_device_wide_integer(&inferred_type.kind, type_expr.span);
@@ -202,6 +213,7 @@ impl TypeChecker {
             const_value,
         );
         info.aggregate_value = aggregate_value.map(Rc::new);
+        info.bound_lambda = bound_lambda;
         info.residency = decl.residency;
         info.declared_at = Some(decl.name_span)
             .filter(|name| !name.is_empty())

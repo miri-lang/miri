@@ -13,18 +13,16 @@ use crate::mir::declaration::{
     ClassDecl, Declaration, EnumDecl, FieldDecl, MethodDecl, StructDecl, TraitDecl, TypeAliasDecl,
     VariantDecl,
 };
-use crate::mir::lambda::LambdaInfo;
 use crate::mir::lowering::variable::{
     release_consumed_binding, store_handed_payload, store_hands_over_payload,
 };
 use crate::mir::module::{Import, ImportItem, ImportKind, ImportSource};
-use crate::mir::symbol::{ClosureKind, Symbol};
+use crate::mir::symbol::ClosureKind;
 use crate::mir::types::MirType;
 use crate::mir::{
     Operand, Place, Rvalue, StatementKind as MirStatementKind, Terminator, TerminatorKind,
 };
 use crate::type_checker::context::{GenericDefinition, TypeDefinition};
-use crate::type_checker::DeclaredFunction;
 
 use super::context::LoweringContext;
 use super::control_flow::{
@@ -35,6 +33,7 @@ use super::helpers::{
     coerce_rvalue_in, mir_types_structurally_match, release_coerced_source, resolve_type,
 };
 use super::variable::lower_variable;
+use super::FunctionSource;
 
 /// Lower an AST statement to MIR.
 ///
@@ -587,9 +586,8 @@ fn lower_use_stmt(
 /// and a device helper cloned from any of them can call. In the body of a
 /// function lowered that way, a declaration device code does not reach is one
 /// that body never reads, and lowers to nothing.
-// Note: Nested function declarations currently route through closure lowering.
-// GPU functions cannot be nested here because GPU kernel bodies cannot accept
-// environment pointers.
+// Note: a nested function no device code calls is lowered as a closure. A
+// `gpu fn` cannot be nested, as a kernel takes no environment pointer.
 fn lower_nested_function_decl(
     ctx: &mut LoweringContext,
     decl: &crate::ast::statement::FunctionDeclarationData,
@@ -598,9 +596,14 @@ fn lower_nested_function_decl(
     use super::expression::lambda_expr::{lower_closure, ClosureSource};
 
     if let Some(function) = ctx.type_checker.device_nested_function(stmt.id) {
-        return lower_nested_function_itself(ctx, function, stmt);
+        let source = FunctionSource::of(decl, stmt);
+        let return_type = (decl.return_type.as_deref()).map_or_else(
+            || Type::new(TypeKind::Void, stmt.span),
+            |written| ctx.declared_type(written),
+        );
+        return super::lower_nested_function(ctx, function, source, return_type);
     }
-    if ctx.lowers_nested_function_itself {
+    if ctx.lowers_device_code {
         return Ok(());
     }
     let Some(body) = decl.body.as_deref() else {
@@ -636,27 +639,5 @@ fn lower_nested_function_decl(
     let local = ctx.alloc_local(decl.name.clone(), ty, stmt.span);
     lower_closure(ctx, &closure, Some(Place::new(local)))?;
     ctx.bind_local_name(decl.name.clone(), local);
-    Ok(())
-}
-
-/// Lowers the function `function`, which `stmt` declares in the body being
-/// lowered, as a function of its own, with no closure over it: device code
-/// calls it, and the type checker admitted it only because it captures
-/// nothing, so it takes exactly the parameters it declares, as a top-level
-/// function does. The name binds no local, so every call names the function
-/// directly.
-fn lower_nested_function_itself(
-    ctx: &mut LoweringContext,
-    function: &DeclaredFunction,
-    stmt: &Statement,
-) -> Result<(), LoweringError> {
-    let lowered = super::lower_nested_function(ctx, stmt)?;
-    ctx.lambda_bodies.push(LambdaInfo {
-        symbol: Symbol::declared(function),
-        body: lowered.body,
-        requests: lowered.requests,
-        captures: Vec::new(),
-    });
-    ctx.lambda_bodies.extend(lowered.lambdas);
     Ok(())
 }

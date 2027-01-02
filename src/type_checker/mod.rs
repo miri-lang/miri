@@ -63,7 +63,7 @@ pub(crate) mod float_literal_ranges;
 pub(crate) mod float_literals;
 mod format_specs;
 mod function_analysis;
-pub use function_analysis::{CalleeKind, DeclaredFunction, ModuleId};
+pub use function_analysis::{CalleeKind, DeclaredFunction, DeviceRefusal, ModuleId};
 pub mod body_writes;
 pub mod copy_judgement;
 mod copy_trait;
@@ -719,10 +719,26 @@ impl TypeChecker {
         self.fn_analysis.declared_callees.get(&expr_id)
     }
 
-    /// The function the statement `statement` declares in a body, when
-    /// device code calls it and so it is compiled as a function of its own.
+    /// The function the statement `statement` declares in a body, or the
+    /// lambda literal `statement` a `let` of a body binds is, when device
+    /// code calls it and so it is compiled as a function of its own.
     pub fn device_nested_function(&self, statement: usize) -> Option<&DeclaredFunction> {
         self.fn_analysis.device_nested_functions.get(&statement)
+    }
+
+    /// The function device code reading the identifier expression `expr_id`
+    /// calls ([`Self::declared_callee`]), the lambda literal a `let` binds
+    /// included.
+    pub fn device_callee(&self, expr_id: usize) -> Option<&DeclaredFunction> {
+        self.fn_analysis.device_callee(expr_id)
+    }
+
+    /// Why a kernel cannot make the call through the callee expression
+    /// `expr_id`, written in a `forall` that is a kernel only in a copy of its
+    /// function compiled for device buffers; `None` when it can, and for
+    /// every other call.
+    pub fn launch_refusal(&self, expr_id: usize) -> Option<&DeviceRefusal> {
+        self.fn_analysis.launch_refusals.get(&expr_id)
     }
 
     /// Which parameters the function the callee expression `expr_id` names
@@ -1209,9 +1225,9 @@ impl TypeChecker {
         self.fn_analysis.constant_bounds.get(&expr_id).copied()
     }
 
-    /// The `const` of the launching function the identifier expression
-    /// `expr_id`, written in kernel code, resolved to; `None` when it names
-    /// anything else.
+    /// The `const` of a body around it the identifier expression `expr_id`,
+    /// written in kernel code or in a closure or a function a body declares,
+    /// resolved to; `None` when it names anything else.
     pub fn kernel_constant(&self, expr_id: usize) -> Option<&SymbolInfo> {
         self.fn_analysis.kernel_constants.get(&expr_id)
     }
@@ -1225,6 +1241,10 @@ impl TypeChecker {
         }
         match CalleeKind::of(info) {
             CalleeKind::Program => {
+                if let Some(literal) = info.bound_lambda {
+                    let function = self.declared_in_module(written, Some(literal));
+                    self.fn_analysis.lambda_callees.insert(expr_id, function);
+                }
                 if let Some(declared) = DeclaredFunction::resolved(written, info) {
                     self.fn_analysis.declared_callees.insert(expr_id, declared);
                 } else if let Some(binding) = DeclaredBinding::resolved(written, info) {
@@ -1341,11 +1361,12 @@ impl TypeChecker {
         &self.modules.current_module
     }
 
-    /// The declaration a call's callee expression resolved to: a bare name, or
-    /// a member read through a module alias (`M.f`).
+    /// The declaration a call's callee expression resolved to: a bare name, a
+    /// `let` bound to a lambda literal included, or a member read through a
+    /// module alias (`M.f`).
     pub fn declaration_called_by(&self, callee: &Expression) -> Option<&DeclaredFunction> {
         match &callee.node {
-            ExpressionKind::Identifier(..) => self.declared_callee(callee.id),
+            ExpressionKind::Identifier(..) => self.device_callee(callee.id),
             ExpressionKind::Member(_, member) => self.declared_callee(member.id),
             _ => None,
         }

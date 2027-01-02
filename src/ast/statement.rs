@@ -3,7 +3,7 @@
 
 use crate::ast::attributes::Attribute;
 use crate::ast::common::{FunctionProperties, MemberVisibility, Parameter, RuntimeKind};
-use crate::ast::expression::Expression;
+use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
 use crate::error::syntax::Span;
 use crate::lexer::BufferedComment;
 use std::hash::{Hash, Hasher};
@@ -280,6 +280,22 @@ impl VariableDeclaration {
     /// Whether this binding destructures a tuple into its `parts`.
     pub fn destructures(&self) -> bool {
         !self.parts.is_empty()
+    }
+
+    /// The lambda literal this is a `let` of, with the expression it is: the
+    /// one function value the binding ever holds. `None` for a `var`, which
+    /// another value may be assigned to, for any other initializer, and for a
+    /// lambda declaring type parameters, which is no one function.
+    pub fn let_bound_lambda(&self) -> Option<(&Expression, &LambdaData)> {
+        if self.declaration_type != VariableDeclarationType::Immutable {
+            return None;
+        }
+        let literal = self.initializer.as_deref()?;
+        let ExpressionKind::Lambda(lambda) = &literal.node else {
+            return None;
+        };
+        let is_generic = (lambda.generics.as_ref()).is_some_and(|generics| !generics.is_empty());
+        (!is_generic).then_some((literal, lambda))
     }
 
     /// The names this binding introduces, with where each is written: its own

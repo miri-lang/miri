@@ -14,7 +14,9 @@ use crate::mir::lambda::LambdaInfo;
 use crate::mir::module::Import;
 use crate::mir::place::{Local, Place};
 use crate::mir::symbol::{ClosureKind, InstantiationKey, RuntimeCallee, Symbol};
-use crate::mir::{BasicBlock, BasicBlockData, Body, LocalDecl, Operand, StatementKind, Terminator};
+use crate::mir::{
+    BasicBlock, BasicBlockData, Body, ExecutionModel, LocalDecl, Operand, StatementKind, Terminator,
+};
 use crate::type_checker::{CalleeKind, DeclaredFunction};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -193,11 +195,12 @@ pub struct LoweringContext<'a> {
     /// a generic class it spells at `Self` is an instantiation the checker
     /// never registered.
     pub lowers_trait_default: bool,
-    /// Whether the body is a function a body declares, lowered as a function
-    /// of its own because device code calls it. Every function it reads is
-    /// one device code reaches, lowered as a function of its own where it is
-    /// declared; a function it declares and never reads lowers to nothing.
-    pub lowers_nested_function_itself: bool,
+    /// Whether the body is device code: a kernel's, or a function a body
+    /// declares lowered as a function of its own because device code calls
+    /// it. Every function it reads is one device code reaches, lowered as a
+    /// function of its own where it is declared; a function it declares and
+    /// never reads lowers to nothing.
+    pub lowers_device_code: bool,
 
     /// The gpu-resident parameters this body was specialized for, as argument
     /// position and device handle.
@@ -356,6 +359,7 @@ impl<'a> LoweringContext<'a> {
             crate::mir::rc::RcClassifier::new(type_checker.shared_type_definitions());
         body.resource_types = type_checker.shared_resource_types();
 
+        let is_kernel = body.execution_model == ExecutionModel::GpuKernel;
         let source = type_checker.entry_source.as_deref();
         let source_path = type_checker.entry_source_path.as_deref();
         let opening = ScopeOpening::at_end_of(&body, BasicBlock(0));
@@ -386,7 +390,7 @@ impl<'a> LoweringContext<'a> {
             self_type: None,
             self_pin: HashMap::new(),
             lowers_trait_default: false,
-            lowers_nested_function_itself: false,
+            lowers_device_code: is_kernel,
             residency_handles: Vec::new(),
             compilation_ids: new_shared_compilation_ids(),
             held_reads: super::sequencing::HeldReads::default(),
@@ -420,6 +424,23 @@ impl<'a> LoweringContext<'a> {
         ctx.inherit_self_type(parent);
         ctx.held_reads = parent.held_reads.for_kernel();
         ctx
+    }
+
+    /// Reads the body's types and values at the instantiation `parent`, the
+    /// body it is written in, is lowered at, leaving open exactly what
+    /// `parent` leaves open.
+    pub fn inherit_instantiation(&mut self, parent: &LoweringContext<'a>) {
+        self.generic_subs = parent.generic_subs.clone();
+        // Inside a trait default it reads `Self` as the class the default is
+        // lowered for, as the enclosing body does.
+        self.inherit_self_type(parent);
+        // It lays out a value of an open parameter as the enclosing body
+        // does: the signature that body declares a closure at, `fn() U?`, is
+        // read against the same parameters the closure's own body is.
+        let generics = &parent.body.generics;
+        self.body.generics.type_params = generics.type_params.clone();
+        self.body.generics.open_params = generics.open_params.clone();
+        self.body.generics.bound_params = generics.bound_params.clone();
     }
 
     /// The type the type checker recorded for an expression, with `Self` and
@@ -461,13 +482,25 @@ impl<'a> LoweringContext<'a> {
     /// never checked; guessing a module for it would link some other function
     /// of that name, so it is refused as an internal error instead. A
     /// module-level binding holding a function value declares none, and is
-    /// refused as any read of a binding with no compile-time value is.
+    /// refused as any read of a binding with no compile-time value is. In
+    /// device code, a callee the type checker found no kernel can call is
+    /// refused as it says.
     pub fn declared_callee(
         &self,
         callee: &Expression,
         written: &str,
     ) -> Result<&'a DeclaredFunction, LoweringError> {
-        self.type_checker.declared_callee(callee.id).ok_or_else(|| {
+        let refusal =
+            (self.type_checker.launch_refusal(callee.id)).filter(|_| self.lowers_device_code);
+        if let Some(refusal) = refusal {
+            return Err(LoweringError::coded(
+                refusal.code,
+                refusal.message.clone(),
+                callee.span,
+                refusal.help.clone(),
+            ));
+        }
+        self.type_checker.device_callee(callee.id).ok_or_else(|| {
             if self.type_checker.module_binding(callee.id).is_some() {
                 return module_binding_without_value(written, callee);
             }
@@ -564,6 +597,14 @@ impl<'a> LoweringContext<'a> {
     pub fn closure_symbol(&self, kind: ClosureKind, id: usize) -> Symbol {
         Symbol::closure(kind, id, self.instantiation_types())
             .with_residency(&self.residency_handles)
+    }
+
+    /// The symbol `function` is compiled under where this body names it: one
+    /// a body declares is lowered again with each lowering of that body, so
+    /// it is named by the types this body, written in the same one, is
+    /// lowered at; any other function has one body.
+    pub fn function_symbol(&self, function: &DeclaredFunction) -> Symbol {
+        Symbol::declared(function, self.instantiation_types())
     }
 
     /// The types this body is lowered at: the receiver, then the substitution

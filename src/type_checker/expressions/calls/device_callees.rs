@@ -12,12 +12,16 @@
 //! whole group, functions and methods alike:
 //!
 //! - no function of the group reads a binding of a body around it, and each
-//!   helper a body of the group declares is compiled as a function of its
-//!   own ([`TypeChecker::device_nested_function`]);
+//!   helper a body of the group declares, a lambda bound by `let` included,
+//!   is compiled as a function of its own
+//!   ([`TypeChecker::device_nested_function`]);
 //! - no chain of calls from the callee comes back to a body already on it;
 //! - the callee's own body calls no host-only function.
 //!
 //! Each refusal points at the device code's call, in the file it is written in.
+//! One of a call a `forall` makes on the host, in a function compiled once more
+//! for the device buffers it is handed, is kept for the lowering of that copy
+//! ([`TypeChecker::launch_refusal`]).
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -34,7 +38,9 @@ use crate::type_checker::escape_analysis::FunctionId;
 use crate::type_checker::function_analysis::NestedCapture;
 use crate::type_checker::held_sources::SourceOverride;
 use crate::type_checker::type_identities::DeclaredNames;
-use crate::type_checker::{top_level_statements, DeclaredFunction, TypeChecker};
+use crate::type_checker::{
+    top_level_statements, DeclaredFunction, DeviceRefusal, FnResidency, TypeChecker,
+};
 
 /// A callee device code calls, whose signature the call has judged, and
 /// whose bodies are judged once every body is checked.
@@ -45,13 +51,22 @@ pub(crate) struct DeviceCallee {
     callee: Expression,
     /// The file the call is written in; `None` for the program's own.
     source: Option<Rc<SourceOverride>>,
+    /// The function whose `forall` makes the call, when that loop is device
+    /// code only in a copy of the function compiled for the device buffers it
+    /// is handed; `None` for a call device code makes as it is written.
+    launcher: Option<DeclaredFunction>,
 }
 
 impl DeviceCallee {
-    pub(super) fn new(callee: &Expression, source: Option<Rc<SourceOverride>>) -> Self {
+    pub(super) fn new(
+        callee: &Expression,
+        source: Option<Rc<SourceOverride>>,
+        launcher: Option<DeclaredFunction>,
+    ) -> Self {
         Self {
             callee: callee.clone(),
             source,
+            launcher,
         }
     }
 }
@@ -83,7 +98,13 @@ impl TypeChecker {
     /// Judges the bodies each call device code makes runs, now that every
     /// body is checked, and reports at the call in the file it is written in.
     pub(crate) fn validate_device_callees(&mut self, program: &Program) {
-        let callees = std::mem::take(&mut self.device_callees);
+        let mut callees = std::mem::take(&mut self.device_callees);
+        // Only a launch-safe function is compiled for device buffers.
+        callees.retain(|_, callee| {
+            (callee.launcher.as_ref()).is_none_or(|launcher| {
+                self.fn_analysis.fn_residencies.get(launcher) == Some(&FnResidency::GpuLaunchSafe)
+            })
+        });
         if callees.is_empty() {
             return;
         }
@@ -108,9 +129,7 @@ impl TypeChecker {
                 .collect()
         };
         for (callee, verdict) in verdicts {
-            self.report_in_source(callee.source.as_deref(), |this| {
-                this.apply_device_verdict(&callee.callee, verdict);
-            });
+            self.apply_device_verdict(&callee, verdict);
         }
     }
 
@@ -129,29 +148,65 @@ impl TypeChecker {
     }
 
     /// Reports what `verdict` found of the bodies the call of `callee` runs,
-    /// or records the helpers they declare for lowering to compile.
-    fn apply_device_verdict(&mut self, callee: &Expression, verdict: DeviceVerdict) {
-        let span = callee.span;
-        if let Some((member, captured, is_callee)) = &verdict.capture {
-            let (message, help) =
-                nested_capture_refusal(&verdict.name, member, *is_callee, captured);
-            self.report_error_with_help(DiagnosticCode::TarGpuCodeRestriction, message, span, help);
+    /// or keeps it for the copy of the function making the call that runs it
+    /// on the device; else records the helpers they declare for lowering to
+    /// compile.
+    fn apply_device_verdict(&mut self, callee: &DeviceCallee, mut verdict: DeviceVerdict) {
+        let helpers = std::mem::take(&mut verdict.helpers);
+        let Some(refusal) = verdict.refusal() else {
+            (self.fn_analysis.device_nested_functions).extend(helpers);
+            return;
+        };
+        let DeviceCallee {
+            callee,
+            source,
+            launcher,
+        } = callee;
+        if launcher.is_some() {
+            (self.fn_analysis.launch_refusals).insert(callee.id, refusal);
             return;
         }
-        (self.fn_analysis.device_nested_functions).extend(verdict.helpers);
-        if verdict.is_recursive {
-            self.report_error(
-                DiagnosticCode::TarGpuCodeRestriction,
-                "recursion is not allowed in GPU code".to_string(),
-                span,
-            );
-        } else if verdict.calls_host {
-            self.report_error(
-                DiagnosticCode::TarGpuIncompatibleSignature,
-                "Function calls host-only intrinsic which is not GPU-compatible".to_string(),
-                span,
-            );
+        let DeviceRefusal {
+            code,
+            message,
+            help,
+        } = refusal;
+        self.report_in_source(source.as_deref(), |this| match help {
+            Some(help) => this.report_error_with_help(code, message, callee.span, help),
+            None => this.report_error(code, message, callee.span),
+        });
+    }
+}
+
+impl DeviceVerdict {
+    /// Why device code cannot make the call, when it cannot.
+    fn refusal(&self) -> Option<DeviceRefusal> {
+        if let Some((member, captured, is_callee)) = &self.capture {
+            let (message, help) = nested_capture_refusal(&self.name, member, *is_callee, captured);
+            return Some(DeviceRefusal {
+                code: DiagnosticCode::TarGpuCodeRestriction,
+                message,
+                help: Some(help),
+            });
         }
+        let (code, message) = if self.is_recursive {
+            (
+                DiagnosticCode::TarGpuCodeRestriction,
+                "recursion is not allowed in GPU code",
+            )
+        } else if self.calls_host {
+            (
+                DiagnosticCode::TarGpuIncompatibleSignature,
+                "Function calls host-only intrinsic which is not GPU-compatible",
+            )
+        } else {
+            return None;
+        };
+        Some(DeviceRefusal {
+            code,
+            message: message.to_string(),
+            help: None,
+        })
     }
 }
 
@@ -194,6 +249,9 @@ impl DeviceBodies<'_> {
 
     /// The bodies a call of `callee` runs that device code may reach.
     fn bodies_called(&self, callee: &Expression) -> Vec<FunctionId> {
+        if let Some(lambda) = self.checker.fn_analysis.lambda_callees.get(&callee.id) {
+            return vec![FunctionId::Declared(lambda.clone())];
+        }
         let bodies = match self.resolver.call(callee, |_| false) {
             CallTarget::Function(function) => vec![function],
             CallTarget::Method(method) => method.bodies,

@@ -20,6 +20,7 @@ use crate::mir::{
 };
 
 use super::context::NameBinding;
+use super::expression::lambda_expr::lower_lambda_itself;
 use super::fresh_value_slots::BranchStore;
 use super::helpers::{coerce_rvalue_in, release_coerced_source};
 use super::kept_parameters::end_stored_payloads;
@@ -250,7 +251,10 @@ fn lower_single_variable(
     decl: &VariableDeclaration,
     span: &Span,
 ) -> Result<(), LoweringError> {
-    if bind_slot_part(ctx, decl)? || bind_lending_parameter_alias(ctx, decl) {
+    if bind_slot_part(ctx, decl)?
+        || bind_lending_parameter_alias(ctx, decl)
+        || lower_lambda_device_code_binds(ctx, decl)?
+    {
         return Ok(());
     }
     let (var_ty, init_expr_opt, pre_lowered_op) = resolve_decl_init(ctx, decl, span)?;
@@ -309,6 +313,25 @@ fn bind_slot_part(
     let ty = (ctx.recorded_type(part.id))
         .ok_or_else(|| LoweringError::type_not_found(part.id, part.span))?;
     ctx.bind_slot_name(&decl.name, slot.part(index, ty));
+    Ok(true)
+}
+
+/// Lowers `decl`, a `let` bound to a lambda literal in device code, which
+/// holds no function values, as a function device code declares is lowered: as
+/// a function of its own when device code calls it, and to nothing when none
+/// does. The name binds no local, so every call names the function directly.
+/// Answers whether it did; false, with nothing emitted, for any other
+/// declaration and in host code.
+fn lower_lambda_device_code_binds(
+    ctx: &mut LoweringContext,
+    decl: &VariableDeclaration,
+) -> Result<bool, LoweringError> {
+    let Some((literal, lambda)) = decl.let_bound_lambda().filter(|_| ctx.lowers_device_code) else {
+        return Ok(false);
+    };
+    if let Some(function) = ctx.type_checker.device_nested_function(literal.id) {
+        lower_lambda_itself(ctx, function, (literal, lambda))?;
+    }
     Ok(true)
 }
 
