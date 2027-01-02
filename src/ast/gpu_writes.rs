@@ -289,9 +289,9 @@ impl<'e> WriteWalker<'_, 'e> {
                 stmts.iter().for_each(|s| self.statement(s));
                 self.expression(value);
             }
-            ExpressionKind::Conditional(cond, then_value, else_value, _) => {
-                self.expression(cond);
+            ExpressionKind::Conditional(then_value, cond, else_value, _) => {
                 self.expression(then_value);
+                self.expression(cond);
                 if let Some(else_value) = else_value {
                     self.expression(else_value);
                 }

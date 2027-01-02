@@ -214,8 +214,8 @@ fn normalize_expr(expr: &mut Expression) {
             normalize_lhs(lhs);
             normalize_expr(rhs);
         }
-        ExpressionKind::Conditional(cond, then_expr, else_expr, _) => {
-            normalize_conditional_expr(cond, then_expr, else_expr.as_deref_mut())
+        ExpressionKind::Conditional(then_expr, cond, else_expr, _) => {
+            normalize_conditional_expr(then_expr, cond, else_expr.as_deref_mut())
         }
         ExpressionKind::Range(start, end, _) => {
             normalize_expr(start);
@@ -270,12 +270,12 @@ fn normalize_expr_pair(a: &mut Expression, b: &mut Expression) {
 }
 
 fn normalize_conditional_expr(
-    cond: &mut Expression,
     then_expr: &mut Expression,
+    cond: &mut Expression,
     else_expr: Option<&mut Expression>,
 ) {
-    normalize_expr(cond);
     normalize_expr(then_expr);
+    normalize_expr(cond);
     normalize_optional_expr(else_expr);
 }
 

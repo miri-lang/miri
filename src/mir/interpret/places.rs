@@ -18,6 +18,7 @@
 //! Every offset is the MIR layout's (`payload_layout::field_layout`), and
 //! every type reached is the place-type authority's (`PlaceTypes`).
 
+use super::blocks::converted;
 use super::frame::{self, Frame, POINTER};
 use super::heap::offset_into;
 use super::machine::{heap_trap, At, Machine, Trap};
@@ -26,7 +27,7 @@ use crate::ast::types::{Type, TypeKind};
 use crate::mir::option_layout::is_nullable_pointer_optional;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::type_facts::payload_layout::{
-    field_layout, numbered_variant, variant_field_layout, Member, Word,
+    field_layout, numbered_variant, variant_field_layout, word_of, Member, Word,
 };
 use crate::mir::{Body, Place, PlaceElem};
 use crate::type_checker::context::TypeDefinition;
@@ -326,7 +327,8 @@ impl Machine<'_> {
     }
 
     /// [`Self::write_place`], the place written as `writer` where it has no
-    /// type of its own (see [`Self::held_as`]).
+    /// type of its own (see [`Self::held_as`]). The value is converted to the
+    /// width of the place, as codegen converts what it assigns.
     pub(super) fn write_place_as(
         &self,
         body: &Body,
@@ -345,6 +347,9 @@ impl Machine<'_> {
                 held.ty.kind
             )));
         }
+        // An operator's result may be wider than the place: a constant beside
+        // an operand is computed with at its own width.
+        let value = converted(value, word_of(&held.ty.kind));
         // SAFETY: `held` names the bytes of a value of its type.
         unsafe { frame::store(held.address, &held.ty.kind, value) };
         frame.set_written(place.local, true);

@@ -238,3 +238,36 @@ gpu frame
         "a 512-thread pass dispatches ceil(512 / 256) = 2 workgroups: {manifest}"
     );
 }
+
+/// A constant naming one declared `float` is a `float` in a bundle too: an
+/// `f32` buffer refuses it, where a constant folded from numbers written in
+/// the source takes the width of the buffer's element.
+#[test]
+fn web_gpu_stores_a_constant_at_the_width_it_was_declared_with() {
+    let program = |declarations: &str| {
+        format!(
+            "use system.collections.array
+
+{declarations}
+gpu var data = Array<f32, 16>()
+
+forall i in 0..16
+    data[i] = SCALE
+"
+        )
+    };
+    let declared = build_web(&program("const WIDE float = 0.1\nconst SCALE = WIDE"), &[]);
+    assert!(
+        !declared.output.status.success(),
+        "the build must be refused"
+    );
+    let stderr = declared.stderr();
+    for needle in ["MER_TYP_002", "cannot assign float to f32"] {
+        assert!(
+            stderr.contains(needle),
+            "stderr must contain {needle:?}; got:\n{stderr}"
+        );
+    }
+    let written = build_web(&program("const TENTH = 0.1\nconst SCALE = TENTH"), &[]);
+    assert_eq!(buffer_length(&written.manifest(), "data"), Some(16));
+}

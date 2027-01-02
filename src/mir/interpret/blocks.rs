@@ -561,7 +561,7 @@ fn word_kind(word: Word) -> TypeKind {
 
 /// `value` converted to the word it is stored in: a float to the word's
 /// width, anything else as its bits.
-fn converted(value: Value, word: Word) -> Value {
+pub(super) fn converted(value: Value, word: Word) -> Value {
     match (value, word) {
         (Value::F64(x), Word::Float(4)) => Value::F32(x as f32),
         (Value::F32(x), Word::Float(8)) => Value::F64(f64::from(x)),

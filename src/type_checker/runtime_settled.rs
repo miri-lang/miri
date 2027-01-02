@@ -358,9 +358,9 @@ impl SettlementAudit<'_> {
                 self.expression(inner)
             }
             ExpressionKind::EnumValue(_, args) => self.all(args),
-            ExpressionKind::Conditional(cond, then_value, else_value, _) => {
-                self.expression(cond)
-                    && self.expression(then_value)
+            ExpressionKind::Conditional(then_value, cond, else_value, _) => {
+                self.expression(then_value)
+                    && self.expression(cond)
                     && else_value.as_deref().is_none_or(|e| self.expression(e))
             }
             ExpressionKind::Range(start, end, _) => {

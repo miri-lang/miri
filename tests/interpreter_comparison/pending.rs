@@ -90,13 +90,6 @@ const VOID_CAST: &Reason = &Reason {
     why: "the interpreter casts nothing to `void`",
 };
 
-/// The backend widens the narrower operand; the bodies spell no conversion,
-/// and the interpreter computes at the left operand's width.
-const MIXED_FLOATS: &Reason = &Reason {
-    shows: "standard output differs at byte 0",
-    why: "the interpreter computes an `f32` and a `float` operand at the left one's width",
-};
-
 /// A runtime entry kept for these tests lowers a count behind the
 /// interpreter's back.
 const RELEASED_TWICE: &Reason = &Reason {
@@ -112,7 +105,7 @@ const DISK: &Reason = &Reason {
 
 /// How many entries [`PENDING`] holds, so that a change to the list shows as a
 /// number in review.
-pub const LISTED: usize = 314;
+pub const LISTED: usize = 313;
 
 /// Each program, by the path of the test that runs it from the test binary's
 /// root, or a conformance fixture, by its path from the repository root, with
@@ -432,5 +425,4 @@ pub const PENDING: &[(&str, &Reason)] = &[
     ("integration::fs::basic::test_create_dir", DISK),
     ("integration::fs::basic::test_delete_file", DISK),
     ("integration::fs::errors::test_create_dir_idempotent#1", DISK),
-    ("integration::type_checking::written_binding_widths::an_untyped_binding_past_f32_beside_an_f32_operand_computes_at_float", MIXED_FLOATS),
 ];

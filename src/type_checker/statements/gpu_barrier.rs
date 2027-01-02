@@ -162,9 +162,9 @@ fn is_thread_varying(expr: &Expression, thread_varying: &HashSet<String>) -> boo
         ExpressionKind::Unary(_, inner) | ExpressionKind::Guard(_, inner) => {
             is_thread_varying(inner, thread_varying)
         }
-        ExpressionKind::Conditional(cond, then_expr, else_expr, _) => {
-            is_thread_varying(cond, thread_varying)
-                || is_thread_varying(then_expr, thread_varying)
+        ExpressionKind::Conditional(then_expr, cond, else_expr, _) => {
+            is_thread_varying(then_expr, thread_varying)
+                || is_thread_varying(cond, thread_varying)
                 || else_expr
                     .as_ref()
                     .is_some_and(|e| is_thread_varying(e, thread_varying))
