@@ -619,7 +619,7 @@ impl TypeChecker {
             };
 
             let start_type = self.infer_expression(start, context);
-            if !matches!(start_type.kind, TypeKind::Int) {
+            if !matches!(start_type.kind, TypeKind::Int | TypeKind::Error) {
                 self.report_error(
                     DiagnosticCode::TarGpuParallelConstruct,
                     format!(
@@ -633,7 +633,7 @@ impl TypeChecker {
             }
 
             let end_type = self.infer_expression(end, context);
-            if !matches!(end_type.kind, TypeKind::Int) {
+            if !matches!(end_type.kind, TypeKind::Int | TypeKind::Error) {
                 self.report_error(
                     DiagnosticCode::TarGpuParallelConstruct,
                     format!(
@@ -782,7 +782,7 @@ impl TypeChecker {
                 return false;
             }
             let start_type = self.infer_loop_bound(start, context);
-            if !matches!(start_type.kind, TypeKind::Int) {
+            if !matches!(start_type.kind, TypeKind::Int | TypeKind::Error) {
                 self.report_error(
                     DiagnosticCode::TarGpuParallelConstruct,
                     format!(
@@ -796,7 +796,7 @@ impl TypeChecker {
             }
 
             let end_type = self.infer_loop_bound(end, context);
-            if !matches!(end_type.kind, TypeKind::Int) {
+            if !matches!(end_type.kind, TypeKind::Int | TypeKind::Error) {
                 self.report_error(
                     DiagnosticCode::TarGpuParallelConstruct,
                     format!(
@@ -875,7 +875,7 @@ impl TypeChecker {
             return;
         }
         let start_type = self.infer_loop_bound(start, context);
-        if !matches!(start_type.kind, TypeKind::Int) {
+        if !matches!(start_type.kind, TypeKind::Int | TypeKind::Error) {
             self.report_error(
                 DiagnosticCode::TarGpuParallelConstruct,
                 format!(
@@ -888,7 +888,7 @@ impl TypeChecker {
         }
 
         let end_type = self.infer_loop_bound(end, context);
-        if !matches!(end_type.kind, TypeKind::Int) {
+        if !matches!(end_type.kind, TypeKind::Int | TypeKind::Error) {
             self.report_error(
                 DiagnosticCode::TarGpuParallelConstruct,
                 format!(
@@ -1008,7 +1008,7 @@ impl TypeChecker {
 
         // End can be a runtime Int expression.
         let end_type = self.infer_loop_bound(end, context);
-        if !matches!(end_type.kind, TypeKind::Int) {
+        if !matches!(end_type.kind, TypeKind::Int | TypeKind::Error) {
             self.report_error(
                 DiagnosticCode::TarGpuParallelConstruct,
                 format!(

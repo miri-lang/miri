@@ -518,6 +518,9 @@ impl TypeChecker {
             }
             return folded;
         }
+        if crate::type_checker::generics::names_a_refused_constant(arg, context) {
+            return self.create_type_argument(Self::error_type());
+        }
         let inlined = crate::type_checker::generics::inline_value_constants(arg, context);
         if let Some(operand) =
             crate::type_checker::generics::non_constant_value_operand(&inlined, context)

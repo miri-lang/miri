@@ -32,6 +32,10 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct References {
     names: HashSet<String>,
+    /// The names among them written where a type takes a value: an array's
+    /// size, or an argument of a generic type, where a bare name may be a
+    /// type's or a constant's.
+    value_arguments: HashSet<String>,
     /// Whether a type is written `T?`, which names the enum marked
     /// `@optional` without spelling it; [`Self::name_the_optional`] records
     /// that enum's name once the caller knows it.
@@ -97,6 +101,12 @@ impl References {
     /// Every name collected so far, in no particular order.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.names.iter().map(String::as_str)
+    }
+
+    /// The names collected so far that a type is written with where it takes
+    /// a value, and so may be a constant's, in no particular order.
+    pub(crate) fn value_arguments(&self) -> impl Iterator<Item = &str> {
+        self.value_arguments.iter().map(String::as_str)
     }
 
     /// Adds the names a declared type mentions.
@@ -492,7 +502,7 @@ impl References {
             TypeKind::Array(element, size) => {
                 self.record(BuiltinCollectionKind::Array.name());
                 self.argument(element);
-                self.argument(size);
+                self.value_or_type_argument(size);
             }
             TypeKind::Map(key, value) => {
                 self.record(BuiltinCollectionKind::Map.name());
@@ -522,7 +532,9 @@ impl References {
             }
             TypeKind::Custom(name, arguments) => {
                 self.record(name);
-                self.arguments(arguments.as_deref().unwrap_or_default());
+                for argument in arguments.iter().flatten() {
+                    self.value_or_type_argument(argument);
+                }
             }
             TypeKind::Option(inner) => {
                 self.spells_optional = true;
@@ -547,10 +559,24 @@ impl References {
         }
     }
 
+    /// An argument in a position that may take a value, where a bare name
+    /// parses as a type's.
+    fn value_or_type_argument(&mut self, argument: &TypeArgument) {
+        self.argument(argument);
+        if let TypeArgKind::Type(typ, false) = &argument.node {
+            if let TypeKind::Custom(name, None) = &typ.kind {
+                self.value_arguments.insert(name.clone());
+            }
+        }
+    }
+
     fn value(&mut self, value: &ValueArg) {
         match value {
             ValueArg::Int(_) | ValueArg::OutOfRange { .. } => {}
-            ValueArg::Name(name) => self.record(name),
+            ValueArg::Name(name) => {
+                self.record(name);
+                self.value_arguments.insert(name.clone());
+            }
             ValueArg::Binary(_, left, right) => {
                 self.value(left);
                 self.value(right);

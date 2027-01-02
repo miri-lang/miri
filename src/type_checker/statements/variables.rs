@@ -141,6 +141,14 @@ impl TypeChecker {
     ) {
         let inferred_type = self.determine_variable_type(decl, context, span);
         let inferred_type = self.destructured_type(decl, inferred_type, DESTRUCTURING_REPAIR);
+        // A binding computed from itself was refused with the cycle it is on,
+        // and no type or value of it is right for what reads it.
+        let is_at_module_scope = context.scopes.len() == 1;
+        let inferred_type = if is_at_module_scope && self.is_computed_from_itself(&decl.name) {
+            make_type(TypeKind::Error)
+        } else {
+            inferred_type
+        };
         self.refuse_repeated_part(decl);
         self.hold_module_binding(decl, &inferred_type, span, context);
         self.record_classes_bound_in_body(&inferred_type, span, context);
@@ -171,11 +179,10 @@ impl TypeChecker {
 
         // A top-level binding is shadow-checked once, in the declaration-collection
         // pass. When the body pass revisits the same declaration it is a
-        // re-registration of that hoisted binding, not a redeclaration, so the
-        // shadow check is skipped to avoid a spurious "cannot shadow" against itself.
-        let is_hoisted_top_level =
-            context.scopes.len() == 1 && self.hoisted_top_level.contains(&decl.name);
-        if !is_hoisted_top_level {
+        // re-registration of that binding, not a redeclaration, so the shadow
+        // check is skipped to avoid a spurious "cannot shadow" against itself.
+        let is_declared_top_level = is_at_module_scope && self.is_top_level_binding(&decl.name);
+        if !is_declared_top_level {
             self.check_declared_name(decl, (is_mutable, is_constant), context, span);
         }
 
@@ -207,7 +214,6 @@ impl TypeChecker {
         }
 
         // Track whether this binding is at module scope (public API surface).
-        let is_at_module_scope = context.scopes.len() == 1;
         info.module_scope = is_at_module_scope;
         if decl.typ.is_none() && !is_at_module_scope {
             info.inferred_from = decl.initializer.as_ref().map(|init| init.id);
@@ -288,6 +294,9 @@ impl TypeChecker {
                 let info = known(context.resolve_info(name))?;
                 if info.mutable && !info.is_constant {
                     return Err(Unfolded::NotConstant);
+                }
+                if matches!(info.ty.kind, TypeKind::Error) {
+                    return Err(Unfolded::RefusedWhereWritten);
                 }
                 known(info.value.clone())
             }

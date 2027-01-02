@@ -115,6 +115,7 @@ mod source_arithmetic;
 pub mod statements;
 pub(crate) mod substitution;
 pub mod thunk_methods;
+mod top_level_bindings;
 pub(crate) mod trait_self;
 mod type_identities;
 pub(crate) mod type_mismatch;
@@ -428,17 +429,14 @@ pub struct TypeChecker {
     /// The source each held literal is reported in, shared between the
     /// literals of one module.
     pub(crate) held_literal_sources: held_sources::HeldSources,
-    /// Names of top-level (`module scope`) `const`/`let`/`var` bindings already
-    /// registered by the declaration-collection pass. Function bodies checked
-    /// earlier in source order resolve these through the shared context, so a
-    /// forward reference (`fn f(): return G` before `const G = ...`) type-checks.
-    /// A binding in this set is re-registered without a fresh shadow check when
-    /// the body pass revisits its declaration, since that is the same binding,
-    /// not a redeclaration.
-    pub(crate) hoisted_top_level: HashSet<String>,
+    /// The `const`, `let` and `var` bindings of each module's top level the
+    /// declaration pass has declared. A binding among these is registered
+    /// again without a fresh shadow check when the body pass revisits its
+    /// declaration, since that is the same binding, not a redeclaration.
+    pub(crate) top_level_bindings: top_level_bindings::TopLevelBindings,
     /// When true, [`report_error`](Self::report_error) and its siblings drop the
     /// diagnostic instead of recording it. Set only while the declaration-collection
-    /// pass hoists a top-level binding or provisionally declares a class, both of
+    /// pass settles a top-level binding or provisionally declares a class, both of
     /// which are fully re-checked (and their diagnostics emitted) later; suppressing
     /// here avoids duplicate or premature errors from that speculative first pass.
     pub(crate) suppress_diagnostics: bool,
@@ -602,7 +600,7 @@ impl TypeChecker {
             held_float_literals: Vec::new(),
             held_constant_arithmetic: Vec::new(),
             held_literal_sources: held_sources::HeldSources::default(),
-            hoisted_top_level: HashSet::new(),
+            top_level_bindings: top_level_bindings::TopLevelBindings::default(),
             suppress_diagnostics: false,
             returning_at_written_self: false,
             binding_refinements: binding_refinement::BindingRefinements::default(),
@@ -1625,6 +1623,7 @@ impl TypeChecker {
                 self.collect_declaration(statement, context);
             }
         }
+        self.settle_top_level_bindings(top_level_statements(program), context);
     }
 
     /// Judges kernel code by the bodies of the functions it calls, once
@@ -2233,49 +2232,10 @@ impl TypeChecker {
                 self.check_use(path_expr, alias, context);
             }
             StatementKind::Variable(decls, visibility) => {
-                self.collect_variable_decl(decls, visibility, context, statement.span);
+                self.declare_top_level_bindings(decls, visibility, context, statement.span);
             }
             StatementKind::Type(exprs, _) => self.collect_type_aliases(exprs, context),
             _ => {}
-        }
-    }
-
-    /// Hoists top-level `const`/`let`/`var` bindings so a function body checked
-    /// earlier in source order can resolve them (e.g. `Array<T, SIZE>()` or a
-    /// bare `return G` referencing a const declared further down the module).
-    ///
-    /// The shadow diagnostics run here, in source order, against any pre-existing
-    /// binding (prelude, imports, or an earlier top-level declaration). The first
-    /// occurrence of each name is then registered with diagnostics suppressed —
-    /// its initializer is fully re-checked in the body pass, which owns the real
-    /// error reporting. A repeated name is left registered under its first
-    /// declaration; the body pass skips its shadow check via [`hoisted_top_level`].
-    fn collect_variable_decl(
-        &mut self,
-        decls: &[crate::ast::statement::VariableDeclaration],
-        visibility: &MemberVisibility,
-        context: &mut Context,
-        span: Span,
-    ) {
-        for decl in decls {
-            let is_mutable = matches!(
-                decl.declaration_type,
-                crate::ast::statement::VariableDeclarationType::Mutable
-                    | crate::ast::statement::VariableDeclarationType::Unmarked
-            );
-            let is_constant = matches!(
-                decl.declaration_type,
-                crate::ast::statement::VariableDeclarationType::Constant
-            );
-            let first_occurrence = self.hoisted_top_level.insert(decl.name.clone());
-            self.check_declared_name(decl, (is_mutable, is_constant), context, span);
-            if !first_occurrence {
-                continue;
-            }
-            let prev = self.suppress_diagnostics;
-            self.suppress_diagnostics = true;
-            self.register_variable_decl(decl, visibility, context, span, None);
-            self.suppress_diagnostics = prev;
         }
     }
 

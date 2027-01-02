@@ -48,7 +48,7 @@ use crate::lexer::Lexer;
 use crate::parser::Parser;
 use crate::type_checker::context::{Context, SymbolInfo, TypeDefinition};
 use crate::type_checker::module_loader::{ModuleSource, ModuleUse};
-use crate::type_checker::TypeChecker;
+use crate::type_checker::{top_level_statements, TypeChecker};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -505,16 +505,17 @@ impl TypeChecker {
         // Declarations are collected before the module's own `use` lines run,
         // because a module that imports this one back needs them. Its classes
         // are only defined after the uses, so their signatures can name what
-        // the module imports, and an alias of an imported type is registered
-        // in between.
+        // the module imports, and a constant computed from an imported one or
+        // an alias of an imported type is settled in between.
         self.module_collect_shells(module_ast);
         self.module_collect_type_aliases(module_ast, context);
         self.module_collect_decls(module_ast, context);
+        self.settle_top_level_bindings(top_level_statements(module_ast), context);
         // A module this one imports may import it back, and is checked under
         // its own names: it reaches the declarations collected so far here.
         self.record_module_symbols(path_str);
         self.module_process_uses(module_ast, context);
-        self.module_collect_type_aliases(module_ast, context);
+        self.settle_top_level_bindings(top_level_statements(module_ast), context);
         let defined = self.define_types(module_ast.body.iter(), context);
         self.check_iterator_bodies(module_ast.body.iter(), &defined, context);
         for stmt in &module_ast.body {
@@ -669,7 +670,7 @@ impl TypeChecker {
     }
 
     fn module_collect_shells(&mut self, module_ast: &Program) {
-        self.collect_type_shells(crate::type_checker::top_level_statements(module_ast));
+        self.collect_type_shells(top_level_statements(module_ast));
     }
 
     fn module_collect_type_aliases(&mut self, module_ast: &Program, context: &mut Context) {
