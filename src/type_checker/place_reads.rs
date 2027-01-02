@@ -41,7 +41,7 @@ use super::use_after_move::{because_note, consumed_because_chain, keeping_chain}
 use crate::runtime_effects::{ParamUse, RuntimeEffects};
 
 /// A place a value handed to a keeper is borrowed from.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BorrowedPlace {
     /// A field or an element of optional type, written `path`, of the value
     /// written `holder`.
@@ -696,6 +696,21 @@ impl PlaceBindings {
     /// holds it: the binding borrows it and never owns it.
     pub(crate) fn borrows(&self, name: &str) -> bool {
         self.borrowed.contains_key(name) || self.held.contains(name)
+    }
+
+    /// The place `name` was borrowed from at `mark`, a point no scope left
+    /// since was entered after.
+    pub(crate) fn place_at(&self, mark: PlacesMark, name: &str) -> Option<&BorrowedPlace> {
+        let changed = (self.undo.get(mark.0..)?.iter()).find(|(changed, _)| changed == name);
+        match changed {
+            Some((_, before)) => before.borrowed.as_ref(),
+            None => self.borrowed.get(name),
+        }
+    }
+
+    /// The place `name` is borrowed from, when a keeper is refused it.
+    pub(crate) fn place_of(&self, name: &str) -> Option<&BorrowedPlace> {
+        self.borrowed.get(name)
     }
 
     /// Each of `names`, bound by an arm's patterns out of `origin`.

@@ -22,6 +22,13 @@
 //! name resolution found ([`ReadBinding`]), so a `let` shadowing `f` holds
 //! its own value, and a `var` naming `f` is a use of `f` like any other.
 //!
+//! A variable is borrowed where some path may leave it so. A branch starts
+//! from what holds before it, whatever another branch does, and one leaving
+//! by `break` hands what it bound to the code after the loop alone. One loop
+//! body is walked for every pass, so a loop is walked again until what its
+//! passes start with stops changing: `f(held)` before `held = c` hands `f`
+//! what the pass before stored.
+//!
 //! A method with no body owns every argument. A method implementing a
 //! declaration — an abstract one, a trait's default, a base class's —
 //! lends only where that declaration lends, since a caller holding the
@@ -38,7 +45,7 @@ use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
 use crate::ast::pattern::MatchBranch;
 use crate::ast::statement::{
     FunctionDeclarationData, Statement, StatementKind, VariableDeclaration,
-    VariableDeclarationType, RECEIVER_PARAM_NAME,
+    VariableDeclarationType, WhileStatementType, RECEIVER_PARAM_NAME,
 };
 use crate::ast::types::{FunctionTypeData, TypeKind};
 use crate::runtime_effects::RuntimeEffects;
@@ -56,7 +63,7 @@ use super::place_reads::{
 };
 use super::returned_places::{receiver_type_name, Handed, Returned, ReturnedPlaces};
 use super::type_identities::DeclaredNames;
-use super::use_after_move::walked_value;
+use super::use_after_move::{walked_value, Reachability};
 
 /// How a call through a lending parameter treats the argument at one
 /// position.
@@ -136,6 +143,8 @@ pub(crate) struct LendingFacts<'a> {
     pub optional: Option<&'a str>,
     /// The binding each identifier names, as name resolution found it.
     pub reads: &'a HashMap<usize, ReadBinding>,
+    /// Whether any path reaches the end of a statement or an expression.
+    pub flow: &'a dyn Reachability,
 }
 
 /// What inferring lending works out: the methods handing back a place of
@@ -793,6 +802,57 @@ fn overlaps(a: &str, b: &str) -> bool {
     is_spelled_under(a, b) || is_spelled_under(b, a)
 }
 
+/// An assignment the body makes, as the scopes and the loops around it are
+/// left with it.
+#[derive(Debug, Clone)]
+struct Assigned {
+    /// The place assigned, as the program writes it.
+    written: String,
+    /// How many scopes enclose the one binding the place's root: a scope
+    /// that ends takes along what was assigned to its own bindings.
+    depth: usize,
+    /// The place the value assigned to a binding is borrowed from.
+    borrowed: Option<BorrowedPlace>,
+}
+
+/// A scope of the body walked.
+#[derive(Debug)]
+struct Scope {
+    /// The names it binds.
+    binds: HashSet<String>,
+    /// How many assignments [`BodyWalk::assigned`] held where it began.
+    assigned_before: usize,
+}
+
+/// What the assignments of one pass of a loop reach by a jump.
+#[derive(Debug)]
+struct Jumps {
+    /// How many scopes enclose the loop.
+    depth: usize,
+    /// How many assignments [`BodyWalk::assigned`] held where the pass began.
+    assigned_before: usize,
+    /// Those a `continue` takes to the next pass.
+    next_pass: Vec<Assigned>,
+    /// Those a `break` takes to the code after the loop.
+    after: Vec<Assigned>,
+    /// Whether a `return` ends the pass alone, as in a `forall`.
+    return_ends_pass: bool,
+}
+
+impl Jumps {
+    /// The jumps of a pass starting now, none made yet, of a loop `depth`
+    /// scopes enclose, `assigned_before` assignments being recorded.
+    fn of_a_pass(depth: usize, assigned_before: usize, return_ends_pass: bool) -> Self {
+        Self {
+            depth,
+            assigned_before,
+            next_pass: Vec::new(),
+            after: Vec::new(),
+            return_ends_pass,
+        }
+    }
+}
+
 /// The walk of one method body inferring its lending parameters, whether
 /// it hands back a place of its receiver, and whether it takes a value out
 /// of it.
@@ -837,9 +897,12 @@ struct BodyWalk<'w> {
     fixed: HashSet<String>,
     /// The bindings of the scope walked read out of an element of a place.
     element_reads: HashMap<String, ElementRead>,
-    /// Every place the body assigns, in the order walked, with the place
-    /// the value assigned to a binding is borrowed from.
-    assigned: Vec<(String, Option<BorrowedPlace>)>,
+    /// The assignments of the scopes walked, in the order walked.
+    assigned: Vec<Assigned>,
+    /// The scopes around the point walked, outermost first.
+    scopes: Vec<Scope>,
+    /// The jumps of each loop around the point walked, innermost last.
+    loops: Vec<Jumps>,
     /// What the values the body returns are taken out of `self` as: `None`
     /// when none is, `Some(None)` when two return paths disagree.
     emptied: Option<Option<Emptied>>,
@@ -894,6 +957,8 @@ impl<'w> BodyWalk<'w> {
             params,
             element_reads: HashMap::new(),
             assigned: Vec::new(),
+            scopes: Vec::new(),
+            loops: Vec::new(),
             emptied: None,
         };
         walk.statement(body);
@@ -952,13 +1017,23 @@ impl<'w> BodyWalk<'w> {
         }
     }
 
-    /// Runs `walk` in a scope of its own: what it binds and shadows ends
-    /// with it.
+    /// Runs `walk` in a scope of its own, whose end control reaches when it
+    /// `finishes`: what it binds and shadows ends with it.
     ///
     /// An assignment the scope makes to a binding of an enclosing scope
     /// outlives it: what the binding was read out of is no longer known to
     /// be what it holds, and a place assigned to it stays one it may hold.
-    fn scoped(&mut self, walk: impl FnOnce(&mut Self)) {
+    fn scoped(&mut self, finishes: bool, walk: impl FnOnce(&mut Self)) {
+        let assigned = self.branch(finishes, walk);
+        self.meet(assigned);
+    }
+
+    /// Runs `walk` in a scope of its own, as [`Self::scoped`], leaving the
+    /// enclosing bindings as the scope found them: answers the assignments to
+    /// them that reach the point after it, for the paths meeting there
+    /// ([`Self::meet`]). A scope control never reaches the end of hands on
+    /// none: a jump took them where it leads ([`Self::jump`]).
+    fn branch(&mut self, finishes: bool, walk: impl FnOnce(&mut Self)) -> Vec<Assigned> {
         let mark = self.bindings.mark();
         let lendable = self.lendable.clone();
         let aliased = self.aliased.clone();
@@ -966,44 +1041,135 @@ impl<'w> BodyWalk<'w> {
         let fixed = self.fixed.clone();
         let element_reads = self.element_reads.clone();
         let assigned_before = self.assigned.len();
+        self.scopes.push(Scope {
+            binds: HashSet::new(),
+            assigned_before,
+        });
         walk(self);
+        self.scopes.pop();
         self.lendable = lendable;
         self.aliased = aliased;
         self.params = params;
         self.fixed = fixed;
         self.element_reads = element_reads;
         self.bindings.restore(mark);
-        let assigned = self.assigned.split_off(assigned_before);
-        for (written, place) in &assigned {
+        let mut assigned = self.assigned.split_off(assigned_before);
+        assigned.retain(|assigned| finishes && assigned.depth <= self.scopes.len());
+        assigned
+    }
+
+    /// Records the paths meeting here that made the assignments `assigned`.
+    fn meet(&mut self, assigned: Vec<Assigned>) {
+        for Assigned {
+            written, borrowed, ..
+        } in &assigned
+        {
             self.forget_reads_of(written);
-            if let Some(place) = place {
+            if let Some(place) = borrowed {
                 self.bindings.bind_borrowed(written, place.clone());
             }
         }
         self.assigned.extend(assigned);
     }
 
+    /// Walks a loop, `pass` being one pass of it, from what every pass may
+    /// start with: a pass is walked again while the one before it hands the
+    /// next a borrow none was walked from, or writes what an element read
+    /// before the loop was read at. Each round adds a pair of a binding and a
+    /// place the body spells, or forgets an element read, so this ends.
+    fn passes(&mut self, return_ends_pass: bool, pass: impl Fn(&mut Self)) {
+        let entered = self.bindings.mark();
+        let mut walked_from: Vec<(String, BorrowedPlace)> = Vec::new();
+        let mut after = Vec::new();
+        loop {
+            let reads_before = self.element_reads.len();
+            let assigned_before = self.assigned.len();
+            let jumps = Jumps::of_a_pass(self.scopes.len(), assigned_before, return_ends_pass);
+            self.loops.push(jumps);
+            pass(self);
+            if let Some(jumps) = self.loops.pop() {
+                self.meet(jumps.next_pass);
+                after.extend(jumps.after);
+            }
+            let mut starts_anew = self.element_reads.len() != reads_before;
+            for Assigned {
+                written, borrowed, ..
+            } in &self.assigned[assigned_before..]
+            {
+                let Some(place) = borrowed else { continue };
+                let is_walked = self.bindings.place_at(entered, written) == Some(place)
+                    || (walked_from.iter()).any(|(name, from)| name == written && from == place);
+                if !is_walked {
+                    walked_from.push((written.clone(), place.clone()));
+                    starts_anew = true;
+                }
+            }
+            if !starts_anew {
+                break;
+            }
+        }
+        self.meet(after);
+    }
+
+    /// Records a jump of the innermost loop `is_left` holds for: what its
+    /// pass assigned so far to the bindings around the loop reaches the code
+    /// `reached` names.
+    fn jump(
+        &mut self,
+        is_left: impl Fn(&Jumps) -> bool,
+        reached: impl FnOnce(&mut Jumps) -> &mut Vec<Assigned>,
+    ) {
+        let Some(left) = (self.loops.iter_mut().rev()).find(|jumps| is_left(jumps)) else {
+            return;
+        };
+        let (depth, assigned_before) = (left.depth, left.assigned_before);
+        let outliving: Vec<Assigned> = (self.assigned[assigned_before..].iter())
+            .filter(|assigned| assigned.depth <= depth)
+            .cloned()
+            .collect();
+        reached(left).extend(outliving);
+    }
+
     /// Records the body storing `stored` into `target`: a binding assigned
     /// holds `stored`, borrowed when `stored` is, and no element read before
     /// is known to be where it was. `None` stores a value of the binding's
     /// own: the result of the operator call a compound assignment makes.
+    ///
+    /// A binding given a value of its own holds nothing the scope stored in
+    /// it before, on any path reaching the assignment.
     fn assigns(&mut self, target: &Expression, stored: Option<&Expression>) {
         let Some(written) = place_spelling(target) else {
             return;
         };
         self.forget_reads_of(&written);
-        let place = if let ExpressionKind::Identifier(name, _) = &target.node {
-            let place =
+        let depth = self.depth_of(&written);
+        let mut borrowed = None;
+        if let ExpressionKind::Identifier(name, _) = &target.node {
+            borrowed =
                 stored.and_then(|value| self.facts.place.borrowed_place(value, &self.bindings));
-            match &place {
+            match &borrowed {
                 Some(place) => self.bindings.bind_borrowed(name, place.clone()),
                 None => self.bindings.forget(name),
             }
-            place
-        } else {
-            None
-        };
-        self.assigned.push((written, place));
+            let in_scope = self.scopes.last().map_or(0, |scope| scope.assigned_before);
+            (self.assigned[in_scope..].iter_mut())
+                .filter(|assigned| assigned.written == written && assigned.depth == depth)
+                .for_each(|assigned| assigned.borrowed = None);
+        }
+        self.assigned.push(Assigned {
+            written,
+            depth,
+            borrowed,
+        });
+    }
+
+    /// How many scopes enclose the one binding the root of the place spelled
+    /// `written`.
+    fn depth_of(&self, written: &str) -> usize {
+        let root = written.split(['.', '[']).next().unwrap_or(written);
+        (self.scopes.iter())
+            .rposition(|scope| scope.binds.contains(root))
+            .map_or(0, |scope| scope + 1)
     }
 
     /// Forgets every element read the write of the place spelled `written`
@@ -1022,9 +1188,17 @@ impl<'w> BodyWalk<'w> {
         self.params.remove(name);
         self.fixed.remove(name);
         self.element_reads.remove(name);
+        self.binds_in_scope(name);
         match place {
             Some(place) => self.bindings.bind_borrowed(name, place),
             None => self.bindings.forget(name),
+        }
+    }
+
+    /// Records the scope walked binding `name` afresh.
+    fn binds_in_scope(&mut self, name: &str) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.binds.insert(name.to_string());
         }
     }
 
@@ -1065,34 +1239,28 @@ impl<'w> BodyWalk<'w> {
             StatementKind::Return(Some(value)) => {
                 self.expression(value);
                 self.returns(value);
+                self.ends_pass();
             }
-            StatementKind::Block(inner) => {
-                self.scoped(|walk| inner.iter().for_each(|s| walk.statement(s)))
-            }
+            StatementKind::Block(inner) => self.scoped(self.finishes(statement), |walk| {
+                inner.iter().for_each(|s| walk.statement(s))
+            }),
             StatementKind::Variable(decls, _) => {
                 let start = (decls.len() == 1).then_some(statement.span.start);
                 decls.iter().for_each(|decl| self.declare(decl, start))
             }
             StatementKind::If(condition, then, else_, _) => {
                 self.expression(condition);
-                self.scoped(|walk| walk.statement(then));
+                let mut left = self.branch(self.finishes(then), |walk| walk.statement(then));
                 if let Some(else_) = else_ {
-                    self.scoped(|walk| walk.statement(else_));
+                    left.extend(self.branch(self.finishes(else_), |walk| walk.statement(else_)));
                 }
+                self.meet(left);
             }
-            StatementKind::While(condition, body, _) => {
-                self.expression(condition);
-                self.scoped(|walk| walk.statement(body));
-            }
+            StatementKind::While(condition, body, kind) => self.while_passes(condition, body, kind),
             StatementKind::For(decls, walked, body) => {
                 self.expression(walked);
                 let element = self.facts.place.loop_element(walked_value(walked));
-                self.scoped(|walk| {
-                    decls
-                        .iter()
-                        .for_each(|decl| walk.bind(&decl.name, element.clone()));
-                    walk.statement(body);
-                });
+                self.for_each_pass((decls, element), body, false);
             }
             StatementKind::Forall {
                 vars: decls,
@@ -1102,10 +1270,7 @@ impl<'w> BodyWalk<'w> {
             }
             | StatementKind::GpuFrame(decls, walked, body) => {
                 self.expression(walked);
-                self.scoped(|walk| {
-                    decls.iter().for_each(|decl| walk.bind(&decl.name, None));
-                    walk.statement(body);
-                });
+                self.for_each_pass((decls, None), body, true);
             }
             StatementKind::GpuFrameBlock(inner) => self.statement(inner),
             StatementKind::FunctionDeclaration(nested) => {
@@ -1115,10 +1280,10 @@ impl<'w> BodyWalk<'w> {
                     }
                 }
             }
-            StatementKind::Return(None)
-            | StatementKind::Empty
-            | StatementKind::Break
-            | StatementKind::Continue
+            StatementKind::Break => self.jump(|_| true, |jumps| &mut jumps.after),
+            StatementKind::Continue => self.jump(|_| true, |jumps| &mut jumps.next_pass),
+            StatementKind::Return(None) => self.ends_pass(),
+            StatementKind::Empty
             | StatementKind::Use(..)
             | StatementKind::Type(..)
             | StatementKind::RuntimeFunctionDeclaration(..)
@@ -1128,6 +1293,68 @@ impl<'w> BodyWalk<'w> {
             | StatementKind::Enum(..)
             | StatementKind::Trait(..) => {}
         }
+    }
+
+    /// Records a `return`, which reaches the next pass of a loop whose pass it
+    /// ends alone.
+    fn ends_pass(&mut self) {
+        self.jump(|jumps| jumps.return_ends_pass, |jumps| &mut jumps.next_pass);
+    }
+
+    /// Walks the passes of a loop running `body` while or until `condition`
+    /// says so, tested before each pass or after it as `kind` has it.
+    fn while_passes(
+        &mut self,
+        condition: &Expression,
+        body: &Statement,
+        kind: &WhileStatementType,
+    ) {
+        let tests_first = match kind {
+            WhileStatementType::While | WhileStatementType::Until | WhileStatementType::Forever => {
+                true
+            }
+            WhileStatementType::DoWhile | WhileStatementType::DoUntil => false,
+        };
+        let finishes = self.finishes(body);
+        self.passes(false, |walk| {
+            if tests_first {
+                walk.expression(condition);
+            }
+            walk.scoped(finishes, |walk| walk.statement(body));
+            if !tests_first {
+                walk.expression(condition);
+            }
+        });
+    }
+
+    /// Walks the passes of a loop binding `decls`, each borrowed from
+    /// `element` when it is a place, around `body`, whose `return` ends one
+    /// pass alone when `return_ends_pass`.
+    fn for_each_pass(
+        &mut self,
+        (decls, element): (&[VariableDeclaration], Option<BorrowedPlace>),
+        body: &Statement,
+        return_ends_pass: bool,
+    ) {
+        let finishes = self.finishes(body);
+        self.passes(return_ends_pass, |walk| {
+            walk.scoped(finishes, |walk| {
+                decls
+                    .iter()
+                    .for_each(|decl| walk.bind(&decl.name, element.clone()));
+                walk.statement(body);
+            });
+        });
+    }
+
+    /// Whether control can reach the end of `statement`.
+    fn finishes(&self, statement: &Statement) -> bool {
+        !self.facts.flow.never_finishes(statement)
+    }
+
+    /// Whether control can reach the end of `value`.
+    fn ends(&self, value: &Expression) -> bool {
+        !self.facts.flow.never_ends(value)
     }
 
     fn expression(&mut self, expr: &Expression) {
@@ -1140,14 +1367,13 @@ impl<'w> BodyWalk<'w> {
             ExpressionKind::Match(scrutinee, branches) => {
                 self.match_expression(scrutinee, branches)
             }
-            ExpressionKind::Block(statements, value) => self.scoped(|walk| {
+            ExpressionKind::Block(statements, value) => self.scoped(self.ends(expr), |walk| {
                 statements
                     .iter()
                     .for_each(|statement| walk.statement(statement));
                 walk.expression(value);
             }),
             ExpressionKind::Binary(left, _, right)
-            | ExpressionKind::Logical(left, _, right)
             | ExpressionKind::Index(left, right)
             | ExpressionKind::Cast(left, right)
             | ExpressionKind::StructMember(left, right) => {
@@ -1164,17 +1390,17 @@ impl<'w> BodyWalk<'w> {
                 let stored = op.binary_op().is_none().then_some(value.as_ref());
                 self.assigns(target.expression(), stored);
             }
-            // NOTE: the condition runs first but is walked after `then`, so
-            // a resource the `then` branch replaces with a borrowed one
-            // counts as borrowed in the condition too, and a function that
-            // could keep it is refused. Walking the condition first is safe
-            // only once a loop body is walked until its bindings settle: a
-            // later pass of a loop does hand the condition what the branch
-            // stored.
+            ExpressionKind::Logical(left, _, right) => {
+                self.expression(left);
+                self.scoped(self.ends(right), |walk| walk.expression(right));
+            }
             ExpressionKind::Conditional(then, condition, else_, _) => {
-                self.expression(then);
                 self.expression(condition);
-                else_.iter().for_each(|else_| self.expression(else_));
+                let mut left = self.branch(self.ends(then), |walk| walk.expression(then));
+                if let Some(else_) = else_ {
+                    left.extend(self.branch(self.ends(else_), |walk| walk.expression(else_)));
+                }
+                self.meet(left);
             }
             ExpressionKind::Range(start, end, _) => {
                 self.expression(start);
@@ -1261,13 +1487,15 @@ impl<'w> BodyWalk<'w> {
         for captured in collect_lambda_captures(lambda) {
             self.names(&captured);
         }
-        self.scoped(|walk| {
+        let loops = std::mem::take(&mut self.loops);
+        self.scoped(true, |walk| {
             lambda
                 .params
                 .iter()
                 .for_each(|param| walk.bind(&param.name, None));
             walk.statement(&lambda.body);
         });
+        self.loops = loops;
     }
 
     /// Walks a `match`, each arm binding its patterns' names out of what
@@ -1275,8 +1503,9 @@ impl<'w> BodyWalk<'w> {
     fn match_expression(&mut self, scrutinee: &Expression, branches: &[MatchBranch]) {
         self.expression(scrutinee);
         let origin = (self.facts.place).scrutinee_origin(scrutinee, &self.bindings, |_| false);
+        let mut left = Vec::new();
         for branch in branches {
-            self.scoped(|walk| {
+            left.extend(self.branch(self.finishes(&branch.body), |walk| {
                 let mut names = std::collections::HashSet::new();
                 branch
                     .patterns
@@ -1285,12 +1514,14 @@ impl<'w> BodyWalk<'w> {
                 names.iter().for_each(|name| {
                     walk.lendable.remove(name);
                     walk.aliased.remove(name);
+                    walk.binds_in_scope(name);
                 });
                 walk.bindings.bind_arm(&names, &origin);
                 branch.guard.iter().for_each(|guard| walk.expression(guard));
                 walk.statement(&branch.body);
-            });
+            }));
         }
+        self.meet(left);
     }
 
     /// Walks a call: one through a lending parameter records each argument

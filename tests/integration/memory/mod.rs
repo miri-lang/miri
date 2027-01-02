@@ -7,6 +7,7 @@ pub mod assignment_values;
 pub mod block_branch_scopes;
 pub mod borrowed_locals;
 pub mod borrows_across_calls;
+pub mod borrows_over_loop_passes;
 pub mod bound_parameters;
 pub mod bounded_parameter_kinds;
 pub mod branch_arguments;
