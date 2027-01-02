@@ -767,7 +767,8 @@ impl<'a> Model<'a> {
         let TerminatorKind::Call { destination, .. } = &terminator.kind else {
             return;
         };
-        let made = self.runtime_facts(effect, args, destination, facts);
+        let mut made = self.runtime_facts(effect, args, destination, facts);
+        made.extend(lent_facts(effect, args, facts));
         let mut runs_program = !effect.closure_positions().is_empty();
         for (position, arg) in args.iter().enumerate() {
             let Some(place) = arg.place() else {
@@ -1126,6 +1127,26 @@ fn looked_up(destination: &Place, map: &Place, key: Local, facts: &Facts) -> Vec
     };
     let known = is_entry_known.then(|| Fact::Unshared(destination.clone()));
     [lookup].into_iter().chain(known).collect()
+}
+
+/// The facts of the lent value a call doing `effect` puts back over the
+/// element it was lent from: the call takes no reference, so that value and
+/// the element stay one, and what is known of it stays known although every
+/// other lookup into the container is forgotten.
+fn lent_facts(effect: &RuntimeEffect, args: &[Operand], facts: &Facts) -> Vec<Fact> {
+    let lent = (effect.put_back_position())
+        .and_then(|position| args.get(position))
+        .and_then(Operand::bare_local);
+    (facts.iter())
+        .filter(|fact| match fact {
+            Fact::Unshared(known) => Some(known.local) == lent,
+            Fact::Entry { .. }
+            | Fact::Same { .. }
+            | Fact::Lookup { .. }
+            | Fact::MovedOut { .. } => false,
+        })
+        .cloned()
+        .collect()
 }
 
 /// The entry of `map` under `key` known unshared, under every local

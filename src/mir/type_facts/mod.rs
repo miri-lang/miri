@@ -39,9 +39,8 @@ pub use crate::type_checker::context::{
 };
 pub use crate::type_checker::copy_judgement::{CopiedCollection, ElementCopy};
 pub use crate::type_checker::value_class::{
-    held_value_layout, holding, slot_release, value_class, CountedAggregates, FieldRepr, Holding,
-    LayoutScope, LayoutShape, ScalarKind, SlotRelease, ValueClass, ValueField, ValueLayout,
-    WORD_BYTES,
+    held_value_layout, holding, slot_release, value_class, FieldRepr, Holding, LayoutScope,
+    LayoutShape, ScalarKind, SlotRelease, ValueClass, ValueField, ValueLayout, WORD_BYTES,
 };
 pub use closure_env::{CaptureHeld, CaptureSlot, ClosureEnv, EnvLayout};
 pub use drop_plan::{is_unresolved_element, CountedSlot, DropPlan, DroppedMembers, Release};
@@ -84,7 +83,6 @@ pub enum DropInstantiationRefusal {
 #[derive(Debug, Clone)]
 pub struct TypeFacts {
     definitions: HashMap<String, TypeDefinition>,
-    aggregates: CountedAggregates,
     generic_class_instantiations: HashMap<String, Vec<Vec<Type>>>,
     drop_instantiations: HashMap<String, Vec<Vec<Type>>>,
     drop_plans: HashMap<Symbol, DropPlan>,
@@ -98,16 +96,14 @@ pub struct TypeFacts {
 }
 
 impl TypeFacts {
-    /// The facts of a program declaring no type and holding no value, whose
-    /// counted aggregates are held as `aggregates` says.
-    pub fn empty(aggregates: CountedAggregates) -> Self {
+    /// The facts of a program declaring no type and holding no value.
+    pub fn empty() -> Self {
         Self {
             definitions: HashMap::new(),
-            aggregates,
             generic_class_instantiations: HashMap::new(),
             drop_instantiations: HashMap::new(),
             drop_plans: HashMap::new(),
-            shared_reach: SharedDropReach::new(&HashMap::new(), aggregates),
+            shared_reach: SharedDropReach::new(&HashMap::new()),
             vtable_fills: VtableFills::default(),
             withheld_methods: HashSet::new(),
             tuple_orders: HashSet::new(),
@@ -115,8 +111,7 @@ impl TypeFacts {
         }
     }
 
-    /// Facts over `definitions`, in a program holding its counted aggregates
-    /// as `aggregates` says, where `generic_class_instantiations` lists the
+    /// Facts over `definitions`, where `generic_class_instantiations` lists the
     /// instantiations whose method bodies were lowered, `vtable_fills` the
     /// slots each vtable a reached body builds is filled with, and `bodies`
     /// every body the backend compiles — whose held values decide the
@@ -127,7 +122,6 @@ impl TypeFacts {
     /// share one drop thunk.
     pub fn new<'b>(
         definitions: HashMap<String, TypeDefinition>,
-        aggregates: CountedAggregates,
         generic_class_instantiations: HashMap<String, Vec<Vec<Type>>>,
         vtable_fills: VtableFills,
         bodies: impl IntoIterator<Item = &'b Body>,
@@ -138,12 +132,11 @@ impl TypeFacts {
             &generic_class_instantiations,
             bodies.iter().copied(),
         )?;
-        let scope = LayoutScope::closed(&definitions, aggregates);
+        let scope = LayoutScope::closed(&definitions);
         let shared_reach = shared_drop_reach(scope, &generic_class_instantiations, &bodies);
         let drop_plans = drop_plans(scope, &drop_instantiations, &shared_reach);
         Ok(Self {
             definitions,
-            aggregates,
             generic_class_instantiations,
             drop_instantiations,
             drop_plans,
@@ -205,7 +198,7 @@ impl TypeFacts {
 
     /// What a type written where no parameter is open is laid out against.
     pub fn layout_scope(&self) -> LayoutScope<'_> {
-        LayoutScope::closed(&self.definitions, self.aggregates)
+        LayoutScope::closed(&self.definitions)
     }
 
     /// The concrete type-argument tuples each generic class's method bodies
@@ -402,7 +395,7 @@ fn shared_drop_reach(
     bodies: &[&Body],
 ) -> SharedDropReach {
     let definitions = scope.definitions;
-    let mut reach = SharedDropReach::new(definitions, scope.aggregates);
+    let mut reach = SharedDropReach::new(definitions);
     for (name, tuples) in registry {
         for args in tuples {
             reach.record_instantiation(definitions, name, args);

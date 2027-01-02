@@ -221,7 +221,7 @@ fn assign_to_element_slot(
 /// variable naming the slot its loop is at: a store into that part of the
 /// element, as `xs[i].0 op= rhs` would be. The right-hand side is lowered
 /// first; every value on the path is then made the program's own, the store
-/// made, and a map's entry held as its bytes on the way stored back.
+/// made, and a map's entry held as its bytes on the way put back.
 fn assign_to_part_slot(
     ctx: &mut LoweringContext,
     ((tuple, elem), part_ty): ((ElementPath, PlaceElem), Type),
@@ -245,7 +245,7 @@ fn assign_to_part_slot(
         slot_ty: Some(part_ty),
     };
     let stored = store_into_field(ctx, assigned, target, op, rhs, expr, dest)?;
-    written.finish(ctx, expr)?;
+    written.finish(ctx, expr.span);
     Ok(stored)
 }
 
@@ -697,7 +697,7 @@ fn assign_to_member(
             dest,
         )?;
         if let Some(written) = written {
-            written.finish(ctx, obj)?;
+            written.finish(ctx, obj.span);
         }
         Ok(stored)
     } else {

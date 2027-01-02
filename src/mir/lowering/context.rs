@@ -352,10 +352,8 @@ impl<'a> LoweringContext<'a> {
         is_release: bool,
     ) -> Self {
         // Reference counting reads the program's type table, shared by every body.
-        body.rc_classifier = crate::mir::rc::RcClassifier::new(
-            type_checker.shared_type_definitions(),
-            type_checker.counted_aggregates,
-        );
+        body.rc_classifier =
+            crate::mir::rc::RcClassifier::new(type_checker.shared_type_definitions());
         body.resource_types = type_checker.shared_resource_types();
 
         let source = type_checker.entry_source.as_deref();

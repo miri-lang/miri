@@ -31,7 +31,10 @@
 //!   writes no parameter, its receiver included — except that a value
 //!   a write copies (`type_facts::unsharing`) may be lent whole, by copy, to a
 //!   function of the program or to a method past its receiver, since a body
-//!   writing such a parameter binds a copy of it on entry. A method's receiver
+//!   writing such a parameter binds a copy of it on entry. One held as its
+//!   bytes that holds a resource may be lent so to a function value and to a
+//!   virtual method past its receiver as well, since it has one holder and no
+//!   body writes what it is lent. A method's receiver
 //!   gets no copy: a write through it relies on the caller's copy-on-write, or
 //!   checks that it arrived unique (`RECEIVER_UNIQUE`), and a borrowed value's
 //!   count is its owner's;
@@ -108,7 +111,9 @@ use crate::mir::option_layout::{is_nullable_pointer_optional, OptionalLayers};
 use crate::mir::place::{PlaceContext, PlaceElem};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
-use crate::mir::type_facts::unsharing::{is_copied_on_entry, rebuilt_place};
+use crate::mir::type_facts::unsharing::{
+    is_copied_on_entry, is_resource_held_as_bytes, rebuilt_place,
+};
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
@@ -154,8 +159,14 @@ enum Access {
     /// a method past its receiver: a body writing such a parameter binds a
     /// copy of it on entry when its type is one a write copies.
     LentToEntryCopy,
-    /// Handed to any other callee — a method as its receiver, a closure or a
-    /// virtual call, or any callee by move or owned. A method writes its
+    /// Lent whole, by copy, to a function value or to a virtual method past
+    /// its receiver, a body the call does not name, or handed over by a copy
+    /// the call retains first, to any body but a method's as its receiver.
+    /// A body of the program binds a copy on entry as
+    /// [`Access::LentToEntryCopy`] says.
+    HandedToAnyBody,
+    /// Handed to any other callee — a method as its receiver, or any callee
+    /// by move or owned. A method writes its
     /// receiver in place, by the count its caller hands it
     /// (`RECEIVER_UNIQUE`).
     MayBeWritten,
@@ -512,6 +523,9 @@ enum Writes {
     /// A value a write copies first, and a callee writing a parameter of it
     /// copies on entry.
     CopiedOnEntry,
+    /// A value held as its bytes that holds a resource: it has one holder,
+    /// and no body, named at the call or not, writes one it is lent.
+    OneHolder,
     /// Any other value, which a callee may write in place by its count.
     InPlace,
 }
@@ -529,6 +543,8 @@ fn written_as(body: &Body, ty: &Type) -> Writes {
     };
     if is_reference_by_design(kind, scope.definitions) {
         Writes::Shared
+    } else if is_resource_held_as_bytes(body, ty) {
+        Writes::OneHolder
     } else if is_copied_on_entry(body, ty) {
         Writes::CopiedOnEntry
     } else {
@@ -548,6 +564,7 @@ fn refuses(access: Access, writes: Writes) -> bool {
         | Access::Handed => true,
         Access::WrittenThrough | Access::MayBeWritten => writes != Writes::Shared,
         Access::LentToEntryCopy => writes == Writes::InPlace,
+        Access::HandedToAnyBody => matches!(writes, Writes::CopiedOnEntry | Writes::InPlace),
         Access::ProjectedRead
         | Access::WholeRead
         | Access::Moved
@@ -578,6 +595,7 @@ fn leaves_owner(access: Access) -> bool {
         | Access::Storage
         | Access::AddressTaken
         | Access::LentToEntryCopy
+        | Access::HandedToAnyBody
         | Access::MayBeWritten
         | Access::Stored
         | Access::Handed => false,
@@ -1300,6 +1318,7 @@ fn leaves_borrowed_owner(access: Access) -> bool {
         | Access::AddressTaken
         | Access::ReadByCallee
         | Access::LentToEntryCopy
+        | Access::HandedToAnyBody
         | Access::MayBeWritten
         | Access::Stored
         | Access::CountAsked
@@ -1787,7 +1806,10 @@ fn credited_accesses(
     let mut accesses = terminator_accesses(body, terminator);
     if calls_harmless {
         for (_, access) in &mut accesses {
-            if matches!(access, Access::MayBeWritten | Access::LentToEntryCopy) {
+            if matches!(
+                access,
+                Access::MayBeWritten | Access::LentToEntryCopy | Access::HandedToAnyBody
+            ) {
                 *access = Access::ReadByCallee;
             }
         }
@@ -1857,6 +1879,8 @@ fn terminator_accesses(body: &Body, terminator: &Terminator) -> Vec<(Local, Acce
             Access::Handed
         } else if is_lent_to_entry_copy(func, position, arg, mode) {
             Access::LentToEntryCopy
+        } else if is_handed_to_any_body(func, position, arg, mode) {
+            Access::HandedToAnyBody
         } else if lends_a_word(body, arg, mode) {
             Access::ProjectedRead
         } else {
@@ -1914,6 +1938,36 @@ fn is_lent_to_entry_copy(
     };
     let is_copying_parameter = symbol.is_plain_function() || (symbol.is_method() && position > 0);
     place.projection.is_empty() && mode == ArgMode::Borrowed && is_copying_parameter
+}
+
+/// Whether a call to `func` hands `arg`, at `position` and passed `mode`, as
+/// a whole local by copy to a body it does not name — one a function value
+/// holds, or the one a virtual call (`func` is `None`) finds, past its
+/// receiver — or to one it names and that owns the copy the call retains.
+fn is_handed_to_any_body(
+    func: Option<&Operand>,
+    position: usize,
+    arg: &Operand,
+    mode: ArgMode,
+) -> bool {
+    let Operand::Copy(place) = arg else {
+        return false;
+    };
+    let is_body_of_the_program = match func {
+        Some(Operand::Copy(_) | Operand::Move(_)) => true,
+        Some(Operand::Function(function)) => {
+            mode == ArgMode::Owned
+                && (function.symbol.is_plain_function()
+                    || (function.symbol.is_method() && position > 0))
+        }
+        Some(Operand::Constant(_)) => false,
+        None => position > 0,
+    };
+    let is_lent_or_funded = match mode {
+        ArgMode::Borrowed | ArgMode::Owned => true,
+        ArgMode::Donated | ArgMode::Out => false,
+    };
+    place.projection.is_empty() && is_lent_or_funded && is_body_of_the_program
 }
 
 /// How a call reaches its argument at `position`, passed `mode`, when its

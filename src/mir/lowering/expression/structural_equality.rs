@@ -12,6 +12,7 @@ use crate::ast::types::{Type, TypeKind, EQUALS_METHOD_NAME};
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::helpers::payload_elem;
 use crate::mir::symbol::Symbol;
 use crate::mir::{
     BinOp, Constant, Operand, Place, PlaceElem, Rvalue, StatementKind as MirStatementKind,
@@ -660,6 +661,7 @@ fn emit_tagged_union_equality(
         emit_variant_payload_equality(
             ctx,
             VariantEqualityContext {
+                variant: variant_idx,
                 lhs_place: &lhs_place,
                 rhs_place: &rhs_place,
                 result_local,
@@ -822,6 +824,8 @@ pub(super) fn substituted_member_types(
 
 /// The places and bookkeeping a single variant's payload comparison needs.
 struct VariantEqualityContext<'a> {
+    /// The number of the variant both sides hold.
+    variant: usize,
     lhs_place: &'a Place,
     rhs_place: &'a Place,
     result_local: crate::mir::Local,
@@ -843,7 +847,7 @@ fn emit_variant_payload_equality(
     let mut verdict: Option<crate::mir::Local> = None;
 
     for (payload_idx, payload_ty) in payload_types.iter().enumerate() {
-        let field = PlaceElem::Field(payload_idx + 1);
+        let field = payload_elem(ctx, vctx.variant, payload_idx, payload_ty);
         let lhs_payload = materialize_field(ctx, vctx.lhs_place, field.clone(), payload_ty, span);
         let rhs_payload = materialize_field(ctx, vctx.rhs_place, field, payload_ty, span);
 

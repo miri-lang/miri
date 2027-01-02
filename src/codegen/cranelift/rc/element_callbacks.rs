@@ -18,11 +18,9 @@
 
 use crate::ast::types::TypeKind;
 use crate::codegen::cranelift::translator::{FunctionTranslator, LayoutCtx, ModuleCtx, TypeCtx};
-use crate::codegen::cranelift::value_locals::uncompiled_counted_member;
 use crate::error::CodegenError;
 use crate::mir::type_facts::{
-    slot_release, CallbackAnswer, CallbackRole, ElementCallback, ElementCallbacks, ElementOrder,
-    RegisteringCode, SlotRelease,
+    CallbackAnswer, CallbackRole, ElementCallback, ElementCallbacks, ElementOrder, RegisteringCode,
 };
 
 use cranelift_codegen::ir::types as cl_types;
@@ -148,7 +146,6 @@ impl<'a> FunctionTranslator<'a> {
         elem_kind: &TypeKind,
         layout: LayoutCtx,
     ) -> Result<ElementCallbacks, CodegenError> {
-        Self::refuse_counted_members(elem_kind, layout)?;
         (layout.facts)
             .element_callbacks(elem_kind, Self::registering_code(layout))
             .map_err(CodegenError::Internal)
@@ -162,19 +159,9 @@ impl<'a> FunctionTranslator<'a> {
         elem_kind: &TypeKind,
         layout: LayoutCtx,
     ) -> Result<Option<ElementCallback>, CodegenError> {
-        Self::refuse_counted_members(elem_kind, layout)?;
         (layout.facts)
             .element_drop_callback(elem_kind, Self::registering_code(layout))
             .map_err(CodegenError::Internal)
-    }
-
-    /// Refuses an element of `elem_kind` held as its bytes with counted
-    /// members among them, whose thunks are not compiled yet.
-    fn refuse_counted_members(elem_kind: &TypeKind, layout: LayoutCtx) -> Result<(), CodegenError> {
-        match slot_release(elem_kind, layout.layout_scope()) {
-            SlotRelease::Members => Err(uncompiled_counted_member()),
-            SlotRelease::Word | SlotRelease::Nothing => Ok(()),
-        }
     }
 
     /// Registers on the container at `container_ptr`, through `setters`,

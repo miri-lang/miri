@@ -26,9 +26,10 @@
 //! Where the slot's type cannot be read the absent value is refused: a check
 //! that could not see the slot cannot say the bytes are there. The one
 //! exception is the `None` a take writes into the hole it leaves
-//! ([`filled_take`]), which is a pointer's, never bytes. Slot types are
-//! read from [`PlaceTypes`], the one slot-type authority; which spellings
-//! need the bytes is decided here, apart from the pass that writes them.
+//! ([`filled_take`]), which is a pointer's, or names the variant whose payload
+//! bytes it clears. Slot types are read from [`PlaceTypes`], the one slot-type
+//! authority; which spellings need the bytes is decided here, apart from the
+//! pass that writes them.
 
 use super::{local_display_name, VerificationViolation};
 use crate::ast::literal::Literal;

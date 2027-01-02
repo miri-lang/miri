@@ -1,0 +1,27 @@
+// A struct put back over a map's entry that the map did not lend: the entry's
+// own string would never be freed, and the struct's would be counted once for
+// two holders.
+// run: verify
+// expect: finding: bb0 puts `_2` back into `_1`, which did not lend it under that key
+// declare {
+// struct Record
+//     name String
+//     count int
+// }
+body "replace" cpu args 3 source 0 {
+  signature {
+    out [1, 0, 0]
+  }
+  let _0: int
+  let _1: {int: Record} name "m" user
+  let _2: Record name "r" user
+  let _3: int name "k" user
+  let _4: void
+  bb0: {
+    call _4 = func (runtime "miri_rt_map_put_back"): identifier(copy _1, copy _3, copy _2) -> bb1
+  }
+  bb1: {
+    _0 = use const i64 0: int;
+    return
+  }
+}

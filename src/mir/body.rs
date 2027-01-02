@@ -16,7 +16,7 @@ use crate::mir::terminator::{Discriminant, Terminator, TerminatorKind};
 use crate::mir::types::MirType;
 use crate::mir::Operand;
 use crate::type_checker::utils::ResourceTypes;
-use crate::type_checker::value_class::{CountedAggregates, LayoutScope, ValueLayout};
+use crate::type_checker::value_class::{LayoutScope, ValueLayout};
 use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
@@ -192,7 +192,7 @@ impl Body {
             source: None,
             execution_model,
             backend_metadata: None,
-            rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
+            rc_classifier: RcClassifier::new(Default::default()),
             resource_types: Rc::default(),
             signature: Signature::default(),
             generics: Generics::default(),

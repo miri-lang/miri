@@ -392,3 +392,36 @@ fn main()
     assert!(wgsl.contains("* 0.5"), "{wgsl}");
     assert_gpu_wgsl_valid(source);
 }
+
+/// A field of a struct, and an element of a tuple, holding a string beside it
+/// is written at the width the constant has.
+#[test]
+fn a_constant_beside_a_string_in_a_struct_or_tuple_keeps_its_value() {
+    assert_runs_with_output(
+        r#"
+use system.io
+use system.collections.list
+
+const WIDE i64 = 5000000000
+const ALIAS = WIDE
+const SMALL = 7
+const TAG = "tag"
+const HALF = 0.5
+
+struct Row
+    tag String
+    total i64
+    small i32
+    share f32
+    more [i32]
+
+fn main()
+    var rows = List<Row>()
+    for i in 0..2
+        rows.push(Row(tag: TAG + f"{i}", total: ALIAS, small: SMALL, share: HALF, more: List([SMALL, 1])))
+    let t = (TAG + "x", ALIAS, SMALL)
+    println(f"{rows[1].tag} {rows[1].total} {rows[1].small} {rows[1].share} {rows[1].more[0]} {t.0} {t.1} {t.2}")
+"#,
+        "tag1 5000000000 7 0.5 7 tagx 5000000000 7",
+    );
+}

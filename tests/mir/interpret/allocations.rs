@@ -21,7 +21,6 @@ use miri::mir::interpret::{CallbackEntry, CallbackShape, Machine, RuntimeCalls, 
 use miri::mir::rc::RcClassifier;
 use miri::mir::text::{parse_program, ProgramTables};
 use miri::mir::type_facts::TypeFacts;
-use miri::type_checker::value_class::CountedAggregates;
 
 /// An address at the top of the address space, on a word boundary.
 const TOP: u64 = u64::MAX - 7;
@@ -134,13 +133,12 @@ extern "C" fn never_called(_: u64) {}
 fn run(text: &str, lying: Lying) -> Result<Value, Trap> {
     LYING.set(lying);
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
+        rc_classifier: RcClassifier::new(Default::default()),
         resource_types: Default::default(),
     };
     let bodies = parse_program(text, &crate::mir::text::runtime, &tables).expect("the bodies read");
     let facts = TypeFacts::new(
         HashMap::new(),
-        CountedAggregates::SHIPPED,
         HashMap::new(),
         Default::default(),
         bodies.iter().map(|(_, body)| body),

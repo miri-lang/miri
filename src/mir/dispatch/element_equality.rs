@@ -13,14 +13,17 @@
 //! one per instantiation, which the container calls as it calls a built-in
 //! collection's `equals`. A tuple has no declaration to name that body after,
 //! so it is named by the structure of the tuple
-//! ([`Symbol::structural_thunk_of`]).
+//! ([`Symbol::structural_thunk_of`]). So is the body of an optional held as
+//! its bytes with a counted member among them, whose value no walk over its
+//! bytes reads: the bytes hold the address of a string, not its content.
 
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
-use crate::mir::instantiation::monomorphized_arguments;
+use crate::mir::instantiation::{is_monomorphizable_type_argument, monomorphized_arguments};
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::thunk_methods::{thunk_body, ThunkQuestion};
+use crate::type_checker::value_class::{holding, Holding, LayoutScope};
 use std::collections::HashMap;
 
 /// The symbol of the synthesized equality a set of `ty` elements, or a map of
@@ -32,6 +35,9 @@ pub fn synthesized_equality_symbol(
 ) -> Option<Symbol> {
     if let TypeKind::Tuple(_) = ty {
         return tuple_thunk_symbol(ThunkKind::Equals, ty, type_defs);
+    }
+    if let TypeKind::Option(_) = ty {
+        return optional_thunk_symbol(ThunkKind::Equals, ty, type_defs);
     }
     let TypeKind::Custom(name, arg_exprs) = ty else {
         return None;
@@ -95,6 +101,7 @@ pub fn element_hash_symbol(
 ) -> Option<Symbol> {
     let (name, args): (&str, Option<Vec<TypeArgument>>) = match ty {
         TypeKind::Tuple(_) => return tuple_thunk_symbol(ThunkKind::Hash, ty, type_defs),
+        TypeKind::Option(_) => return optional_thunk_symbol(ThunkKind::Hash, ty, type_defs),
         TypeKind::Custom(name, args) => (name.as_str(), args.clone()),
         TypeKind::List(element) => (
             BuiltinCollectionKind::List.name(),
@@ -164,6 +171,25 @@ fn tuple_thunk_symbol(
     Symbol::structural_thunk_of(kind, ty)
 }
 
+/// The `kind` body a set or map matches the optional `ty` through, named by
+/// its structure: one whose bytes the container's slot holds, a counted member
+/// among them. `None` for an optional matched some other way — held as a
+/// word, or as bytes none of which is a reference — and for one written at a
+/// type no instantiation spells.
+fn optional_thunk_symbol(
+    kind: ThunkKind,
+    ty: &TypeKind,
+    type_defs: &HashMap<String, TypeDefinition>,
+) -> Option<Symbol> {
+    if !is_monomorphizable_type_argument(ty, type_defs) {
+        return None;
+    }
+    match holding(ty, LayoutScope::closed(type_defs)) {
+        Holding::Inline(_) => Symbol::structural_thunk_of(kind, ty),
+        Holding::Nothing | Holding::Open | Holding::Block | Holding::Bitwise(_) => None,
+    }
+}
+
 /// The symbol of the comparator a list or array of the tuple `ty` sorts
 /// through, lowered from the tuple's element-by-element order; `None` when
 /// `ty` is not a tuple, or is written at arguments no instantiation spells.
@@ -183,22 +209,24 @@ pub fn tuple_compare_symbol(
 }
 
 /// The element and key types of every set and map `ty` spells, at any depth,
-/// with the optionals around each opened: the types a container of them
-/// matches.
+/// each whole and with the optionals around it opened: the types a container
+/// of them matches.
 pub fn matched_element_types(ty: &Type, found: &mut Vec<Type>) {
     let keyed = [BuiltinCollectionKind::Set, BuiltinCollectionKind::Map];
     element_types_of(ty, &keyed, found);
 }
 
 /// The element types of every list and array `ty` spells, at any depth, with
-/// the optionals around each opened: the types a `sort()` of them orders.
+/// each whole and with the optionals around it opened: the types a `sort()`
+/// of them orders.
 pub fn ordered_element_types(ty: &Type, found: &mut Vec<Type>) {
     let sequences = [BuiltinCollectionKind::List, BuiltinCollectionKind::Array];
     element_types_of(ty, &sequences, found);
 }
 
 /// The element (or key) types of every container of one of the `containers`
-/// kinds `ty` spells, at any depth, with the optionals around each opened.
+/// kinds `ty` spells, at any depth, each whole and with the optionals around
+/// it opened.
 fn element_types_of(ty: &Type, containers: &[BuiltinCollectionKind], found: &mut Vec<Type>) {
     match &ty.kind {
         TypeKind::Custom(name, Some(args)) => {
@@ -213,6 +241,9 @@ fn element_types_of(ty: &Type, containers: &[BuiltinCollectionKind], found: &mut
                 .filter(|kind| containers.contains(kind))
                 .and_then(|_| arg_types.first().copied());
             if let Some(element) = held {
+                if let TypeKind::Option(_) = &element.kind {
+                    found.push(element.clone());
+                }
                 found.push(without_optionals(element).clone());
             }
             for arg in arg_types {

@@ -72,7 +72,7 @@ use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::mir::{AggregateKind, Body, Rvalue};
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::thunk_methods::ThunkQuestion;
-use crate::type_checker::value_class::{CountedAggregates, LayoutScope};
+use crate::type_checker::value_class::LayoutScope;
 use std::collections::{HashMap, HashSet};
 
 /// Whether a member is released where it is met.
@@ -96,8 +96,6 @@ enum Held {
 /// never misses one that runs.
 #[derive(Debug, Clone)]
 pub struct SharedDropReach {
-    /// How the program holds its counted aggregates.
-    aggregates: CountedAggregates,
     /// The generic types a value that may hold any member is released
     /// through the shared thunk of.
     shared: HashSet<String>,
@@ -133,12 +131,8 @@ impl SharedDropReach {
     /// The reach of the program's `definitions` before any body is recorded:
     /// what the thunks of every type declaring no parameters release, and
     /// every instantiation a declared member spells out.
-    pub fn new(
-        definitions: &HashMap<String, TypeDefinition>,
-        aggregates: CountedAggregates,
-    ) -> Self {
+    pub fn new(definitions: &HashMap<String, TypeDefinition>) -> Self {
         let mut reach = Self {
-            aggregates,
             shared: HashSet::new(),
             held_unnamed: HashSet::new(),
             built_unnamed: HashMap::new(),
@@ -375,7 +369,7 @@ impl SharedDropReach {
         }
         if drop_hook_symbol(name, definitions).is_some()
             && instance_runs_shared_body(
-                LayoutScope::closed(definitions, self.aggregates),
+                LayoutScope::closed(definitions),
                 name,
                 &args,
                 DROP_HOOK_NAME,
@@ -417,7 +411,7 @@ impl SharedDropReach {
         if is_known {
             return;
         }
-        let scope = LayoutScope::closed(definitions, self.aggregates);
+        let scope = LayoutScope::closed(definitions);
         let shared = (ThunkQuestion::ALL.into_iter())
             .map(ThunkQuestion::method_name)
             .filter(|method| instance_runs_shared_body(scope, name, &args, method))

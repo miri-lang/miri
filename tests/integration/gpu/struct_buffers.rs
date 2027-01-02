@@ -291,6 +291,28 @@ fn main()
     }
 }
 
+/// A list of structs holding strings keeps its structs in one buffer on the
+/// host, and that buffer still does not cross: the addresses of the strings
+/// are among its bytes.
+#[test]
+fn a_list_of_structs_holding_strings_is_refused_as_a_device_buffer() {
+    let source = "
+use system.gpu
+use system.collections.list
+
+struct Record
+    name String
+    weight f32
+
+fn main()
+    let held = List([Record(name: f\"a{1}\", weight: 1.0)])
+    gpu let records = held
+    gpu forall i in 0..1
+        let w = records[i].weight
+";
+    assert_refused_at(source, "MER_TAR_007", "gpu let records");
+}
+
 /// The repair names the 32-bit type that holds the field's numbers.
 #[test]
 fn the_refusal_of_an_int_field_repairs_it_to_i32() {

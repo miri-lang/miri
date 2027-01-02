@@ -3275,7 +3275,9 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Whether the member `repr` at `at` of the two values held as their
-    /// bytes at `lhs` and `rhs` is equal. A tag is no member of its own —
+    /// bytes at `lhs` and `rhs` is equal. A counted member is equal when both
+    /// name one block, which settles only that the two are equal: MIR compares
+    /// what two blocks hold where this answers no. A tag is no member of its own —
     /// only an optional's layout holds one, compared with its payload — so it
     /// compares equal here. An enum's payload column says nothing without the
     /// tag naming its variant, and is compared only through its enum.
@@ -3298,7 +3300,11 @@ impl<'a> FunctionTranslator<'a> {
             }
             FieldRepr::Value(inner) => Self::held_value_equality(builder, lhs, rhs, inner, at),
             FieldRepr::Counted => {
-                Err(crate::codegen::cranelift::value_locals::uncompiled_counted_member())
+                let word = builder.func.dfg.value_type(lhs);
+                let at = at as i32;
+                let left = builder.ins().load(word, MemFlagsData::new(), lhs, at);
+                let right = builder.ins().load(word, MemFlagsData::new(), rhs, at);
+                Ok(builder.ins().icmp(IntCC::Equal, left, right))
             }
             FieldRepr::OptionTag => Ok(builder.ins().iconst(cranelift_codegen::ir::types::I8, 1)),
             FieldRepr::Overlay(_) => Err(CodegenError::Internal(

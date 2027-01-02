@@ -28,7 +28,6 @@ use miri::mir::{
 };
 use miri::runtime_effects::{ElementRole, ParamUse};
 use miri::type_checker::context::{EnumDefinition, GenericDefinition, TypeDefinition};
-use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -122,7 +121,7 @@ fn body_of(kinds: &[TypeKind], arg_count: usize, blocks: Vec<BasicBlockData>) ->
         body.new_local(LocalDecl::new(ty(kind.clone()), span()));
     }
     body.basic_blocks.extend(blocks);
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions()));
     body
 }
 
@@ -220,7 +219,7 @@ fn assert_count_flagged(statement: StatementKind, fragments: &[&str]) {
 fn a_value_with_a_counted_member_is_counted_and_never_deallocated() {
     let findings = |statement: StatementKind| {
         let mut body = body_of(&count_kinds(), 0, vec![ret_block(vec![stmt(statement)])]);
-        body.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::Inline);
+        body.rc_classifier = RcClassifier::new(Rc::new(definitions()));
         verify_value_representation(&body, &definitions())
     };
     for counted in [
@@ -507,8 +506,8 @@ fn call_matching_its_callee_classes_is_clean() {
 fn value_call_mismatch_is_flagged_as_every_program_is_classified() {
     let mut caller = caller_body(TypeKind::String, TypeKind::Void);
     let mut callee = callee_body(pair(), TypeKind::Void);
-    caller.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::SHIPPED);
-    callee.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::SHIPPED);
+    caller.rc_classifier = RcClassifier::new(Rc::new(definitions()));
+    callee.rc_classifier = RcClassifier::new(Rc::new(definitions()));
     let text = call_findings(caller, callee);
     assert!(
         text.contains("argument 0") && text.contains("held as its bytes"),
@@ -672,8 +671,7 @@ fn an_unsettled_enum_argument_is_bound_only_at_its_position_and_in_its_arm_bindi
         0,
         vec![ret_block(vec![arm])],
     );
-    body.rc_classifier =
-        RcClassifier::new(Rc::new(outcome_definitions()), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
     let text = messages(&verify_bound_names(&body));
     assert!(
         !text.contains("`_1`"),
@@ -718,8 +716,7 @@ fn an_open_enum_argument_is_bound_only_at_its_position_and_in_its_arm_binding() 
         vec![ret_block(vec![arm])],
     );
     body.generics.bound_params.insert("B".to_string());
-    body.rc_classifier =
-        RcClassifier::new(Rc::new(outcome_definitions()), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
     let text = messages(&verify_bound_names(&body));
     assert!(
         !text.contains("`_1`"),
@@ -765,8 +762,7 @@ fn a_call_given_an_unsettled_value_returns_at_its_open_arguments_only() {
             vec![block(Vec::new(), call), ret_block(vec![passed_on])],
         );
         body.generics.bound_params.insert("B".to_string());
-        body.rc_classifier =
-            RcClassifier::new(Rc::new(outcome_definitions()), CountedAggregates::SHIPPED);
+        body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
         messages(&verify_bound_names(&body))
     };
 
@@ -845,8 +841,7 @@ fn an_aggregate_built_from_an_unsettled_value_is_bound_at_the_names_its_operands
         0,
         vec![ret_block(statements)],
     );
-    body.rc_classifier =
-        RcClassifier::new(Rc::new(outcome_definitions()), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
     let text = messages(&verify_bound_names(&body));
     for bound in ["`_3`", "`_4`", "`_5`", "`_10`"] {
         assert!(
@@ -959,8 +954,7 @@ fn a_collection_a_runtime_call_stores_an_unsettled_value_into_is_bound_at_its_na
             ret_block(Vec::new()),
         ],
     );
-    body.rc_classifier =
-        RcClassifier::new(Rc::new(outcome_definitions()), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(outcome_definitions()));
     let text = messages(&verify_bound_names(&body));
     assert!(
         !text.contains("`_3`"),
@@ -1003,7 +997,7 @@ fn a_function_signature_is_checked_with_a_private_type_written_by_its_name() {
     if let Some(private) = definitions.get("Outcome").cloned() {
         definitions.insert("local.k.a.Hidden".to_string(), private);
     }
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions));
     let text = messages(&verify_bound_names(&body));
     assert!(
         text.contains("`_1` is declared at `Function() -> U`"),

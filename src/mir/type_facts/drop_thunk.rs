@@ -210,7 +210,6 @@ mod tests {
     use crate::ast::{IdNode, MemberVisibility};
     use crate::error::syntax::Span;
     use crate::mir::type_facts::{ClassDefinition, FieldInfo, GenericDefinition};
-    use crate::type_checker::value_class::CountedAggregates;
     use std::collections::{BTreeMap, BTreeSet};
 
     fn ty(kind: TypeKind) -> Type {
@@ -290,13 +289,7 @@ mod tests {
                 vec![vec![ty(TypeKind::String), generic("B")]],
             ),
         ]);
-        let Ok(facts) = TypeFacts::new(
-            definitions,
-            CountedAggregates::SHIPPED,
-            registry,
-            Default::default(),
-            [],
-        ) else {
+        let Ok(facts) = TypeFacts::new(definitions, registry, Default::default(), []) else {
             panic!("a `Box<String>` registry settles");
         };
         facts

@@ -14,7 +14,6 @@ use miri::mir::rc::RcClassifier;
 use miri::mir::value_arguments::copy_value_arguments;
 use miri::mir::verify::{verify_value_arguments, VerificationViolation};
 use miri::mir::{ArgMode, Body, Operand};
-use miri::type_checker::value_class::CountedAggregates;
 
 fn messages(violations: &[VerificationViolation]) -> String {
     violations
@@ -89,7 +88,7 @@ fn a_value_argument_with_a_counted_member_is_passed_owned() {
     let handing = call(vec![copy(1)], vec![ArgMode::Owned], place(0));
     let kinds = [TypeKind::Int, labelled];
     let mut body = body_over(&kinds, 0, block(Vec::new(), handing));
-    body.rc_classifier = RcClassifier::new(Default::default(), CountedAggregates::Inline);
+    body.rc_classifier = RcClassifier::new(Default::default());
     let violations = verify_value_arguments(&body);
     assert!(violations.is_empty(), "{}", messages(&violations));
 }

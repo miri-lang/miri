@@ -27,8 +27,8 @@ use crate::mir::lowering::expression::match_expr::{
     emit_regex_predicate_test, emit_simple_predicate_test,
 };
 use crate::mir::lowering::helpers::{
-    bind_pattern, is_option_none_pattern, is_option_some_pattern, literal_to_u128,
-    resolve_argument_type, variant_payload_types, PayloadOf,
+    bind_pattern, is_option_none_pattern, is_option_some_pattern, literal_to_u128, payload_elem,
+    resolve_argument_type, variant_payload_slots, PayloadOf,
 };
 use crate::type_checker::expressions::constant_guards::AlternativeTest;
 
@@ -362,8 +362,8 @@ fn bound_names(pattern: &Pattern) -> Vec<&str> {
     }
 }
 
-/// Bind the names a pattern nested at field `field` of `subject` binds, when
-/// that pattern can not fail (`Some((low, high))`, `((a, b), c)`): the field,
+/// Bind the names a pattern nested at the field of `subject` that `elem` steps
+/// to binds, when that pattern can not fail (`Some((low, high))`, `((a, b), c)`): the field,
 /// of type `ty`, is read into a local of its own, a variant's payload the way
 /// [`bind_testing_variant_payloads`] reads one, and the pattern is bound
 /// against it. A nested pattern that can fail binds nothing here; it is read
@@ -371,8 +371,7 @@ fn bound_names(pattern: &Pattern) -> Vec<&str> {
 pub(crate) fn bind_irrefutable_nested(
     ctx: &mut LoweringContext,
     nested: &Pattern,
-    subject: Local,
-    field: usize,
+    at: (Local, PlaceElem),
     ty: Type,
     payload_of: PayloadOf,
     span: Span,
@@ -381,8 +380,8 @@ pub(crate) fn bind_irrefutable_nested(
         return Ok(());
     }
     let local = match payload_of {
-        PayloadOf::Variant => read_variant_payload(ctx, subject, field, ty, span),
-        PayloadOf::Tuple => read_payload(ctx, subject, field, ty, span),
+        PayloadOf::Variant => read_variant_payload(ctx, at, ty, span),
+        PayloadOf::Tuple => read_payload(ctx, at, ty, span),
     };
     bind_pattern(ctx, nested, local, &span)
 }
@@ -407,7 +406,8 @@ fn bind_testing_tuple_elements(
             .get(position)
             .map(|ty| resolve_argument_type(ctx.type_checker, ty))
             .ok_or_else(|| unsupported_nesting(span))?;
-        let element_local = read_payload(ctx, subject, position, element_ty, span);
+        let element_local =
+            read_payload(ctx, (subject, PlaceElem::Field(position)), element_ty, span);
         test_payload(ctx, element, element_local, span, fail)?;
         bind_testing_payloads(ctx, element, element_local, span, fail)?;
     }
@@ -426,36 +426,36 @@ fn bind_testing_variant_payloads(
 ) -> Result<(), LoweringError> {
     let subject_ty = ctx.body.local_decls[subject.0].ty.clone();
     let is_some = is_option_some_pattern(ctx.type_checker, &subject_ty, parent);
-    let payload_types = if is_some {
+    let slots = if is_some {
         None
     } else {
-        variant_payload_types(ctx, parent, subject)
+        variant_payload_slots(ctx, parent, &subject_ty.kind)
     };
     for (position, payload) in payloads.iter().enumerate() {
         if !is_refutable(payload) {
             continue;
         }
-        let (field, payload_ty) = if is_some {
+        let (elem, payload_ty) = if is_some {
             let TypeKind::Option(inner) = &subject_ty.kind else {
                 return Err(unsupported_nesting(span));
             };
-            (0, inner.as_ref().clone())
+            (PlaceElem::Field(0), inner.as_ref().clone())
         } else {
-            let payload_ty = payload_types
-                .as_ref()
-                .and_then(|types| types.get(position))
-                .cloned()
-                .ok_or_else(|| unsupported_nesting(span))?;
-            (position + 1, payload_ty)
+            (slots.as_ref())
+                .and_then(|(variant, types)| {
+                    let ty = types.get(position)?;
+                    Some((payload_elem(ctx, *variant, position, ty), ty.clone()))
+                })
+                .ok_or_else(|| unsupported_nesting(span))?
         };
-        let payload_local = read_variant_payload(ctx, subject, field, payload_ty, span);
+        let payload_local = read_variant_payload(ctx, (subject, elem), payload_ty, span);
         test_payload(ctx, payload, payload_local, span, fail)?;
         bind_testing_payloads(ctx, payload, payload_local, span, fail)?;
     }
     Ok(())
 }
 
-/// Read the payload at field `field` of `subject`, a variant's, into a local
+/// Read the payload of `subject` that `elem` steps to, a variant's, into a local
 /// of its own ([`read_payload`]), recorded as a payload binding the way a
 /// name the pattern binds there is (`LoweringContext::bound_payloads`): a
 /// keeper handed a name a pattern nested in this payload binds
@@ -463,25 +463,23 @@ fn bind_testing_variant_payloads(
 /// subject through this local as through a name an inner match bound.
 fn read_variant_payload(
     ctx: &mut LoweringContext,
-    subject: Local,
-    field: usize,
+    (subject, elem): (Local, PlaceElem),
     payload_ty: Type,
     span: Span,
 ) -> Local {
-    let local = read_payload(ctx, subject, field, payload_ty, span);
+    let local = read_payload(ctx, (subject, elem.clone()), payload_ty, span);
     let mut bound = Place::new(subject);
-    bound.projection.push(PlaceElem::Field(field));
+    bound.projection.push(elem);
     ctx.bound_payloads.insert(local, bound);
     local
 }
 
-/// Read field `field` of `subject` into a local of its own, owned by the arm's
+/// Read the field of `subject` that `elem` steps to into a local of its own, owned by the arm's
 /// scope the way a bound name is, so a managed payload is retained for the
 /// reads below and released with the arm.
 fn read_payload(
     ctx: &mut LoweringContext,
-    subject: Local,
-    field: usize,
+    (subject, elem): (Local, PlaceElem),
     payload_ty: Type,
     span: Span,
 ) -> Local {
@@ -489,7 +487,7 @@ fn read_payload(
     let name = format!("$payload{}", ctx.body.local_decls.len());
     let local = ctx.push_local(name, payload_ty, span);
     let mut place = Place::new(subject);
-    place.projection.push(PlaceElem::Field(field));
+    place.projection.push(elem);
     ctx.push_statement(crate::mir::Statement {
         kind: MirStatementKind::Assign(Place::new(local), Rvalue::Use(Operand::Copy(place))),
         span,

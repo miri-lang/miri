@@ -28,7 +28,6 @@ use miri::mir::{
 use miri::pipeline::runtime_library_dir;
 use miri::runtime_fns::rt;
 use miri::type_checker::context::{StructDefinition, TypeDefinition};
-use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::HashMap;
 use std::process::Command;
@@ -150,7 +149,7 @@ fn body_of(kinds: &[TypeKind], arg_count: usize, blocks: Vec<BasicBlockData>) ->
         body.new_local(LocalDecl::new(ty(kind.clone()), span()));
     }
     body.basic_blocks.extend(blocks);
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions()));
     body
 }
 
@@ -237,7 +236,6 @@ fn backend_for(bodies: &[&Body]) -> CraneliftBackend {
     let mut backend = CraneliftBackend::new().expect("host backend");
     let facts = TypeFacts::new(
         definitions(),
-        CountedAggregates::SHIPPED,
         HashMap::new(),
         Default::default(),
         bodies.iter().copied(),

@@ -1,7 +1,6 @@
 // A copy of a struct held as its bytes takes a retain of the string among
 // them, and each of the two holders releases it at its end.
 // run: verify
-// aggregates: inline
 // expect: clean
 // declare {
 // struct Record

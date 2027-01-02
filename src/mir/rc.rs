@@ -22,42 +22,31 @@ use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types::TypeKind;
 use crate::type_checker::context::TypeDefinition;
-use crate::type_checker::value_class::{
-    holding, CountedAggregates, Holding, LayoutScope, ValueLayout,
-};
+use crate::type_checker::value_class::{holding, Holding, LayoutScope, ValueLayout};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
 /// Decides whether a value of a type is reference counted, by its value class
-/// read against the program's type table and the way the program holds its
-/// counted aggregates.
+/// read against the program's type table.
 ///
 /// A body carries one, shared with every other body lowered from the same
 /// check, and asks it at the body's own type parameters.
 #[derive(Clone)]
 pub struct RcClassifier {
     definitions: Rc<HashMap<String, TypeDefinition>>,
-    aggregates: CountedAggregates,
 }
 
 impl RcClassifier {
-    /// A classifier reading `definitions`, of a program holding its counted
-    /// aggregates as `aggregates` says.
-    pub fn new(
-        definitions: Rc<HashMap<String, TypeDefinition>>,
-        aggregates: CountedAggregates,
-    ) -> Self {
-        Self {
-            definitions,
-            aggregates,
-        }
+    /// A classifier reading `definitions`.
+    pub fn new(definitions: Rc<HashMap<String, TypeDefinition>>) -> Self {
+        Self { definitions }
     }
 
     /// What a type written in a body that leaves `type_params` open is laid
     /// out against.
     pub fn layout_scope<'s>(&'s self, type_params: &'s HashSet<String>) -> LayoutScope<'s> {
-        LayoutScope::new(&self.definitions, self.aggregates, type_params)
+        LayoutScope::new(&self.definitions, type_params)
     }
 
     /// Whether releasing the last reference to a `type_name` runs a
@@ -116,19 +105,17 @@ impl fmt::Debug for RcClassifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RcClassifier")
             .field("definitions", &self.definitions.len())
-            .field("aggregates", &self.aggregates)
             .finish()
     }
 }
 
-/// Two classifiers are equal when they hold aggregates alike and read one
-/// table, or both read an empty one. Type definitions have no equality of their own, so two copies
-/// of one program's table are told apart.
+/// Two classifiers are equal when they read one table, or both read an empty
+/// one. Type definitions have no equality of their own, so two copies of one
+/// program's table are told apart.
 impl PartialEq for RcClassifier {
     fn eq(&self, other: &Self) -> bool {
-        self.aggregates == other.aggregates
-            && (Rc::ptr_eq(&self.definitions, &other.definitions)
-                || (self.definitions.is_empty() && other.definitions.is_empty()))
+        Rc::ptr_eq(&self.definitions, &other.definitions)
+            || (self.definitions.is_empty() && other.definitions.is_empty())
     }
 }
 

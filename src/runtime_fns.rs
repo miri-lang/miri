@@ -238,6 +238,9 @@ pub mod rt {
     pub const MAP_VALUE_AT: &str = "miri_rt_map_value_at";
     /// Compiler-internal: bounds-checked map lookup, not declared in stdlib.
     pub const MAP_GET_CHECKED: &str = "miri_rt_map_get_checked";
+    /// Compiler-internal: writes an entry's own value back once it is changed,
+    /// not declared in stdlib.
+    pub const MAP_PUT_BACK: &str = "miri_rt_map_put_back";
     /// Compiler-internal: registers the value drop function, not in stdlib.
     pub const MAP_SET_VAL_DROP_FN: &str = "miri_rt_map_set_val_drop_fn";
     /// Compiler-internal: registers the key drop function, not in stdlib.
@@ -604,6 +607,7 @@ pub mod rt {
         MAP_CLONE,
         MAP_COW,
         MAP_GET_CHECKED,
+        MAP_PUT_BACK,
         MAP_SET_VAL_DROP_FN,
         MAP_SET_KEY_DROP_FN,
         MAP_SET_VAL_CLONE_FN,

@@ -392,6 +392,15 @@ fn a_loop_walking_a_list_through_a_map_entry_changes_no_walked_place() {
     assert_eq!(messages(&body), Vec::<String>::new(), "{body}");
 }
 
+/// The list walked lies in a struct the map holds in place: making it the
+/// entry's own before the loop writes it puts the struct back into the map.
+#[test]
+fn a_loop_walking_a_list_in_a_struct_a_map_holds_changes_no_walked_place() {
+    let body = main_of("use system.collections.list\nstruct Q\n    xs [int]\nfn main()\n    var m = {\"a\": Q(xs: List([1, 2]))}\n    for k, v in m\n        for x in v.xs\n            x *= 2\n    println(f\"{m['a'].xs[0]}\")\n");
+    assert_eq!(walking_indexes(&body).len(), 1, "{body}");
+    assert_eq!(messages(&body), Vec::<String>::new(), "{body}");
+}
+
 #[test]
 fn storing_another_list_under_the_walked_entry_is_flagged() {
     // Any value but a copy of the entry itself replaces the list walked.

@@ -44,9 +44,9 @@ use miri_runtime_core::{
 use miri_runtime_core::{
     miri_rt_map_clear, miri_rt_map_clone_element, miri_rt_map_contains_key,
     miri_rt_map_decref_element, miri_rt_map_free, miri_rt_map_get, miri_rt_map_get_checked,
-    miri_rt_map_is_empty, miri_rt_map_key_at, miri_rt_map_len, miri_rt_map_new, miri_rt_map_remove,
-    miri_rt_map_set, miri_rt_map_set_key_drop_fn, miri_rt_map_set_val_drop_fn,
-    miri_rt_map_value_at,
+    miri_rt_map_is_empty, miri_rt_map_key_at, miri_rt_map_len, miri_rt_map_new,
+    miri_rt_map_put_back, miri_rt_map_remove, miri_rt_map_set, miri_rt_map_set_key_drop_fn,
+    miri_rt_map_set_val_drop_fn, miri_rt_map_value_at,
 };
 
 // String
@@ -480,6 +480,9 @@ fn test_map_ffi_abi() {
             read(&|out| miri_rt_map_get_checked(map, word(&2), W, out, W)),
             200
         );
+        miri_rt_map_put_back(map, word(&2), W, word(&201), W);
+        assert_eq!(read(&|out| miri_rt_map_get(map, word(&2), W, out, W)), 201);
+        miri_rt_map_put_back(map, word(&2), W, word(&200), W);
 
         assert_eq!(miri_rt_map_contains_key(map, word(&1), W), 1);
         assert_eq!(miri_rt_map_contains_key(map, word(&99), W), 0);

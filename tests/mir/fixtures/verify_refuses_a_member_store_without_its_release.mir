@@ -1,0 +1,23 @@
+// A struct held as its bytes whose string is replaced: with no release
+// before the store, nothing ever frees the string the field held.
+// run: verify
+// expect: finding: bb0 stores over `_1.0`, a counted member of a value held as its bytes, without releasing what it held, which is then never freed
+// declare {
+// struct Record
+//     name String
+//     count int
+// }
+body "rename" cpu args 2 source 0 {
+  signature {
+    out [1, 0]
+  }
+  let _0: int
+  let _1: Record name "r" user
+  let _2: string name "s" user
+  bb0: {
+    incref _2;
+    _1.0 := use copy _2;
+    _0 = use const i64 0: int;
+    return
+  }
+}

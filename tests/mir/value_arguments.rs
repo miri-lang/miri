@@ -19,7 +19,6 @@ use miri::mir::{
     TerminatorKind,
 };
 use miri::runtime_fns::rt;
-use miri::type_checker::value_class::CountedAggregates;
 use std::collections::HashSet;
 
 /// The position and reason of every argument of `kind`'s call that needs a
@@ -188,13 +187,13 @@ fn a_copied_value_argument_needs_no_further_copy() {
 
 /// The locals whose storage ends in each block of a caller handing `_1`, a
 /// string beside an `int`, to a call that also writes it `out`, once the copy
-/// pass ran, in a program holding such a tuple as `aggregates` says.
-fn ends_after_copying(aggregates: CountedAggregates) -> Vec<Vec<Local>> {
+/// pass ran.
+fn ends_after_copying() -> Vec<Vec<Local>> {
     let labelled = TypeKind::Tuple(vec![type_expr(TypeKind::String), type_expr(TypeKind::Int)]);
     let modes = vec![ArgMode::Out, ArgMode::Borrowed];
     let handing = call(vec![copy(1), copy(1)], modes, place(0));
     let mut body = body_over(&[TypeKind::Int, labelled], 0, block(Vec::new(), handing));
-    body.rc_classifier = RcClassifier::new(Default::default(), aggregates);
+    body.rc_classifier = RcClassifier::new(Default::default());
     copy_value_arguments(&mut body);
     (body.basic_blocks.iter())
         .map(|data| {
@@ -209,14 +208,10 @@ fn ends_after_copying(aggregates: CountedAggregates) -> Vec<Vec<Local>> {
 }
 
 /// A copy made for a call owns the counted members among its bytes, so it
-/// ends where the call returns, where reference counting releases them; a
-/// counted block is handed over as the word it is and copied by nothing.
+/// ends where the call returns, where reference counting releases them.
 #[test]
 fn an_argument_copy_with_counted_members_ends_where_its_call_returns() {
-    let inline = ends_after_copying(CountedAggregates::Inline);
-    assert_eq!(inline, vec![vec![], vec![Local(2)]]);
-    let blocks = ends_after_copying(CountedAggregates::Blocks);
-    assert_eq!(blocks, vec![vec![], vec![]]);
+    assert_eq!(ends_after_copying(), vec![vec![], vec![Local(2)]]);
 }
 
 fn params(locals: &[usize]) -> HashSet<Local> {

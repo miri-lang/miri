@@ -225,6 +225,156 @@ fn main()
     assert_heap_guard_output(&source, expected);
 }
 
+/// A struct, a tuple and an optional of either carry their strings, lists and
+/// instances across, wherever they live: a variable, a list element, a value
+/// taken out of a map and stored back. A copy made before keeps what it held,
+/// and a write after the exchange reaches one name alone.
+#[test]
+fn aggregates_holding_strings_lists_and_instances_exchange_wherever_they_live() {
+    let source = r#"
+use system.io
+use system.memory
+use system.collections.list
+
+class Counter
+    var n int
+
+struct Entry
+    name String
+    marks [int]
+    counter Counter
+
+fn entry(n int) Entry
+    Entry(name: f"e{n}", marks: List([n, n * 10]), counter: Counter(n: n))
+
+fn show(e Entry) String
+    f"{e.name}:{e.marks.length()}:{e.marks[1]}:{e.counter.n}"
+
+fn name_of(e Entry?) String
+    match e
+        Some(x): show(x)
+        None: "none"
+
+fn main()
+    var a = entry(1)
+    var b = entry(2)
+    let kept = a
+    swap(out a, out b)
+    a.marks.push(7)
+    a.name = "x" + a.name
+    println(f"{show(a)} {show(b)} {show(kept)} {a.marks.length()}")
+    var s = (f"l{1}", List([1]), 3)
+    var t = (f"m{2}", List([4, 5]), 6)
+    swap(out s, out t)
+    println(f"{s.0} {s.1.length()} {s.2} {t.0} {t.1.length()} {t.2}")
+    var some Entry? = entry(3)
+    var none Entry? = None
+    swap(out some, out none)
+    println(f"{name_of(some)} {name_of(none)}")
+    var pair (String, int)? = (f"p{1}", 1)
+    var gone (String, int)? = None
+    swap(out pair, out gone)
+    println(f"{pair == None} {gone == (f'p{1}', 1)}")
+    var all = List([entry(4), entry(5)])
+    let before = all
+    var spare = entry(6)
+    swap(out all[1], out spare)
+    println(f"{show(all[0])} {show(all[1])} {show(spare)} {show(before[1])}")
+    var m = {"k": entry(7)}
+    let old = m
+    var taken = m["k"]
+    swap(out taken, out spare)
+    m["k"] = taken
+    println(f"{show(m['k'])} {show(spare)} {show(old['k'])}")
+"#;
+    let expected = "xe2:3:20:2 e1:2:10:1 e1:2:10:1 3\n\
+                    m2 2 6 l1 1 3\n\
+                    none e3:2:30:3\n\
+                    true true\n\
+                    e4:2:40:4 e6:2:60:6 e5:2:50:5 e5:2:50:5\n\
+                    e5:2:50:5 e7:2:70:7 e7:2:70:7";
+    assert_hook_check_output(source, expected);
+    assert_heap_guard_output(source, expected);
+}
+
+/// A resource inside a struct, a tuple, an optional, a list element or an
+/// instance's field moves with the value holding it and closes once, where its
+/// new owner ends or is replaced.
+#[test]
+fn aggregates_holding_a_resource_exchange_and_each_closes_once() {
+    let source = r#"
+use system.io
+use system.memory
+use system.collections.list
+
+class Conn
+    var id int
+
+    fn drop(self)
+        println(f"closed {self.id}")
+
+struct Held
+    name String
+    conn Conn
+
+fn held(n int) Held
+    Held(name: f"h{n}", conn: Conn(id: n))
+
+class Holder
+    var slot Held
+
+fn id_of(h Held?) int
+    match h
+        Some(x): x.conn.id
+        None: 0
+
+fn structs()
+    var a = held(1)
+    var b = held(2)
+    swap(out a, out b)
+    println(f"{a.name} {a.conn.id} {b.name} {b.conn.id}")
+    a = held(3)
+    println("structs end")
+
+fn tuples()
+    var s = (Conn(id: 4), f"s{4}")
+    var t = (Conn(id: 5), f"t{5}")
+    swap(out s, out t)
+    println(f"{s.0.id} {s.1} {t.0.id} {t.1}")
+
+fn optionals()
+    var some Held? = held(6)
+    var none Held? = None
+    swap(out some, out none)
+    println(f"{id_of(some)} {id_of(none)}")
+    some = held(7)
+    println("optionals end")
+
+fn places()
+    var all = List<Held>()
+    all.push(held(8))
+    all.push(held(9))
+    var spare = held(10)
+    swap(out all[1], out spare)
+    println(f"{all[0].conn.id} {all[1].conn.id} {spare.conn.id}")
+    var h = Holder(slot: held(11))
+    swap(out h.slot, out spare)
+    println(f"{h.slot.conn.id} {spare.conn.id}")
+
+fn main()
+    structs()
+    tuples()
+    optionals()
+    places()
+"#;
+    let expected = "h2 2 h1 1\nclosed 2\nstructs end\nclosed 1\nclosed 3\n\
+                    5 t5 4 s4\nclosed 4\nclosed 5\n\
+                    0 6\noptionals end\nclosed 6\nclosed 7\n\
+                    8 10 9\n9 11\nclosed 9\nclosed 11\nclosed 8\nclosed 10";
+    assert_hook_check_output(source, expected);
+    assert_heap_guard_output(source, expected);
+}
+
 /// A swap in a loop, as a host double buffer is written.
 #[test]
 fn a_host_double_buffer_advances_through_swap() {

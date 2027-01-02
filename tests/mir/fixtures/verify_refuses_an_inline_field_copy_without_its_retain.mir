@@ -2,7 +2,6 @@
 // then released: with no retain before the copy, the release takes the
 // string away from the instance.
 // run: verify
-// aggregates: inline
 // expect: finding: holds a copy of `_1.0`, made in bb0 with no retain of the counted members among its bytes, and releases them, so each is released twice
 // declare {
 // struct Record

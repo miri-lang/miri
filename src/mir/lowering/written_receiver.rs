@@ -22,7 +22,9 @@ use crate::error::syntax::Span;
 use crate::mir::Operand;
 
 use super::context::NameBinding;
-use super::expression::unshare::{lower_written_path, LoweredPath, TemporaryRoot};
+use super::expression::unshare::{
+    lower_written_path, EntryWriteBack, LoweredPath, TemporaryRoot, WriteInto,
+};
 use super::method_dispatch::emit_cow_check;
 use super::{lower_expression, LoweringContext};
 use crate::mir::compiler_intrinsics::Intrinsic;
@@ -58,16 +60,36 @@ impl PendingReceiver<'_> {
     /// Makes the receiver the write's own and answers the operand the write
     /// goes through. Called right before the write, after every other
     /// operand is lowered.
+    ///
+    /// The receiver is a collection, which every such write changes in the
+    /// block the operand refers to: the operand's own place keeps its value.
     pub(crate) fn make_own(self, ctx: &mut LoweringContext) -> Result<Operand, LoweringError> {
         match self.form {
-            PendingForm::Path(path) => {
-                let written = path.make_own(ctx, self.obj)?;
-                Ok(Operand::Copy(written.place))
-            }
+            PendingForm::Path(path) => (path.make_own_referring(ctx, self.obj)).map(Operand::Copy),
             PendingForm::Value(operand, Some((ty, cow))) => {
                 emit_cow_check(ctx, operand, &ty, cow, self.span)
             }
             PendingForm::Value(operand, None) => Ok(operand),
+        }
+    }
+
+    /// [`Self::make_own`] for a call that may put another value in the
+    /// operand's own place ([`lend_restored_receiver`]): the operand, with the
+    /// map's entry to put back once the call has returned and the place is
+    /// restored.
+    ///
+    /// [`lend_restored_receiver`]: super::method_dispatch::lend_restored_receiver
+    fn make_own_slot(
+        self,
+        ctx: &mut LoweringContext,
+    ) -> Result<(Operand, Option<EntryWriteBack>), LoweringError> {
+        match self.form {
+            PendingForm::Path(path) => {
+                let written = path.make_own(ctx, self.obj, WriteInto::Slot)?;
+                let (place, write_back) = written.into_parts();
+                Ok((Operand::Copy(place), write_back))
+            }
+            PendingForm::Value(..) => self.make_own(ctx).map(|operand| (operand, None)),
         }
     }
 }
@@ -87,6 +109,18 @@ impl Receiver<'_> {
         match self {
             Receiver::Ready(operand) => Ok(operand),
             Receiver::Pending(pending) => pending.make_own(ctx),
+        }
+    }
+
+    /// The operand a call that may put another value in the receiver's place
+    /// goes through ([`PendingReceiver::make_own_slot`]).
+    pub(crate) fn make_own_slot(
+        self,
+        ctx: &mut LoweringContext,
+    ) -> Result<(Operand, Option<EntryWriteBack>), LoweringError> {
+        match self {
+            Receiver::Ready(operand) => Ok((operand, None)),
+            Receiver::Pending(pending) => pending.make_own_slot(ctx),
         }
     }
 }

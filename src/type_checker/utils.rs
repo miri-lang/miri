@@ -188,11 +188,12 @@ pub fn runs_drop_hook(
 
 /// Whether consuming a value of `kind` hands its reference on: an optional
 /// one when its payload does, else its type runs a drop hook of its own, or
-/// it is a resource ([`ResourceTypes`]) held as a counted block its holder
-/// gives up whole: at a trait, at a class another class extends, or a list,
-/// set or map holding a resource. The one predicate both the consumption check and
-/// the owned parameters ([`super::kept_parameters`]) read. `resources`
-/// are the resources decided over `type_definitions`.
+/// it is a resource ([`ResourceTypes`]) its holder gives up whole: a counted
+/// block held at a trait, at a class another class extends, or a list, set or
+/// map holding a resource; or a struct or tuple holding one, whose copy would
+/// give the resource among its members a second holder. The one predicate both
+/// the consumption check and the owned parameters ([`super::kept_parameters`])
+/// read. `resources` are the resources decided over `type_definitions`.
 pub(crate) fn hands_on_a_reference(
     kind: &TypeKind,
     type_definitions: &std::collections::HashMap<String, TypeDefinition>,
@@ -210,7 +211,13 @@ pub(crate) fn hands_on_a_reference(
         kind.as_builtin_collection(),
         Some(BuiltinCollectionKind::List | BuiltinCollectionKind::Set | BuiltinCollectionKind::Map)
     );
-    if resources.holds(kind) && (is_held_at_a_supertype() || is_growable_collection) {
+    let is_aggregate = || {
+        matches!(kind, TypeKind::Tuple(_))
+            || matches!(kind, TypeKind::Custom(name, _)
+                if matches!(type_definitions.get(name), Some(TypeDefinition::Struct(_))))
+    };
+    let is_given_up_whole = || is_growable_collection || is_held_at_a_supertype() || is_aggregate();
+    if resources.holds(kind) && is_given_up_whole() {
         return true;
     }
     runs_drop_hook(kind, type_definitions)

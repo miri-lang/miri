@@ -22,7 +22,9 @@ use crate::codegen::cranelift::value_locals::{
     load_at, repr_scalar_members, scalar_type, store_at, zero_scalar, ValueBuild,
 };
 use crate::error::CodegenError;
-use crate::mir::type_facts::{FieldRepr, LayoutShape, ScalarKind, TypeDefinition, ValueLayout};
+use crate::mir::type_facts::{
+    slot_release, FieldRepr, LayoutShape, ScalarKind, SlotRelease, TypeDefinition, ValueLayout,
+};
 use crate::mir::{Local, Operand, PlaceElem};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{types as cl_types, InstBuilder, Value};
@@ -183,7 +185,10 @@ pub(crate) fn member_read_as<'l>(
     let is_read_as = |member: &&FieldRepr| match member {
         FieldRepr::Value(layout) => held.as_ref() == Some(layout),
         FieldRepr::Scalar(scalar) => held.is_none() && scalar_type(*scalar) == loaded,
-        FieldRepr::Counted | FieldRepr::OptionTag | FieldRepr::Overlay(_) => false,
+        FieldRepr::Counted => {
+            slot_release(&expected.kind, type_ctx.layout_scope()) == SlotRelease::Word
+        }
+        FieldRepr::OptionTag | FieldRepr::Overlay(_) => false,
     };
     members.iter().find(is_read_as).ok_or_else(|| {
         CodegenError::Internal(format!(

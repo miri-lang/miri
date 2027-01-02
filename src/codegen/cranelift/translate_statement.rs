@@ -9,6 +9,7 @@ use crate::codegen::cranelift::collection_header::{
     count_offset, emit_count_is_immortal, header_offset, load_trusted_header_word,
 };
 use crate::codegen::cranelift::inline_strings::Append;
+use crate::codegen::cranelift::rc::MembersAt;
 use crate::codegen::cranelift::translator::{
     CallSite, ElementShape, FunctionTranslator, ModuleCtx, RuntimeChecks, TypeCtx,
 };
@@ -24,7 +25,7 @@ use crate::mir::representation::{out_handover, OutHandover, Representation};
 use crate::mir::symbol::Symbol;
 use crate::mir::terminator::taken_places;
 use crate::mir::type_facts::payload_layout::variant_field_kind;
-use crate::mir::type_facts::{ElementCallback, ElementCallbacks};
+use crate::mir::type_facts::{slot_release, ElementCallback, ElementCallbacks, SlotRelease};
 use crate::mir::value_arguments::call_written_roots;
 use crate::mir::{
     arg_mode, AggregateKind, ArgMode, BasicBlock, Body, Local, Operand, Place, PlaceElem, Rvalue,
@@ -150,15 +151,12 @@ impl<'a> FunctionTranslator<'a> {
     ) -> Result<(), CodegenError> {
         match &stmt.kind {
             StatementKind::IncRef(place) => {
-                Self::refuse_count_of_value(place, "IncRef", type_ctx)?;
                 Self::translate_inc_ref(builder, ctx, place, locals, type_ctx)
             }
             StatementKind::DecRef(place) => {
-                Self::refuse_count_of_value(place, "DecRef", type_ctx)?;
                 Self::translate_dec_ref(builder, ctx, place, locals, type_ctx)
             }
             StatementKind::Dealloc(place) => {
-                Self::refuse_count_of_value(place, "Dealloc", type_ctx)?;
                 Self::translate_dealloc(builder, ctx, place, locals, type_ctx)
             }
             StatementKind::Assign(place, rvalue) | StatementKind::Reassign(place, rvalue) => {
@@ -175,9 +173,8 @@ impl<'a> FunctionTranslator<'a> {
         }
     }
 
-    /// `StatementKind::IncRef`: bump the RC slot at `payload - ptr_size`,
-    /// unless the pointer is null (uninitialized local) or the high bit of
-    /// the RC is set (immortal/constant object).
+    /// `StatementKind::IncRef`: retain the block `place` names, or each
+    /// counted member of the value whose bytes it holds.
     fn translate_inc_ref(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -185,51 +182,21 @@ impl<'a> FunctionTranslator<'a> {
         locals: &HashMap<Local, Variable>,
         type_ctx: &TypeCtx,
     ) -> Result<(), CodegenError> {
-        let ptr_type = type_ctx.ptr_type;
-        let ptr = Self::read_place(builder, ctx, place, locals, type_ctx, None)?;
-
-        let null = builder.ins().iconst(ptr_type, 0);
-        let is_null = builder.ins().icmp(IntCC::Equal, ptr, null);
-        let rc_block = builder.create_block();
-        let merge_block = builder.create_block();
-        builder.ins().brif(is_null, merge_block, &[], rc_block, &[]);
-
-        builder.switch_to_block(rc_block);
-        let header_ptr = builder.ins().iadd_imm_s(ptr, count_offset(ptr_type));
-        let rc = builder
-            .ins()
-            .load(ptr_type, MemFlagsData::new(), header_ptr, 0);
-
-        let is_immortal = emit_count_is_immortal(builder, rc);
-        let then_block = builder.create_block();
-        builder
-            .ins()
-            .brif(is_immortal, merge_block, &[], then_block, &[]);
-
-        builder.switch_to_block(then_block);
-        let new_rc = builder.ins().iadd_imm_s(rc, 1);
-        builder
-            .ins()
-            .store(MemFlagsData::new(), new_rc, header_ptr, 0);
-        Self::emit_rc_stats_hook(builder, ctx, rt::RC_STATS_DUP)?;
-        Self::emit_retain_check(builder, ctx, ptr)?;
-        builder.ins().jump(merge_block, &[]);
-
-        builder.seal_block(rc_block);
-        builder.seal_block(then_block);
-        builder.switch_to_block(merge_block);
-        builder.seal_block(merge_block);
-        Ok(())
+        let (kind, counted) = Self::counted_as(place, "IncRef", type_ctx)?;
+        let held = Self::read_place(builder, ctx, place, locals, type_ctx, None)?;
+        match counted {
+            SlotRelease::Members => {
+                Self::emit_members_retain(builder, ctx, (held, 0), &kind, type_ctx.layout())
+            }
+            SlotRelease::Word | SlotRelease::Nothing => {
+                Self::emit_incref_value(builder, ctx, held, type_ctx.ptr_type)
+            }
+        }
     }
 
-    /// `StatementKind::DecRef`: decrement RC; when it reaches zero, run
-    /// `emit_type_drop` for the resolved place kind. Skips null pointers
-    /// (uninitialized) and immortal objects (high RC bit set).
-    ///
-    /// Delegates to `emit_decref_value`, which carries the canonical
-    /// null-guard / immortal-guard / decrement / zero-check chain. The
-    /// only place-specific work is resolving the projected type kind and
-    /// reading the pointer value.
+    /// `StatementKind::DecRef`: release the block `place` names, freeing it at
+    /// its last reference, or each counted member of the value whose bytes
+    /// the place holds.
     fn translate_dec_ref(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -237,9 +204,16 @@ impl<'a> FunctionTranslator<'a> {
         locals: &HashMap<Local, Variable>,
         type_ctx: &TypeCtx,
     ) -> Result<(), CodegenError> {
-        let place_kind = Self::resolve_projected_type_kind(place, type_ctx)?;
-        let ptr = Self::read_place(builder, ctx, place, locals, type_ctx, None)?;
-        Self::emit_decref_value(builder, ctx, &place_kind, ptr, type_ctx.layout())
+        let (kind, counted) = Self::counted_as(place, "DecRef", type_ctx)?;
+        let held = Self::read_place(builder, ctx, place, locals, type_ctx, None)?;
+        match counted {
+            SlotRelease::Members => {
+                Self::emit_members_release(builder, ctx, (held, 0), &kind, type_ctx.layout())
+            }
+            SlotRelease::Word | SlotRelease::Nothing => {
+                Self::emit_decref_value(builder, ctx, &kind, held, type_ctx.layout())
+            }
+        }
     }
 
     /// `StatementKind::Dealloc`: unconditional cleanup — the caller has
@@ -253,7 +227,15 @@ impl<'a> FunctionTranslator<'a> {
         type_ctx: &TypeCtx,
     ) -> Result<(), CodegenError> {
         let ptr_type = type_ctx.ptr_type;
-        let place_kind_cow = Self::resolve_projected_type_kind(place, type_ctx)?;
+        let (place_kind, counted) = Self::counted_as(place, "Dealloc", type_ctx)?;
+        match counted {
+            SlotRelease::Word => {}
+            SlotRelease::Members | SlotRelease::Nothing => {
+                return Err(CodegenError::Internal(format!(
+                    "Dealloc of `{place}`, which names no block"
+                )))
+            }
+        }
         let ptr = Self::read_place(builder, ctx, place, locals, type_ctx, None)?;
 
         let null = builder.ins().iconst(ptr_type, 0);
@@ -282,7 +264,7 @@ impl<'a> FunctionTranslator<'a> {
         Self::emit_type_drop(
             builder,
             ctx,
-            &place_kind_cow,
+            &place_kind,
             ptr,
             header_ptr,
             type_ctx.layout(),
@@ -446,6 +428,13 @@ impl<'a> FunctionTranslator<'a> {
             CodegenError::Internal(format!("`{place}` holds no value as its bytes"))
         })?;
         let address = Self::slot_address(builder, ctx, place, locals, type_ctx)?;
+        // A field's old value is released by the statement that owns its
+        // count; an element's is released by the write replacing it, as one
+        // held as a word is.
+        if matches!(place.projection.last(), Some(PlaceElem::Index(_, _))) {
+            let at = (address, 0);
+            Self::release_replaced_element(builder, ctx, at, &dest_ty.kind, type_ctx)?;
+        }
         let target = ValueBuild {
             address,
             layout: &layout,
@@ -459,6 +448,23 @@ impl<'a> FunctionTranslator<'a> {
             type_ctx,
             Some(dest_ty),
         )
+    }
+
+    /// Release the counted members of the element of `kind` held as its bytes
+    /// at `at`, which a write is about to replace.
+    fn release_replaced_element(
+        builder: &mut FunctionBuilder,
+        ctx: &mut ModuleCtx,
+        at: MembersAt,
+        kind: &TypeKind,
+        type_ctx: &TypeCtx,
+    ) -> Result<(), CodegenError> {
+        match slot_release(kind, type_ctx.layout_scope()) {
+            SlotRelease::Members => {
+                Self::emit_members_release(builder, ctx, at, kind, type_ctx.layout())
+            }
+            SlotRelease::Word | SlotRelease::Nothing => Ok(()),
+        }
     }
 
     /// Refuses an assignment that moves an optional's word into an optional laid

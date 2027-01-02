@@ -223,7 +223,7 @@ impl Machine<'_> {
 
     /// Where field `index` of the value of type `ty` held at `address` is
     /// held.
-    fn field_address(
+    pub(super) fn field_address(
         &self,
         body: &Body,
         (address, ty): (u64, &Type),

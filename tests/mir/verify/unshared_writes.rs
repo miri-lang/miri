@@ -30,7 +30,6 @@ use miri::runtime_fns::rt;
 use miri::type_checker::context::{
     ClassDefinition, EnumDefinition, FieldInfo, StructDefinition, TypeDefinition,
 };
-use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -58,12 +57,17 @@ fn list() -> TypeKind {
     list_of(int())
 }
 
-/// `([int], int)`.
-fn list_pair() -> TypeKind {
-    TypeKind::Tuple(vec![type_expr(list()), type_expr(int())])
+/// Sixteen ints: beside a list they make a value too large to hold in place.
+fn sixteen_ints() -> TypeKind {
+    TypeKind::Tuple(vec![type_expr(int()); 16])
 }
 
-/// `Map<int, ([int], int)>`.
+/// `([int], <sixteen ints>)`, a tuple held as one counted block.
+fn list_pair() -> TypeKind {
+    TypeKind::Tuple(vec![type_expr(list()), type_expr(sixteen_ints())])
+}
+
+/// `Map<int, ([int], <sixteen ints>)>`.
 fn map_of_pairs() -> TypeKind {
     TypeKind::Map(Box::new(type_expr(int())), Box::new(type_expr(list_pair())))
 }
@@ -77,9 +81,16 @@ fn array() -> TypeKind {
     TypeKind::Array(Box::new(type_expr(int())), Box::new(size))
 }
 
-/// `struct Bag` holding one list of ints.
+/// `struct Bag` holding one list of ints beside sixteen ints: one counted
+/// block.
 fn bag() -> TypeKind {
     TypeKind::Custom("Bag".to_string(), None)
+}
+
+/// `struct Pouch` holding one list of ints: the list's pointer, held in
+/// place.
+fn pouch() -> TypeKind {
+    TypeKind::Custom("Pouch".to_string(), None)
 }
 
 /// `class Crate` holding one list of ints.
@@ -93,11 +104,19 @@ fn hooked() -> TypeKind {
 }
 
 fn definitions() -> HashMap<String, TypeDefinition> {
-    let bag = StructDefinition {
-        fields: vec![("items".to_string(), ty(list()), MemberVisibility::Public)],
+    let items = ("items".to_string(), ty(list()), MemberVisibility::Public);
+    let wide = (
+        "wide".to_string(),
+        ty(sixteen_ints()),
+        MemberVisibility::Public,
+    );
+    let struct_of = |fields| StructDefinition {
+        fields,
         generics: None,
         module: "test".to_string(),
     };
+    let pouch = struct_of(vec![items.clone()]);
+    let bag = struct_of(vec![items, wide]);
     let items = FieldInfo {
         ty: ty(list()),
         mutable: true,
@@ -132,6 +151,7 @@ fn definitions() -> HashMap<String, TypeDefinition> {
     };
     HashMap::from([
         ("Bag".to_string(), TypeDefinition::Struct(bag)),
+        ("Pouch".to_string(), TypeDefinition::Struct(pouch)),
         ("Crate".to_string(), TypeDefinition::Class(crate_class)),
         ("Label".to_string(), TypeDefinition::Enum(label)),
     ])
@@ -144,7 +164,7 @@ fn body_of(kinds: &[TypeKind], arg_count: usize, blocks: Vec<BasicBlockData>) ->
         body.new_local(LocalDecl::new(ty(kind.clone()), span()));
     }
     body.basic_blocks = blocks;
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions()), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions()));
     body
 }
 
@@ -544,7 +564,7 @@ fn checked_field_then_pushed(no: usize, yes: usize, before_write: Vec<Statement>
         returning(Vec::new()),
         block(Vec::new(), branch(7, 8, 7)),
         block(
-            rebuilt_holder(1, AggregateKind::Struct(ty(bag())), &[0], 8),
+            rebuilt_holder(1, AggregateKind::Struct(ty(bag())), &[0, 1], 8),
             goto(8),
         ),
         block(
@@ -576,6 +596,18 @@ fn a_field_written_while_the_struct_holding_it_may_be_shared_is_flagged() {
         message.contains("`_1.0`") && message.contains("`_1`, which holds it"),
         "{message}"
     );
+}
+
+/// The same struct held in place is the parameter's own bytes, which no
+/// other name holds: only the list in it can be shared.
+#[test]
+fn a_field_of_a_struct_held_in_place_needs_no_check_of_the_struct() {
+    let mut body = checked_field_then_pushed(3, 2, Vec::new());
+    body.basic_blocks[7].statements.clear();
+    for held in [1, 8] {
+        body.local_decls[held].ty = ty(pouch());
+    }
+    assert_clean(&body);
 }
 
 #[test]
@@ -1624,11 +1656,14 @@ fn an_element_stored_through_a_rebuilt_tuple_copied_before_its_move_is_flagged()
 }
 
 /// The lowered `main` of a program writing, by an element store and by a
-/// push, the list held in a tuple that a second binding shares.
+/// push, the list held in a tuple that a second binding shares. The tuple is
+/// too large to hold in place, so the two bindings share one block.
 fn shared_tuple_written() -> (Body, OwnershipFacts) {
     main_of(
         "use system.io\nuse system.collections.list\n\nfn main()\n    \
-         var a = List([1, 2, 3])\n    var t = (a, 1)\n    var u = t\n    \
+         var a = List([1, 2, 3])\n    \
+         let wide = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)\n    \
+         var t = (a, wide)\n    var u = t\n    \
          t.0[0] = 100\n    t.0.push(9)\n    \
          println(f\"{a[0]} {t.0[0]} {u.0[0]} {t.0.length()} {u.0.length()}\")\n",
     )
@@ -1701,8 +1736,9 @@ fn a_write_into_a_list_in_a_shared_tuple_needs_the_tuple_copied_first() {
 fn a_write_into_a_list_in_a_tuple_held_by_a_map_needs_the_entry_checked() {
     let (body, ownership) = main_of(
         "use system.io\nuse system.collections.list\nuse system.collections.map\n\n\
-         fn main()\n    var a = List([1, 2, 3])\n    var m = Map<String, ([int], int)>()\n    \
-         m.set(\"k\", (a, 1))\n    var keep = m[\"k\"]\n    m[\"k\"].0.push(9)\n    \
+         fn wide() (int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int)\n    \
+         (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)\n\n\
+         fn main()\n    var a = List([1, 2, 3])\n    var m = {\"k\": (a, wide())}\n    var keep = m[\"k\"]\n    m[\"k\"].0.push(9)\n    \
          println(f\"{a.length()} {keep.0.length()} {m['k'].0.length()}\")\n",
     );
     let intact = verify_unshared_writes(&body, &ownership);

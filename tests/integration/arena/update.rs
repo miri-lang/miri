@@ -68,3 +68,47 @@ fn main()
     assert_hook_check_output(source, expected);
     assert_heap_guard_output(source, expected);
 }
+
+/// A struct or tuple element is changed in place member by member, or replaced
+/// whole: the resource it holds stays the arena's, or closes at the write.
+#[test]
+fn an_update_changes_the_members_an_element_holds() {
+    let source = r#"
+use system.io
+use system.collections.arena
+use system.collections.list
+
+class Conn
+    var id int
+
+    fn drop(self)
+        println(f"closed {self.id}")
+
+struct Held
+    name String
+    marks [int]
+    conn Conn
+
+fn main()
+    var nodes = Arena<Held>()
+    let a = nodes.insert(Held(name: f"n{1}", marks: List([1]), conn: Conn(id: 1)))
+    let b = nodes.insert(Held(name: f"n{2}", marks: List([2, 3]), conn: Conn(id: 2)))
+    if not nodes.update(a, fn(h out Held): h.marks.push(5)): println("stale")
+    if not nodes.update(a, fn(h out Held): h.name = h.name + "!"): println("stale")
+    if not nodes.update(b, fn(h out Held): h.conn = Conn(id: 3)): println("stale")
+    if not nodes.update(b, fn(h out Held): h = Held(name: f"n{4}", marks: List([6]), conn: Conn(id: 4))): println("stale")
+    match nodes.remove(a)
+        Some(h): println(f"{h.name} {h.marks.length()} {h.conn.id}")
+        None: println("none")
+    var pairs = Arena<(String, [int])>()
+    let c = pairs.insert((f"t{1}", List([1, 2])))
+    if not pairs.update(c, fn(p out (String, [int])): p = (p.0 + "+", List([9]))): println("stale")
+    match pairs.get(c)
+        Some(p): println(f"{p.0} {p.1[0]}")
+        None: println("none")
+    println("end")
+"#;
+    let expected = "closed 2\nclosed 3\nn1! 2 1\nclosed 1\nt1+ 9\nend\nclosed 4";
+    assert_hook_check_output(source, expected);
+    assert_heap_guard_output(source, expected);
+}

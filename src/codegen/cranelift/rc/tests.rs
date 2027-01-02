@@ -8,7 +8,6 @@ use super::*;
 use crate::ast::types::Type;
 use crate::ast::MemberVisibility;
 use crate::mir::dispatch::VtableFills;
-use crate::mir::type_facts::CountedAggregates;
 use crate::mir::type_facts::{ClassDefinition, FieldInfo};
 use cranelift_module::{default_libcall_names, Module};
 use cranelift_object::ObjectBuilder;
@@ -47,13 +46,7 @@ fn class(name: &str, field: TypeKind) -> (String, TypeDefinition) {
 fn facts() -> TypeFacts {
     let node_field = TypeKind::Option(Box::new(ty(TypeKind::Custom("Node".to_string(), None))));
     let definitions = HashMap::from([class("Flat", TypeKind::String), class("Node", node_field)]);
-    match TypeFacts::new(
-        definitions,
-        CountedAggregates::SHIPPED,
-        HashMap::new(),
-        VtableFills::default(),
-        [],
-    ) {
+    match TypeFacts::new(definitions, HashMap::new(), VtableFills::default(), []) {
         Ok(facts) => facts,
         Err(refusal) => panic!("the facts settle: {refusal:?}"),
     }

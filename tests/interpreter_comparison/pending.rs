@@ -43,16 +43,6 @@ const ATOMIC: &Reason = &Reason {
     why: "the interpreter has no atomic operations",
 };
 
-const TUPLE_INDEX: &Reason = &Reason {
-    shows: "the interpreter does not run an index into a `Tuple(",
-    why: "the interpreter walks a tuple by field and not by a computed index",
-};
-
-const TUPLE_LENGTH: &Reason = &Reason {
-    shows: "a length of a `Tuple(",
-    why: "the interpreter reads a length from a collection's header alone",
-};
-
 const ENUM_EQUALITY: &Reason = &Reason {
     shows: "an equality of enums held as their bytes",
     why: "the interpreter compares no optionals whose payload is or holds an enum held as its \
@@ -105,7 +95,7 @@ const DISK: &Reason = &Reason {
 
 /// How many entries [`PENDING`] holds, so that a change to the list shows as a
 /// number in review.
-pub const LISTED: usize = 315;
+pub const LISTED: usize = 275;
 
 /// Each program, by the path of the test that runs it from the test binary's
 /// root, or a conformance fixture, by its path from the repository root, with
@@ -334,46 +324,6 @@ pub const PENDING: &[(&str, &Reason)] = &[
     ("integration::gpu::host_atomics::every_atomic_builtin_runs_on_a_host_i32_element", ATOMIC),
     ("integration::gpu::host_atomics::every_atomic_builtin_runs_on_a_host_u32_element", ATOMIC),
     ("stdlib::mi_suite::test_system_gpu_atomic", ATOMIC),
-    ("integration::implicit_imports::test_tuple_literal_methods_without_use", TUPLE_INDEX),
-    ("integration::implicit_imports::test_tuple_literal_without_use_keeps_access_iteration_and_equality", TUPLE_INDEX),
-    ("integration::memory::value_arguments::a_tuple_member_picked_by_a_runtime_index_is_still_copied", TUPLE_INDEX),
-    ("integration::tuple::edge_cases::test_tuple_contains_duplicates", TUPLE_INDEX),
-    ("integration::tuple::edge_cases::test_tuple_large", TUPLE_INDEX),
-    ("integration::tuple::functions::test_tuple_passed_to_function_with_methods", TUPLE_INDEX),
-    ("integration::tuple::functions::test_tuple_returned_from_function_with_methods", TUPLE_INDEX),
-    ("integration::tuple::indexed_elements::test_a_class_instance_picked_by_a_value_is_released_once", TUPLE_INDEX),
-    ("integration::tuple::indexed_elements::test_a_string_picked_by_a_value_is_retained", TUPLE_INDEX),
-    ("integration::tuple::indexed_elements::test_a_string_read_through_element_at_is_retained", TUPLE_INDEX),
-    ("integration::tuple::indexed_elements::test_contains_on_a_tuple_of_strings_releases_nothing_twice", TUPLE_INDEX),
-    ("integration::tuple::iteration::test_tuple_for_loop", TUPLE_INDEX),
-    ("integration::tuple::iteration::test_tuple_for_loop_sum", TUPLE_INDEX),
-    ("integration::tuple::methods::test_every_tuple_method_on_a_string_tuple_releases_what_it_reads", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_contains", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_element_at", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_first", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_first_single", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_index_of", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_index_of_first_element", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_index_of_last_element", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_last", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_methods_on_a_tuple_of_tuples", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_methods_read_elements_of_every_width", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_of_128_bit_integers_contains_its_elements", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuple_string_queryable_methods", TUPLE_INDEX),
-    ("integration::tuple::methods::test_tuples_of_one_element_type_and_two_lengths_answer_for_their_own", TUPLE_INDEX),
-    ("integration::tuple::optional_results::test_first_and_last_hand_back_class_elements", TUPLE_INDEX),
-    ("integration::tuple::optional_results::test_first_and_last_hand_back_string_elements", TUPLE_INDEX),
-    ("integration::tuple::rc::test_a_for_loop_over_a_held_tuple_allocates_nothing", TUPLE_INDEX),
-    ("integration::tuple::rc::test_a_tuple_method_on_a_class_field_allocates_nothing_per_call", TUPLE_INDEX),
-    ("integration::tuple::rc::test_a_tuple_method_on_a_parameter_allocates_nothing", TUPLE_INDEX),
-    ("integration::tuple::rc::test_tuple_methods_on_a_held_tuple_allocate_nothing#2", TUPLE_INDEX),
-    ("integration::tuple::rc::test_tuple_methods_on_a_held_tuple_allocate_nothing#3", TUPLE_INDEX),
-    ("integration::tuple::rc::test_tuple_methods_on_a_held_tuple_allocate_nothing#4", TUPLE_INDEX),
-    ("integration::tuple::rc::test_tuple_methods_on_a_held_tuple_allocate_nothing#5", TUPLE_INDEX),
-    ("integration::tuple::rc::test_tuple_methods_on_a_held_tuple_allocate_nothing#7", TUPLE_INDEX),
-    ("stdlib::mi_suite::test_system_collections_tuple", TUPLE_INDEX),
-    ("conformance/agent/pass/MER_TYP_083.mi", TUPLE_INDEX),
-    ("integration::tuple::indexed_elements::test_a_for_loop_over_a_tuple_of_strings_retains_each", TUPLE_LENGTH),
     ("integration::enums::held_values::test_an_optional_held_enum_is_present_absent_and_compared", ENUM_EQUALITY),
     ("integration::option::declared_branch_values::a_narrower_branch_joining_a_wider_one_keeps_its_value", OPTIONAL_CAST),
     ("integration::option::edge_cases::test_nested_options", OPTIONAL_CAST),

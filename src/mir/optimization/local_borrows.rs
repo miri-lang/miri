@@ -42,7 +42,11 @@
 //!   (`type_facts::unsharing`) lent to a function of the program, or to a method
 //!   past its receiver: a body writing such a parameter binds a copy of it on
 //!   entry (`lowering::written_parameters`), which takes a reference of its
-//!   own, so the write copies. A method's receiver gets no such copy — a write
+//!   own, so the write copies. A value held as its bytes that holds a resource
+//!   is lent the same way to a function value and to a virtual method past its
+//!   receiver, and handed on by a copy the call funds: no body of the program
+//!   writes what it is lent, and a reference of `l`'s own would be a second
+//!   holder of the resource. A method's receiver gets no such copy — a write
 //!   through it relies on the caller's copy-on-write, or checks that it arrived
 //!   unique (`RECEIVER_UNIQUE`), which a borrowed count would answer yes to.
 //!   A call to a quiet function or method of the program (`CallFlags::quiet`)
@@ -157,7 +161,9 @@ use crate::mir::option_layout::{is_nullable_pointer_optional, OptionalLayers};
 use crate::mir::place::PlaceContext;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::terminator::{arg_mode, ArgMode, Terminator, TerminatorKind};
-use crate::mir::type_facts::unsharing::{is_copied_on_entry, rebuilt_place};
+use crate::mir::type_facts::unsharing::{
+    is_copied_on_entry, is_resource_held_as_bytes, rebuilt_place,
+};
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::visitor::Visitor;
 use crate::mir::{
@@ -1017,7 +1023,7 @@ fn refused_locals(
         .flat_map(|(&local, sources)| sources.iter().map(move |(site, _)| (local, *site)))
         .collect();
     let is_reference = |local: Local| is_reference_by_design(body, &ctx.local_decls[local.0].ty);
-    let is_copied = |local: Local| is_copied_on_entry(body, &ctx.local_decls[local.0].ty);
+    let entry_copy = |local: Local| EntryCopy::of(body, &ctx.local_decls[local.0].ty);
     let mut refused = HashSet::new();
     for (block, data) in body.basic_blocks.iter().enumerate() {
         for (index, statement) in data.statements.iter().enumerate() {
@@ -1033,7 +1039,7 @@ fn refused_locals(
         }
         if let Some(terminator) = &data.terminator {
             refused.extend(
-                refused_by_terminator(terminator, is_reference, is_copied)
+                refused_by_terminator(terminator, is_reference, entry_copy)
                     .into_iter()
                     .filter(|local| reads.contains_key(local)),
             );
@@ -1127,8 +1133,8 @@ fn refused_by_rvalue(rvalue: &Rvalue) -> Vec<Local> {
 /// hands by `move` to a position its callee owns ([`hands_over_by_move`]),
 /// hands to a runtime entry point that keeps or checks them, or — unless
 /// `is_reference` — hands to any callee not known to only read it, other than
-/// one copying it on entry before a write ([`lends_to_entry_copy`], for a
-/// local `is_copied` holds a value a write copies). A method's receiver gets
+/// one copying it on entry before a write ([`lends_to_entry_copy`], for what
+/// `entry_copy` says of the value the local holds). A method's receiver gets
 /// no such copy and is written in place by the count its caller hands it, and
 /// a borrowed value's count is its owner's — unless the method is quiet
 /// ([`lends_to_quiet_callee`]): a quiet callee writes no parameter, its
@@ -1136,7 +1142,7 @@ fn refused_by_rvalue(rvalue: &Rvalue) -> Vec<Local> {
 fn refused_by_terminator(
     terminator: &Terminator,
     is_reference: impl Fn(Local) -> bool,
-    is_copied: impl Fn(Local) -> bool,
+    entry_copy: impl Fn(Local) -> EntryCopy,
 ) -> Vec<Local> {
     let (func, args, arg_modes, destination) = match &terminator.kind {
         TerminatorKind::Call {
@@ -1170,8 +1176,11 @@ fn refused_by_terminator(
         }
         let keeps =
             keeps_or_checks(func, position) || arg_mode(arg_modes, position) == ArgMode::Out;
-        let copies_on_entry = is_copied(place.local)
-            && lends_to_entry_copy(func, position, arg, arg_mode(arg_modes, position));
+        let copies_on_entry = lends_to_entry_copy(
+            (func, position),
+            (arg, arg_mode(arg_modes, position)),
+            entry_copy(place.local),
+        );
         let lent_to_quiet_callee = matches!(arg, Operand::Copy(_))
             && arg_mode(arg_modes, position) == ArgMode::Borrowed
             && lends_to_quiet_callee(terminator);
@@ -1224,22 +1233,66 @@ fn asks_whether_shared(func: Option<&Operand>, position: usize) -> bool {
             .is_some_and(|effect| effect.asks_whether_shared())
 }
 
-/// Whether the call to `func` lends `arg`, a whole local by copy and `mode`
-/// borrowed, to a parameter its callee binds a copy of on entry before
-/// writing it: any parameter of a function of the program, and any of a
-/// method's past its receiver. A closure, a virtual call and every other
-/// symbol are not known to.
+/// Which callees bind a copy on entry of a parameter holding some value
+/// before writing it ([`crate::mir::lowering`]'s written parameters).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryCopy {
+    /// None: a write goes through the count the caller hands over.
+    Never,
+    /// A function or a method named at the call.
+    NamedCallee,
+    /// Any body of the program, one reached through a function value or a
+    /// virtual call included. The value is held as its bytes and holds a
+    /// resource: no body writes one it is lent, and a reference of the
+    /// caller's own would be a second holder of the resource.
+    AnyBody,
+}
+
+impl EntryCopy {
+    /// The callees copying a parameter of type `ty`, held in `body`.
+    fn of(body: &Body, ty: &Type) -> Self {
+        if is_resource_held_as_bytes(body, ty) {
+            EntryCopy::AnyBody
+        } else if is_copied_on_entry(body, ty) {
+            EntryCopy::NamedCallee
+        } else {
+            EntryCopy::Never
+        }
+    }
+}
+
+/// Whether the call to `func` hands `arg`, a whole local by copy and `mode`
+/// borrowed — or owned, for a value any body copies — to a parameter its
+/// callee binds a copy of on entry before writing it, `entry_copy` saying
+/// which callees do: any parameter of a function of the program or of a
+/// function value, and any of a method's past its receiver, a virtual one's
+/// (`func` is `None`) included. Every other symbol is not known to.
 fn lends_to_entry_copy(
-    func: Option<&Operand>,
-    position: usize,
-    arg: &Operand,
-    mode: ArgMode,
+    (func, position): (Option<&Operand>, usize),
+    (arg, mode): (&Operand, ArgMode),
+    entry_copy: EntryCopy,
 ) -> bool {
     let is_whole_copy = matches!(arg, Operand::Copy(place) if place.projection.is_empty());
-    let copies_parameter = func
+    let named = func
         .and_then(Operand::called_symbol)
-        .is_some_and(|symbol| symbol.is_plain_function() || (symbol.is_method() && position > 0));
-    is_whole_copy && mode == ArgMode::Borrowed && copies_parameter
+        .map(|symbol| symbol.is_plain_function() || (symbol.is_method() && position > 0));
+    let copies_parameter = match (entry_copy, named) {
+        (EntryCopy::Never, _) | (EntryCopy::NamedCallee, None) => false,
+        (EntryCopy::NamedCallee | EntryCopy::AnyBody, Some(copies)) => copies,
+        (EntryCopy::AnyBody, None) => match func {
+            Some(Operand::Copy(_) | Operand::Move(_)) => true,
+            Some(Operand::Function(_) | Operand::Constant(_)) => false,
+            None => position > 0,
+        },
+    };
+    // A copy handed over is funded at the call, so what the callee owns is a
+    // reference beside the borrowed one.
+    let is_lent_or_funded = match mode {
+        ArgMode::Borrowed => true,
+        ArgMode::Owned => entry_copy == EntryCopy::AnyBody,
+        ArgMode::Donated | ArgMode::Out => false,
+    };
+    is_whole_copy && is_lent_or_funded && copies_parameter
 }
 
 /// Whether the call to `func` keeps the argument at `position`, or asks

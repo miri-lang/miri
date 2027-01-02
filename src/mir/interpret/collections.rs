@@ -39,6 +39,7 @@ use crate::ast::formatter::types::type_text;
 use crate::ast::type_arguments::{TypeArgKind, TypeArgument};
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
 use crate::mir::element_abi::{declared_positions, element_layout};
+use crate::mir::instantiation::type_argument;
 use crate::mir::type_facts::payload_layout::word_of;
 use crate::mir::type_facts::ReleasePlan;
 use crate::mir::{AggregateKind, ArgMode, Body, HeaderRead, Local, Operand, Place};
@@ -236,7 +237,7 @@ impl Machine<'_> {
         })
     }
 
-    /// Where element `index` of the list or array `collection`, of type `ty`
+    /// Where element `index` of the list, array or tuple `collection`, of type `ty`
     /// and held at `address`, is held, and the element's type: the slot the
     /// header's data pointer and the slot width reach, once the index is
     /// checked against the header's length. The element's type is the one
@@ -251,6 +252,9 @@ impl Machine<'_> {
         index: Local,
         at: &At,
     ) -> Result<(u64, Type), Trap> {
+        if let TypeKind::Tuple(elements) = &ty.kind {
+            return self.tuple_element_address(body, frame, (address, ty, elements), index, at);
+        }
         let element = match (element_types(&ty.kind).first(), reached) {
             (Some(Some(element)), _) => (*element).clone(),
             (Some(None) | None, Some(reached)) => reached,
@@ -260,13 +264,7 @@ impl Machine<'_> {
         self.check_header_unchanged(frame, collection, &header, at)?;
         let position = self.index_value(body, frame, index, at)?;
         if position >= header.length {
-            return Err(at.fault(format!(
-                "{}: index {} of a `{}` of length {}",
-                GpuFault::IndexOutOfBounds.sentence(),
-                position as i64,
-                type_text(&ty.kind),
-                header.length
-            )));
+            return Err(index_out_of_bounds(position, ty, header.length, at));
         }
         let width = slot_width(body, &element.kind);
         if header.slot != width {
@@ -277,6 +275,28 @@ impl Machine<'_> {
             )));
         }
         Ok((slot_address(header.data, (position, width), at)?, element))
+    }
+
+    /// Where element `index` of the tuple of type `ty` held at `address`, whose
+    /// elements are `elements`, is held, and its type: the field the index
+    /// picks, once it is checked against their count.
+    fn tuple_element_address(
+        &self,
+        body: &Body,
+        frame: &Frame,
+        (address, ty, elements): (u64, &Type, &[TypeArgument]),
+        index: Local,
+        at: &At,
+    ) -> Result<(u64, Type), Trap> {
+        let position = self.index_value(body, frame, index, at)?;
+        let picked = usize::try_from(position).unwrap_or(usize::MAX);
+        let Some(element) = elements.get(picked) else {
+            return Err(index_out_of_bounds(position, ty, elements.len() as u64, at));
+        };
+        let element = type_argument(element)
+            .ok_or_else(|| at.fault(format!("element {picked} of a `{}` is no type", ty.kind)))?;
+        let held = self.field_address(body, (address, ty), picked, at)?;
+        Ok((held, element))
     }
 
     /// The header of the list or array of type `ty` whose word is held at
@@ -655,6 +675,17 @@ unsafe fn store_header_word(block: u64, index: usize, word: u64) {
             word,
         )
     };
+}
+
+/// The fault of an index `position` that reaches past the `length` elements of
+/// a value of type `ty`.
+fn index_out_of_bounds(position: u64, ty: &Type, length: u64, at: &At) -> Trap {
+    at.fault(format!(
+        "{}: index {} of a `{}` of length {length}",
+        GpuFault::IndexOutOfBounds.sentence(),
+        position as i64,
+        type_text(&ty.kind),
+    ))
 }
 
 /// Word `index` of the header at `block`.

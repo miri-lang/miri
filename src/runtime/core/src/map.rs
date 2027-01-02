@@ -534,7 +534,7 @@ impl Drop for MiriMap {
 /// Stable FFI interface for map operations.
 pub mod ffi {
     use super::*;
-    use crate::element_bytes::{read_slot, require_fits_slot, with_slot_bytes};
+    use crate::element_bytes::{read_slot, require_fits_slot, with_slot_bytes, write_slot};
     use crate::guard;
     use std::ptr;
 
@@ -828,6 +828,37 @@ pub mod ffi {
         // consumed in place by the expression around it, which never releases
         // what it read. Raising the count here would strand it instead.
         read_slot(out, result, out_payload, map.value_size);
+    }
+
+    /// Writes the `value_payload` bytes at `value` over the value of a key,
+    /// handed over as `miri_rt_map_set` takes it, aborting if the key is not
+    /// found.
+    ///
+    /// The bytes are the ones `miri_rt_map_get_checked` lent for that key,
+    /// changed in the meantime: every reference among them is the entry's
+    /// own, so none is taken and none is released.
+    #[no_mangle]
+    #[allow(clippy::missing_safety_doc)]
+    pub unsafe extern "C" fn miri_rt_map_put_back(
+        ptr: *mut MiriMap,
+        key: *const u8,
+        key_payload: usize,
+        value: *const u8,
+        value_payload: usize,
+    ) {
+        guard::guard_check(ptr as *mut u8);
+        let Some((map, _held)) = key_receiver(ptr, key, key_payload) else {
+            eprintln!("Runtime error: a map entry is put back with no map or no key");
+            std::process::abort();
+        };
+        require_fits_slot(value_payload, map.value_size);
+        let slot = with_slot_bytes(key, key_payload, map.key_size, |key| map.slot_of(key));
+        let Some(slot) = slot else {
+            eprintln!("Runtime error: map key not found");
+            std::process::abort();
+        };
+        let dest = map.values.add(slot * map.value_size);
+        write_slot(dest, value, value_payload, map.value_size);
     }
 
     /// Returns true (1) if the map contains the given key, handed over as

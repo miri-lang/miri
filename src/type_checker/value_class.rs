@@ -22,11 +22,10 @@
 //!
 //! A struct, tuple or optional of the same size bound that holds a counted
 //! member (a string, a collection, a closure, a class instance, a block of
-//! any kind) is its own counted block or an *inline aggregate*, by the
-//! [`CountedAggregates`] the program is compiled under: inline, it is its
-//! bytes wherever it lives, and each counted member is one word that carries
-//! its own count. A type that holds itself through members held inline has no
-//! size of its own, so it is a block under either.
+//! any kind) is an *inline aggregate*: it is its bytes wherever it lives, and
+//! each counted member is one word that carries its own count. A type that
+//! holds itself through members held inline has no size of its own, so it is
+//! its own counted block, and so is an enum with a counted payload.
 //!
 //! Type arguments are never substituted into a rewritten type. A definition's
 //! members are read in a frame binding its parameters to the arguments as
@@ -68,31 +67,8 @@ pub const WORD_BYTES: u32 = 8;
 const VISIT_BUDGET: u32 = 4096;
 const DEPTH_LIMIT: u32 = 64;
 
-/// How a struct, tuple or optional with a counted member is held. One answer
-/// holds for a whole program: a type has one representation everywhere it
-/// lives.
-///
-/// TODO: this choice is temporary. Every program is compiled under
-/// [`CountedAggregates::SHIPPED`] until compiled code, payload enums and
-/// recursive fields can hold an inline aggregate; then `Inline` is the only
-/// rule and this type goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CountedAggregates {
-    /// As one reference-counted block, named by a word.
-    Blocks,
-    /// As its own bytes, each counted member a word carrying its own count.
-    Inline,
-}
-
-impl CountedAggregates {
-    /// What every program is compiled under unless the compiler is asked for
-    /// the other.
-    pub const SHIPPED: Self = Self::Blocks;
-}
-
-/// What the layout of a type is decided against: the program's type table,
-/// how the program holds an aggregate with a counted member, and the type
-/// parameters the body being laid out leaves open.
+/// What the layout of a type is decided against: the program's type table and
+/// the type parameters the body being laid out leaves open.
 ///
 /// Inside a generic body a bare name that is one of its parameters means that
 /// parameter, even where the program defines a type of the same name, so a
@@ -100,7 +76,6 @@ impl CountedAggregates {
 #[derive(Debug, Clone, Copy)]
 pub struct LayoutScope<'d> {
     pub definitions: &'d HashMap<String, TypeDefinition>,
-    pub aggregates: CountedAggregates,
     pub type_params: &'d HashSet<String>,
 }
 
@@ -108,27 +83,18 @@ impl<'d> LayoutScope<'d> {
     /// The scope of a body that leaves `type_params` open.
     pub fn new(
         definitions: &'d HashMap<String, TypeDefinition>,
-        aggregates: CountedAggregates,
         type_params: &'d HashSet<String>,
     ) -> Self {
         Self {
             definitions,
-            aggregates,
             type_params,
         }
     }
 
     /// The scope of code with no type parameter open.
-    pub fn closed(
-        definitions: &'d HashMap<String, TypeDefinition>,
-        aggregates: CountedAggregates,
-    ) -> Self {
+    pub fn closed(definitions: &'d HashMap<String, TypeDefinition>) -> Self {
         static NO_PARAMETERS: OnceLock<HashSet<String>> = OnceLock::new();
-        Self::new(
-            definitions,
-            aggregates,
-            NO_PARAMETERS.get_or_init(HashSet::new),
-        )
+        Self::new(definitions, NO_PARAMETERS.get_or_init(HashSet::new))
     }
 
     /// The same program, read where `type_params` are open instead.
@@ -323,29 +289,19 @@ pub fn held_value_layout(kind: &TypeKind, scope: LayoutScope<'_>) -> Option<Valu
 
 /// The layout of a value of `kind`, written in code leaving no parameter open,
 /// when it is held as bytes none of which is a reference; `None` otherwise.
-///
-/// Which values are bitwise does not depend on how the program holds its
-/// counted aggregates, so this asks for no [`CountedAggregates`]: it is the
-/// answer of everything that moves a value's bytes past reference counting,
-/// a device buffer and a comparison by bytes among them.
+/// It is the answer of everything that moves a value's bytes past reference
+/// counting, a device buffer and a comparison by bytes among them.
 pub fn bitwise_value_layout(
     kind: &TypeKind,
     definitions: &HashMap<String, TypeDefinition>,
 ) -> Option<ValueLayout> {
-    let scope = LayoutScope::closed(definitions, CountedAggregates::SHIPPED);
-    holding(kind, scope).into_bitwise_layout()
+    holding(kind, LayoutScope::closed(definitions)).into_bitwise_layout()
 }
 
 /// Whether a value of `kind`, written in code leaving no parameter open, holds
-/// no reference at all ([`Holding::holds_no_reference`]). Like
-/// [`bitwise_value_layout`], the same however the program holds its counted
-/// aggregates.
+/// no reference at all ([`Holding::holds_no_reference`]).
 pub fn holds_no_reference(kind: &TypeKind, definitions: &HashMap<String, TypeDefinition>) -> bool {
-    holding(
-        kind,
-        LayoutScope::closed(definitions, CountedAggregates::SHIPPED),
-    )
-    .holds_no_reference()
+    holding(kind, LayoutScope::closed(definitions)).holds_no_reference()
 }
 
 /// How a value of a type is held, as reference counting and layout read it:
@@ -647,7 +603,6 @@ fn bind<'n, 'a>(
 
 struct Classifier<'a> {
     definitions: &'a HashMap<String, TypeDefinition>,
-    aggregates: CountedAggregates,
     visits_left: u32,
     depth: u32,
     /// Whether a verdict so far was decided by an open parameter's word.
@@ -666,7 +621,6 @@ impl<'a> Classifier<'a> {
     fn over(scope: LayoutScope<'a>) -> Self {
         Self {
             definitions: scope.definitions,
-            aggregates: scope.aggregates,
             visits_left: VISIT_BUDGET,
             depth: 0,
             read_open_parameter: false,
@@ -834,8 +788,7 @@ impl<'a> Classifier<'a> {
     /// variant is, laid out as its tag and then one column per payload
     /// position, each overlaying what the variants store there.
     ///
-    /// TODO: an enum with a counted payload is a block whichever way a
-    /// program holds its counted aggregates. Releasing one in place reads its
+    /// TODO: an enum with a counted payload is a block. Releasing one in place reads its
     /// tag to tell which members of its columns are words, which no release
     /// plan spells yet.
     fn classify_enum(&mut self, definition: &'a EnumDefinition, frame: &Frame<'_, 'a>) -> Verdict {
@@ -901,9 +854,9 @@ impl<'a> Classifier<'a> {
         self.classify_aggregate(members)
     }
 
-    /// A struct or tuple: bitwise when every member is, held as the program
-    /// holds its counted aggregates when every other member is a counted word
-    /// or nests one, and its own allocation otherwise. `None` marks a member
+    /// A struct or tuple: bitwise when every member is, inline when every
+    /// other member is a counted word or nests one, and its own allocation
+    /// otherwise. `None` marks a member
     /// that is not a type.
     fn classify_aggregate(&mut self, members: Vec<Option<Argument<'_, 'a>>>) -> Verdict {
         let mut layout = LayoutBuilder::new(LayoutShape::Record);
@@ -928,8 +881,7 @@ impl<'a> Classifier<'a> {
     }
 
     /// How `argument` sits inside a value held as its bytes, or `None` when
-    /// it cannot. A counted word sits inside one where the program holds its
-    /// counted aggregates inline.
+    /// it cannot. A counted word sits inside one as the word it is.
     ///
     /// TODO: a word no count is kept for (a raw pointer, an open type
     /// parameter) keeps the aggregate around it a block, though nothing but a
@@ -942,10 +894,7 @@ impl<'a> Classifier<'a> {
             }
             Verdict::Class(ValueClass::Word(WordRole::NullablePointer))
             | Verdict::Pointer
-            | Verdict::BoxedOptional => match self.aggregates {
-                CountedAggregates::Blocks => None,
-                CountedAggregates::Inline => Some(FieldRepr::Counted),
-            },
+            | Verdict::BoxedOptional => Some(FieldRepr::Counted),
             Verdict::Class(
                 ValueClass::Word(WordRole::Parameter | WordRole::Untracked) | ValueClass::Managed,
             ) => None,

@@ -15,7 +15,6 @@ use miri::mir::{
     BasicBlockData, Body, Constant, ExecutionModel, Local, LocalDecl, Operand, Place, Rvalue,
     Statement, StatementKind, Terminator, TerminatorKind,
 };
-use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 
 use std::collections::HashMap;
@@ -98,14 +97,7 @@ fn test_set_type_facts() {
     block.terminator = Some(Terminator::new(TerminatorKind::Return, Span::default()));
     body.basic_blocks.push(block);
 
-    let facts = TypeFacts::new(
-        definitions,
-        CountedAggregates::SHIPPED,
-        HashMap::new(),
-        Default::default(),
-        [&body],
-    )
-    .unwrap();
+    let facts = TypeFacts::new(definitions, HashMap::new(), Default::default(), [&body]).unwrap();
 
     backend.set_type_facts(facts);
 

@@ -17,6 +17,7 @@ use crate::mir::{
     StatementKind as MirStatementKind, Terminator, TerminatorKind,
 };
 use crate::type_checker::optional_enum::OptionalEnum;
+use crate::type_checker::value_class::Holding;
 use crate::type_checker::TypeChecker;
 
 use super::context::LoweringContext;
@@ -312,7 +313,14 @@ fn bind_tuple_elements(
             ));
         };
         let elem_ty = resolve_argument_type(ctx.type_checker, declared);
-        bind_at_field(ctx, p, subject, i, elem_ty, PayloadOf::Tuple, span)?;
+        bind_at_field(
+            ctx,
+            p,
+            (subject, PlaceElem::Field(i)),
+            elem_ty,
+            PayloadOf::Tuple,
+            span,
+        )?;
     }
     Ok(())
 }
@@ -338,7 +346,8 @@ fn bind_present_payload(
         ));
     };
     let inner_ty = inner.as_ref().clone();
-    bind_at_field(ctx, payload, subject, 0, inner_ty, PayloadOf::Variant, span)
+    let at = (subject, PlaceElem::Field(0));
+    bind_at_field(ctx, payload, at, inner_ty, PayloadOf::Variant, span)
 }
 
 /// Bind each payload of a user variant pattern. The aggregate is
@@ -351,15 +360,41 @@ fn bind_variant_payloads(
     subject: crate::mir::Local,
     span: Span,
 ) -> Result<(), LoweringError> {
-    let field_types = variant_payload_types(ctx, parent, subject);
+    let subject_kind = &ctx.body.local_decls[subject.0].ty.kind;
+    let slots = variant_payload_slots(ctx, parent, subject_kind);
     for (i, binding) in bindings.iter().enumerate() {
         // Void only when the definition can not be resolved, which a
         // successful type check rules out.
-        let ty = (field_types.as_ref().and_then(|types| types.get(i)).cloned())
-            .unwrap_or_else(|| Type::new(TypeKind::Void, span));
-        bind_at_field(ctx, binding, subject, i + 1, ty, PayloadOf::Variant, span)?;
+        let (elem, ty) = (slots.as_ref())
+            .and_then(|(variant, types)| {
+                let ty = types.get(i)?;
+                Some((payload_elem(ctx, *variant, i, ty), ty.clone()))
+            })
+            .unwrap_or_else(|| (PlaceElem::Field(i + 1), Type::new(TypeKind::Void, span)));
+        bind_at_field(ctx, binding, (subject, elem), ty, PayloadOf::Variant, span)?;
     }
     Ok(())
+}
+
+/// The step from an enum to payload `field`, of type `ty`, of its variant
+/// numbered `variant`, where the value is known to hold that variant.
+///
+/// A payload that is one counted word is the enum's field past its tag, which
+/// names no variant: the count lies behind the pointer, whatever it points at.
+/// One held as its bytes has a count per counted member, so a retain of the
+/// place has to know which of its words those are, and only the variant says.
+pub(crate) fn payload_elem(
+    ctx: &LoweringContext,
+    variant: usize,
+    field: usize,
+    ty: &Type,
+) -> PlaceElem {
+    let held = (ctx.body.rc_classifier).holding(&ty.kind, &ctx.body.generics.type_params);
+    if matches!(held, Holding::Inline(_)) {
+        PlaceElem::VariantField { variant, field }
+    } else {
+        PlaceElem::Field(field + 1)
+    }
 }
 
 /// What a field a pattern binds belongs to: a variant's payload, whose
@@ -372,16 +407,15 @@ pub(crate) enum PayloadOf {
     Tuple,
 }
 
-/// Bind `pattern`, written at field `field` of `subject`, whose value has type
-/// `ty`: a name binds the field itself; a pattern nested there that can not
+/// Bind `pattern`, written at the field of `subject` that `elem` steps to,
+/// whose value has type `ty`: a name binds the field itself; a pattern nested there that can not
 /// fail binds through a read of the field. A name written `var` binds nothing
 /// here: its arm binds it to the slot it names in the matched value
 /// (`match_places`).
 fn bind_at_field(
     ctx: &mut LoweringContext,
     pattern: &Pattern,
-    subject: crate::mir::Local,
-    field: usize,
+    (subject, elem): (crate::mir::Local, PlaceElem),
     ty: Type,
     payload_of: PayloadOf,
     span: Span,
@@ -391,7 +425,12 @@ fn bind_at_field(
     }
     let Pattern::Identifier(name) = pattern else {
         return super::expression::match_nested::bind_irrefutable_nested(
-            ctx, pattern, subject, field, ty, payload_of, span,
+            ctx,
+            pattern,
+            (subject, elem),
+            ty,
+            payload_of,
+            span,
         );
     };
     if is_discard(name) {
@@ -399,7 +438,7 @@ fn bind_at_field(
     }
     let elem_local = ctx.push_local(name.clone(), ty, span);
     let mut place = Place::new(subject);
-    place.projection.push(PlaceElem::Field(field));
+    place.projection.push(elem);
     ctx.push_statement(crate::mir::Statement {
         kind: MirStatementKind::Assign(
             Place::new(elem_local),
@@ -475,28 +514,16 @@ pub(crate) fn pattern_enum_identity(matched: &TypeKind) -> Option<&str> {
     None
 }
 
-/// The payload types a variant pattern binds, so the bound locals are typed
-/// from the enum definition (e.g. `int` rather than `void`) instead of
-/// defaulting to a pointer slot.
+/// The discriminant of the variant `parent` names, matched against a value
+/// of type `subject_kind`, and its payload types at the value's arguments, so
+/// the locals a pattern binds are typed from the enum definition (e.g. `int`
+/// rather than `void`) instead of defaulting to a pointer slot.
 ///
 /// A generic enum spells its payloads as type parameters, so they are resolved
 /// through the subject's instantiation arguments — otherwise a `Result<f64, E>`
 /// payload would be typed `T` and read back at pointer width instead of the
-/// float width it was stored at. Returns `None` when the pattern does not name
-/// a known enum variant.
-pub(crate) fn variant_payload_types(
-    ctx: &LoweringContext,
-    parent: &Pattern,
-    subject_local: crate::mir::Local,
-) -> Option<Vec<Type>> {
-    let subject_kind = &ctx.body.local_decls[subject_local.0].ty.kind;
-    variant_payload_slots(ctx, parent, subject_kind).map(|(_, types)| types)
-}
-
-/// The discriminant of the variant `parent` names, matched against a value
-/// of type `subject_kind`, and its payload types at the value's arguments
-/// ([`variant_payload_types`]); `None` when the pattern names no variant of
-/// the value's enum.
+/// float width it was stored at. Returns `None` when the pattern names no
+/// variant of the value's enum.
 pub(crate) fn variant_payload_slots(
     ctx: &LoweringContext,
     parent: &Pattern,

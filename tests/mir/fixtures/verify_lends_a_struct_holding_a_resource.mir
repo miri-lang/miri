@@ -1,0 +1,48 @@
+// A struct held as its bytes that holds a resource, read under a second name:
+// the copy of its bytes takes no retain and its name releases nothing, so the
+// resource keeps its one holder.
+// run: verify
+// expect: clean
+// declare {
+// class Conn
+//     var id int
+//     fn init(id int)
+//         self.id = id
+//     fn drop(self)
+//         println(f"closed {self.id}")
+//
+// struct Seat
+//     conn Conn
+//     row int
+// }
+body "main" cpu args 0 source 0 {
+  signature {
+    allocator _1
+  }
+  let _0: int
+  let _1: int name "allocator" user
+  let _2: Conn name "c" user
+  let _3: Seat name "a" user
+  let _4: Seat name "b"
+  let _5: int name "row" user
+  bb0: {
+    live _1;
+    _1 = use const i32 0: int;
+    live _2;
+    _2 = aggregate class<Conn>(const i64 7: int);
+    live _3;
+    _3 = aggregate struct<Seat>(move _2, const i64 1: int);
+    dead _2 moved;
+    live _4;
+    _4 = use copy _3;
+    live _5;
+    _5 = use copy _4.1;
+    dead _5 scope;
+    dead _4 scope;
+    decref _3;
+    dead _3 scope;
+    _0 = use const i8 0: int;
+    dead _1 scope;
+    return
+  }
+}

@@ -10,7 +10,9 @@
 //! that releases what it was copied from takes one retain of each member
 //! first. The retain is an increment of the place copied, or of the local
 //! copied into, in the block that makes the copy and before it. Without one,
-//! the two holders release each member twice.
+//! the two holders release each member twice. The increment counts the members
+//! the type of the place it names lists, so a place whose type nothing says
+//! (an enum's payload field that names no variant) pays for none of them.
 //!
 //! A `move` hands the source's own references on and needs none. A local the
 //! body never releases is a borrow of its source, which `verify_local_borrows`
@@ -20,6 +22,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{local_display_name, VerificationViolation};
+use crate::mir::place_type::PlaceTypes;
 use crate::mir::{Body, Local, Operand, Place, Rvalue, Statement, StatementKind};
 use crate::type_checker::value_class::Holding;
 
@@ -30,6 +33,7 @@ pub fn verify_retained_copies(body: &Body) -> Vec<VerificationViolation> {
         return Vec::new();
     }
     let released = released_locals(body);
+    let places = PlaceTypes::of(body);
     let mut violations = Vec::new();
     for (block, data) in body.basic_blocks.iter().enumerate() {
         let mut standing: HashMap<&Place, usize> = HashMap::new();
@@ -46,7 +50,9 @@ pub fn verify_retained_copies(body: &Body) -> Vec<VerificationViolation> {
                         }
                         continue;
                     };
-                    let is_paid = spend(&mut standing, source) || spend(&mut standing, dest);
+                    let is_source_paid =
+                        spend(&mut standing, source) && places.declared(source).is_some();
+                    let is_paid = is_source_paid || spend(&mut standing, dest);
                     if released.contains(&dest.local) && !is_paid {
                         violations.push(unretained_copy(body, (dest.local, source), block));
                     }

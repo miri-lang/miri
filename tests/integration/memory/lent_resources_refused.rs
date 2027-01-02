@@ -756,6 +756,102 @@ fn a_kept_closure_over_another_resource_is_accepted() {
     }
 }
 
+/// What a struct holds beside the field a call writes: a resource in another
+/// field is lent with one holder, and a string or a list as it was before the
+/// call, in a variable or in a list element.
+#[test]
+fn a_member_of_a_struct_is_lent_beside_a_write_of_another() {
+    let source = r#"
+use system.io
+use system.collections.list
+
+class Node
+    public var val int
+    fn drop()
+        println(f"drop {self.val}")
+
+struct Pair
+    left Node
+    right Node
+    name String
+    items [String]
+
+struct Plain
+    name String
+    items [String]
+
+fn fill(d out Node, n Node)
+    d = Node(n.val + 1)
+    println(f"still {n.val}")
+
+fn rename(p out Plain, n String, xs [String])
+    p.name = n + "!"
+    p.items.push("new" + n)
+    p.items[0] = "gone" + n
+    println(f"{n} {xs.length()} {xs[0]}")
+
+fn renamed(p out Plain, before Plain)
+    p.name = before.name + "?"
+    p.items.push(before.name)
+    println(f"{before.name} {before.items.length()}")
+
+fn write(d out String, n String, p Plain)
+    d = n + p.name
+    println(f"{n} {p.name}")
+
+fn resources()
+    var p = Pair(left: Node(1), right: Node(5), name: f"p{1}", items: List([f"i{1}"]))
+    fill(out p.left, p.right)
+    println(f"{p.left.val} {p.right.val}")
+    var ps = List<Pair>()
+    ps.push(Pair(left: Node(10), right: Node(20), name: f"p{2}", items: List([f"i{2}"])))
+    ps.push(Pair(left: Node(30), right: Node(40), name: f"p{3}", items: List([f"i{3}"])))
+    fill(out ps[0].left, ps[1].right)
+    fill(out ps[1].left, ps[1].right)
+    println(f"{ps[0].left.val} {ps[1].left.val}")
+
+fn main()
+    resources()
+    var a = Plain(name: f"a{1}", items: List([f"x{1}", f"y{1}"]))
+    rename(out a, a.name, a.items)
+    println(f"{a.name} {a.items.length()} {a.items[0]}")
+    var xs = List([a, Plain(name: f"b{1}", items: List([f"z{1}"]))])
+    let i = 1
+    rename(out xs[i], xs[i].name, xs[1].items)
+    renamed(out xs[0], xs[i])
+    write(out xs[0].name, xs[0].name, a)
+    println(f"{xs[0].name} {xs[0].items.length()} {xs[1].name} {xs[1].items[0]} {a.name}")
+"#;
+    let expected = "drop 1\nstill 5\n6 5\n\
+                    drop 10\nstill 40\ndrop 30\nstill 40\n41 41\n\
+                    drop 41\ndrop 20\ndrop 41\ndrop 40\ndrop 6\ndrop 5\n\
+                    a1 2 x1\na1! 3 gonea1\nb1 1 z1\nb1! 2\nb1!? a1!\n\
+                    b1!?a1! 4 b1! goneb1 a1!";
+    assert_hook_check_output(source, expected);
+    assert_heap_guard_output(source, expected);
+}
+
+/// The resource a struct holds is released by a write of its own field, and by
+/// a write of the struct it is part of.
+#[test]
+fn a_resource_member_of_a_struct_is_refused_beside_a_write_that_reaches_it() {
+    for call in [
+        "fill(out s.left, s.left)",
+        "remake(out s, s.left)",
+        "remake(out ss[0], ss[0].left)",
+        "fill(out ss[i].left, ss[j].left)",
+    ] {
+        let source = format!(
+            "{PROBE}\nstruct Sides\n    left Node\n    label String\n\n\
+             fn sides(v int) Sides\n    Sides(left: Node(v), label: f\"s{{v}}\")\n\n\
+             fn remake(s out Sides, n Node)\n    s = sides(9)\n    println(f\"still {{n.val}}\")\n\n\
+             fn main()\n    var s = sides(1)\n    var ss = List([sides(2), sides(3)])\n\
+             \x20   let i = 0\n    let j = 1\n    {call}\n"
+        );
+        refusal(&source);
+    }
+}
+
 /// A value with no drop hook has a value from before the call, and lends it
 /// whatever the indexes.
 #[test]

@@ -32,7 +32,7 @@ use super::context::NameBinding;
 use super::dispatch_symbols::{instantiation_substitution, vtable_slot_index};
 use super::expression::class_equality;
 use super::expression::function_reference::{adapt_lent_closure, try_lower_held_function};
-use super::expression::unshare::{lent_parameter_write, TemporaryRoot};
+use super::expression::unshare::{lent_parameter_write, EntryWriteBack, TemporaryRoot};
 use super::generic_method_calls::{bound_by_position, GenericMethodSite};
 use super::kept_parameters::{
     hand_over_kept_arguments, release_after_kept_call, slot_call_convention, KeptCall,
@@ -158,6 +158,9 @@ pub(super) struct LoweredMethodCall {
     /// What the call leaves to store back into the fields and elements it
     /// takes `out` once it returns.
     pub restores: Restores,
+    /// The map's entry the receiver lies in, to put back once the call has
+    /// returned and restored the receiver.
+    pub received_from: Option<EntryWriteBack>,
 }
 
 /// A method call dispatched through a vtable slot: the slot, its operands
@@ -202,6 +205,7 @@ pub(super) fn emit_virtual_method_call(
         args: mut call_args,
         written_count,
         restores,
+        received_from,
     } = call;
     let mut arg_modes =
         super::dispatch::build_method_arg_modes(method_info, written_count, call_args.len());
@@ -217,6 +221,9 @@ pub(super) fn emit_virtual_method_call(
     restores.store_back(ctx)?;
     if let Some(local) = receiver_temp.filter(|local| !handed.moved.contains(local)) {
         ctx.emit_temp_drop(local, handover.arg_watermark, span);
+    }
+    if let Some(entry) = received_from {
+        entry.store(ctx, span);
     }
     release_after_kept_call(ctx, &handover, &arg_locals, &handed, span);
     Ok(())
@@ -271,17 +278,23 @@ fn method_call_args(
     (user_args, span): (MethodArguments<'_>, Span),
     (method_info, lending): (&MethodInfo, &RunTimeLending),
     arg_types: &[Type],
-) -> Result<(Vec<Operand>, Restores), LoweringError> {
+) -> Result<LoweredMethodCall, LoweringError> {
     let callee = (method_info, lending);
+    let written_count = user_args.written.len();
     let (mut slots, taken) = lower_method_args(ctx, user_args, callee, arg_types)?;
-    let receiver = receiver.make_own(ctx)?;
+    let (receiver, received_from) = receiver.make_own_slot(ctx)?;
     let restores = taken.make_own(ctx, &mut slots)?;
     let mut call_args = vec![receiver];
     call_args.extend(super::dispatch::operands_in_parameter_order(slots, span)?);
     if let Some(alloc_local) = ctx.allocator_local() {
         call_args.push(Operand::Copy(Place::new(alloc_local)));
     }
-    Ok((call_args, restores))
+    Ok(LoweredMethodCall {
+        args: call_args,
+        written_count,
+        restores,
+        received_from,
+    })
 }
 
 /// A statically dispatched method call: the body it names, its operands
@@ -340,22 +353,16 @@ pub(super) fn emit_static_method_call(
         args: mut call_args,
         written_count,
         restores,
+        received_from,
     } = call;
     let lends_result = lent_result.is_some();
     let lent = lent_result.map(|ty| lent_result_destination(ctx, destination, ty, span));
     let mut arg_modes =
         super::dispatch::build_method_arg_modes(method_info, written_count, call_args.len());
     let handed = hand_over_kept_arguments(ctx, &handover, &mut call_args, &mut arg_modes)?;
-    let lent_receiver = match &restored_receiver {
-        Some(ty) => Some(lend_restored_receiver(
-            ctx,
-            ty,
-            &mut call_args,
-            &mut arg_modes,
-            span,
-        )?),
-        None => None,
-    };
+    let lent_receiver = (restored_receiver.as_ref())
+        .map(|ty| lend_restored_receiver(ctx, ty, &mut call_args, &mut arg_modes, span))
+        .transpose()?;
     let arg_locals = super::dispatch::operand_locals(call_args.get(1..).unwrap_or_default());
     let func = Operand::function(symbol, span);
     let place = lent
@@ -384,6 +391,9 @@ pub(super) fn emit_static_method_call(
     }
     if let Some(lent) = lent_receiver {
         lent.finish(ctx, handover.arg_watermark, span);
+    }
+    if let Some(entry) = received_from {
+        entry.store(ctx, span);
     }
     release_after_kept_call(ctx, &handover, &arg_locals, &handed, span);
     Ok(())
@@ -752,6 +762,7 @@ pub(crate) fn emit_held_call_to(
         args,
         written_count,
         restores: Restores::none(),
+        received_from: None,
     };
     let handover = KeptCall {
         span,
@@ -1155,12 +1166,7 @@ fn emit_method_call(
     let user_args = (m.args, *m.span);
     let lending = (ctx.type_checker).parameters_lent_at_run_time(m.class_name, m.method_name);
     let callee = (m.method_info, &lending);
-    let (args, restores) = method_call_args(ctx, self_op, user_args, callee, arg_types)?;
-    let call = LoweredMethodCall {
-        args,
-        written_count: m.args.written.len(),
-        restores,
-    };
+    let call = method_call_args(ctx, self_op, user_args, callee, arg_types)?;
     let is_super = matches!(&m.obj.node, ExpressionKind::Super);
     if !is_super {
         if let Some((slot, root)) = dispatch_slot(ctx, m.class_name, m.method_name) {

@@ -122,21 +122,45 @@ impl TemporaryRoot {
     }
 }
 
-/// A map entry a write lands in that the lookup handed back as a copy.
+/// A map entry whose value the lookup lent as its bytes, or as the one word it
+/// is, so that what a write leaves there reaches the map only once it is put
+/// back under the same key.
 ///
-/// A map holds a value held as its bytes inline, so looking one up copies it
-/// out: a member written into that copy reaches the map only once the copy is
-/// stored back under the same key.
+/// The references among the bytes stay the entry's own while they are away
+/// from it: a store over one of them releases it, and putting the bytes back
+/// takes and releases none.
+#[must_use]
 pub(crate) struct EntryWriteBack {
     map: Place,
-    key: Place,
-    key_watermark: usize,
+    key: EntryKey,
     value: Place,
 }
 
-/// The place a write goes into, the entry it has to be stored back into
-/// afterwards when the place is a copy of a map's inline value, and the temp
-/// the path starts at when no binding holds its value.
+impl EntryWriteBack {
+    /// Puts the entry's value back into its map under its key, then releases
+    /// the key.
+    pub(crate) fn store(self, ctx: &mut LoweringContext, span: Span) {
+        let args = [&self.map, &self.key.place, &self.value]
+            .map(|place| Operand::Copy(place.clone()))
+            .to_vec();
+        let unit = ctx.push_temp(Type::new(TypeKind::Void, span), span);
+        let put_back = Operand::runtime(intrinsics::MAP_PUT_BACK.callee(), span);
+        crate::mir::lowering::dispatch::emit_call_terminator(
+            ctx,
+            put_back,
+            args,
+            Vec::new(),
+            Vec::new(),
+            Place::new(unit),
+            span,
+        );
+        ctx.emit_temp_drop(self.key.place.local, self.key.watermark, self.key.span);
+    }
+}
+
+/// The place a write goes into, the map's entry that has to be put back
+/// afterwards when the place lies in a value the map lent, and the temp the
+/// path starts at when no binding holds its value.
 #[must_use]
 pub(crate) struct WrittenPlace {
     pub place: Place,
@@ -145,61 +169,42 @@ pub(crate) struct WrittenPlace {
 }
 
 impl WrittenPlace {
-    /// Completes the write into `obj` once it is done: stores a copied-out map
-    /// value back under its key, then releases the temp the path starts at.
-    pub(crate) fn finish(
-        self,
-        ctx: &mut LoweringContext,
-        obj: &Expression,
-    ) -> Result<(), LoweringError> {
+    /// Completes the write into the place, at `span`, once it is done: puts
+    /// the map's entry it lies in back, then releases the temp the path
+    /// starts at.
+    pub(crate) fn finish(self, ctx: &mut LoweringContext, span: Span) {
         if let Some(write_back) = self.write_back {
-            store_entry_back(ctx, write_back, obj)?;
+            write_back.store(ctx, span);
         }
-        TemporaryRoot::release(self.temporary, ctx, obj.span);
-        Ok(())
+        TemporaryRoot::release(self.temporary, ctx, span);
     }
-}
 
-/// Stores a copied-out map value back under its key once the write into it is
-/// done, the map taking the key, then releases the copy.
-fn store_entry_back(
-    ctx: &mut LoweringContext,
-    write_back: EntryWriteBack,
-    obj: &Expression,
-) -> Result<(), LoweringError> {
-    super::assignment_expr::emit_map_set_call(
-        ctx,
-        Operand::Copy(write_back.map),
-        Operand::Copy(write_back.key.clone()),
-        Operand::Copy(write_back.value.clone()),
-        obj,
-    )?;
-    ctx.emit_temp_drop(write_back.key.local, write_back.key_watermark, obj.span);
-    let copy = write_back.value.local;
-    ctx.emit_temp_drop(copy, copy.0, obj.span);
-    Ok(())
+    /// The place, for a write into the block it refers to: the collection or
+    /// the instance there is the write's own already and stays at the same
+    /// address, so the map's entry it lies in is put back now, before the
+    /// write.
+    fn into_referring(self, ctx: &mut LoweringContext, span: Span) -> Place {
+        let place = self.place.clone();
+        self.finish(ctx, span);
+        place
+    }
+
+    /// The place, with the map's entry the caller puts back after the write.
+    pub(crate) fn into_parts(self) -> (Place, Option<EntryWriteBack>) {
+        (self.place, self.write_back)
+    }
 }
 
 /// Lowers `obj`, the value a write goes into, as a place every value on whose
 /// path is the program's own ([`lower_written_path`], then
-/// [`LoweredPath::make_own`]), reporting the entry the place has to be stored
-/// back into when it is a copy of a map's inline value.
+/// [`LoweredPath::make_own`]), reporting the entry to put back after the
+/// write when the place lies in a value a map lent.
 ///
 /// Returns `None` when `obj` is not a path of fields, collection elements and
 /// map entries starting at a binding a write may replace or at a value no
 /// binding holds, leaving the caller to lower it as before. Nothing is emitted
 /// in that case: the path is read in full before any of it is lowered, so an
 /// index or key expression is never evaluated twice.
-///
-/// For a collection receiver — what an indexed store or a mutating method
-/// writes into — the place is the collection itself, never a copy of a map's
-/// inline value: a value held as its bytes holds nothing counted, so no
-/// collection is reached through one and no write-back arises.
-// TODO: once a value with counted members is held as its bytes, a collection
-// can lie inside a map's entry. The receivers that take only the place
-// (`PendingReceiver::make_own`, `ElementPath::make_own`) then have to store
-// the entry back after the write, and a path through two such entries has one
-// write-back per entry.
 pub(crate) fn lower_written_entry_place(
     ctx: &mut LoweringContext,
     obj: &Expression,
@@ -207,7 +212,18 @@ pub(crate) fn lower_written_entry_place(
     let Some(path) = lower_written_path(ctx, obj)? else {
         return Ok(None);
     };
-    path.make_own(ctx, obj).map(Some)
+    path.make_own(ctx, obj, WriteInto::Value).map(Some)
+}
+
+/// What a write does to the value its path reaches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteInto {
+    /// Writes a part of it.
+    Value,
+    /// May put another value in its place, as a method assigning its own
+    /// receiver does: an entry the path ends at is put back even when what
+    /// the map lent is the address of a block.
+    Slot,
 }
 
 /// One step of a written path once the code computing it has run: its index
@@ -276,13 +292,26 @@ impl LoweredPath {
         self,
         ctx: &mut LoweringContext,
         obj: &Expression,
+        into: WriteInto,
     ) -> Result<WrittenPlace, LoweringError> {
-        let (place, write_back) = own_steps(ctx, self.root, &self.steps, obj)?;
+        let (place, write_back) = own_steps(ctx, self.root, &self.steps, (obj, into))?;
         Ok(WrittenPlace {
             place,
             write_back,
             temporary: self.temporary,
         })
+    }
+
+    /// [`Self::make_own`] for a write into the collection or the instance the
+    /// path ends at, whose address no write changes
+    /// ([`WrittenPlace::into_referring`]).
+    pub(crate) fn make_own_referring(
+        self,
+        ctx: &mut LoweringContext,
+        obj: &Expression,
+    ) -> Result<Place, LoweringError> {
+        let written = self.make_own(ctx, obj, WriteInto::Value)?;
+        Ok(written.into_referring(ctx, obj.span))
     }
 
     /// The path as a call takes it `out`: a field or an element of a
@@ -380,16 +409,27 @@ fn read_steps(
 
 /// Makes every value on the path from `root` through `steps` the program's
 /// own, outermost first, and answers the place the write goes into, with
-/// the store a map's entry on the way needs once the write is done.
+/// the map's entry to put back once the write is done when the place lies in
+/// a value a map lent.
+///
+/// A collection held in such a value is a block the value refers to: once it
+/// is the program's own nothing below it changes the value, so the entry is
+/// put back before the path goes on into the collection, and at most one
+/// entry is away from its map at a time.
 fn own_steps(
     ctx: &mut LoweringContext,
     mut place: Place,
     steps: &[LoweredStep],
-    obj: &Expression,
+    (obj, into): (&Expression, WriteInto),
 ) -> Result<(Place, Option<EntryWriteBack>), LoweringError> {
-    let mut write_back = None;
+    let mut write_back: Option<EntryWriteBack> = None;
     let mut holder: Option<&Type> = None;
-    for step in steps {
+    for (position, step) in steps.iter().enumerate() {
+        if matches!(step, LoweredStep::Element(..) | LoweredStep::Entry(..)) {
+            if let Some(reached) = write_back.take() {
+                reached.store(ctx, obj.span);
+            }
+        }
         let ty = match step {
             LoweredStep::Root(ty) => ty,
             LoweredStep::Receiver(ty) => {
@@ -416,9 +456,9 @@ fn own_steps(
                 ty
             }
             LoweredStep::Entry(key, value_ty) => {
-                let entry = own_entry_place(ctx, &place, key.clone(), value_ty, obj)?;
-                place = entry.place;
-                write_back = entry.write_back;
+                let is_replaced = into == WriteInto::Slot && position + 1 == steps.len();
+                let entry = (key.clone(), value_ty, is_replaced);
+                (place, write_back) = own_entry_place(ctx, &place, entry, obj)?;
                 holder = Some(value_ty);
                 continue;
             }
@@ -529,13 +569,15 @@ impl ElementPath {
     }
 
     /// Makes every value on the path the program's own, outermost first,
-    /// and answers the place it names, for a write into it.
+    /// and answers the place it names, for a write into the collection there
+    /// ([`WrittenPlace::into_referring`]).
     pub(crate) fn make_own(
         self,
         ctx: &mut LoweringContext,
         obj: &Expression,
     ) -> Result<Place, LoweringError> {
-        Ok(own_steps(ctx, self.root, &self.steps, obj)?.0)
+        let written = self.make_own_written(ctx, obj)?;
+        Ok(written.into_referring(ctx, obj.span))
     }
 
     /// [`Self::make_own_written`] for the value holding a part `elem`
@@ -556,15 +598,15 @@ impl ElementPath {
     }
 
     /// Makes every value on the path the program's own, outermost first,
-    /// and answers the place it names with the store back a map's entry
-    /// held as its bytes on the way needs once the write is done
-    /// ([`WrittenPlace::finish`]).
+    /// and answers the place it names with the map's entry to put back once
+    /// the write is done ([`WrittenPlace::finish`]).
     pub(crate) fn make_own_written(
         self,
         ctx: &mut LoweringContext,
         obj: &Expression,
     ) -> Result<WrittenPlace, LoweringError> {
-        let (place, write_back) = own_steps(ctx, self.root, &self.steps, obj)?;
+        let into = (obj, WriteInto::Value);
+        let (place, write_back) = own_steps(ctx, self.root, &self.steps, into)?;
         Ok(WrittenPlace {
             place,
             write_back,
@@ -1095,49 +1137,40 @@ fn field_step<'e>(
 /// only the map holds.
 ///
 /// A map reaches its entries only through the runtime, so there is no slot to
-/// write a copy into: the lookup hands back a borrow of the entry, and an entry
-/// anything else also holds is copied and the copy stored back under the same
-/// key — the map releasing the original — before the entry is looked up again.
+/// write into. A lookup lends what the entry holds: the bytes of a value held
+/// as its bytes, which the write changes where they were read to and the
+/// caller then puts back ([`EntryWriteBack`]), or the address of a block. A
+/// block anything else also holds is copied and the copy stored back under
+/// the same key — the map releasing the original — before the entry is looked
+/// up again. Any other block is written where it is, and an entry a write may
+/// put another such block in (`is_replaced`) is put back like the bytes.
 fn own_entry_place(
     ctx: &mut LoweringContext,
     map: &Place,
-    key: EntryKey,
-    value_ty: &Type,
+    (key, value_ty, is_replaced): (EntryKey, &Type, bool),
     obj: &Expression,
-) -> Result<WrittenPlace, LoweringError> {
+) -> Result<(Place, Option<EntryWriteBack>), LoweringError> {
     use super::assignment_expr::emit_map_get_checked_call;
-    let EntryKey {
-        place: key_place,
-        watermark: key_watermark,
-        span: key_span,
-    } = key;
     let lookup = |ctx: &mut LoweringContext| {
         let map_op = Operand::Copy(map.clone());
-        let key_op = Operand::Copy(key_place.clone());
+        let key_op = Operand::Copy(key.place.clone());
         let entry = emit_map_get_checked_call(ctx, map_op, key_op, value_ty, obj.span);
         crate::mir::lowering::helpers::ensure_place(ctx, entry, obj.span)
     };
     let entry = lookup(ctx);
-    if ctx.body.value_layout(&value_ty.kind).is_some() {
-        let entry = owned_entry_copy(ctx, entry, value_ty, obj.span);
-        return Ok(WrittenPlace {
-            place: entry.clone(),
-            write_back: Some(EntryWriteBack {
-                map: map.clone(),
-                key: key_place,
-                key_watermark,
-                value: entry,
-            }),
-            temporary: None,
-        });
+    let unsharing = unsharing(&ctx.body, value_ty);
+    let is_held_as_bytes = ctx.body.value_layout(&value_ty.kind).is_some();
+    if is_held_as_bytes || (is_replaced && unsharing.is_none()) {
+        let write_back = EntryWriteBack {
+            map: map.clone(),
+            key,
+            value: entry.clone(),
+        };
+        return Ok((entry, Some(write_back)));
     }
-    let Some(unsharing) = unsharing(&ctx.body, value_ty) else {
-        ctx.emit_temp_drop(key_place.local, key_watermark, key_span);
-        return Ok(WrittenPlace {
-            place: entry,
-            write_back: None,
-            temporary: None,
-        });
+    let Some(unsharing) = unsharing else {
+        ctx.emit_temp_drop(key.place.local, key.watermark, key.span);
+        return Ok((entry, None));
     };
     let join_bb = branch_when_shared(ctx, &entry, obj.span);
     let copy = ctx.push_temp(value_ty.clone(), obj.span);
@@ -1149,7 +1182,7 @@ fn own_entry_place(
     super::assignment_expr::emit_map_set_call(
         ctx,
         Operand::Copy(map.clone()),
-        Operand::Copy(key_place.clone()),
+        Operand::Copy(key.place.clone()),
         copy_op,
         obj,
     )?;
@@ -1160,30 +1193,8 @@ fn own_entry_place(
     ));
     ctx.set_current_block(join_bb);
     let entry = lookup(ctx);
-    ctx.emit_temp_drop(key_place.local, key_watermark, key_span);
-    Ok(WrittenPlace {
-        place: entry,
-        write_back: None,
-        temporary: None,
-    })
-}
-
-/// The copy of a map's entry a write lands in: `entry`, the bytes the lookup
-/// handed back, or, when those bytes hold counted members, a temp that owns
-/// them, since the lookup only lends what the map still holds.
-// TODO: a string or collection member written through the copy is shared with
-// the entry still in the map, so the write copies it; writing in the entry's
-// own slot would not.
-fn owned_entry_copy(ctx: &mut LoweringContext, entry: Place, value_ty: &Type, span: Span) -> Place {
-    if !ctx.holds_counted(&value_ty.kind) {
-        return entry;
-    }
-    let copy = Place::new(ctx.push_temp(value_ty.clone(), span));
-    ctx.push_statement(Statement {
-        kind: StatementKind::Assign(copy.clone(), Rvalue::Use(Operand::Copy(entry))),
-        span,
-    });
-    copy
+    ctx.emit_temp_drop(key.place.local, key.watermark, key.span);
+    Ok((entry, None))
 }
 
 /// The index of an element step, lowered into a local: read on the spot when

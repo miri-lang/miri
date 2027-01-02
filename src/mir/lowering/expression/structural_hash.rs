@@ -30,6 +30,7 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::compiler_intrinsics as intrinsics;
 use crate::mir::lowering::context::LoweringContext;
+use crate::mir::lowering::helpers::payload_elem;
 use crate::mir::symbol::RuntimeCallee;
 use crate::mir::symbol::Symbol;
 use crate::mir::{
@@ -299,7 +300,7 @@ fn emit_enum_hash(
             let payload = materialize_field(
                 ctx,
                 &place,
-                PlaceElem::Field(payload_idx + 1),
+                payload_elem(ctx, variant_idx, payload_idx, payload_ty),
                 payload_ty,
                 span,
             );
