@@ -138,4 +138,5 @@ pub mod values_named_by_later_uses;
 pub mod variant_payload_places;
 pub mod word_stores_beside_borrows;
 pub mod wrapped_arguments;
+pub mod writes_beside_copies;
 pub mod written_operand_order;

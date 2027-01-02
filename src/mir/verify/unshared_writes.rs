@@ -41,10 +41,14 @@
 //!
 //! A place the program does not hold privately — one rooted at a parameter
 //! not declared `out`, a capture, a borrow, a gpu-resident binding or a local
-//! whose address is taken, or reached through a value no write copies, like a
-//! class instance — is forgotten at every point that may run program code:
+//! whose address is taken, or reached through a class instance, which every
+//! name of it writes — is forgotten at every point that may run program code:
 //! such a call, a release that may run a drop hook, and a runtime call that
-//! calls a closure or may release an element whose release runs a hook.
+//! calls a closure or may release an element whose release runs a hook. A
+//! place inside a value with no block of its own, a struct held as its bytes,
+//! is held as privately as that value: its bytes are its holder's, and a copy
+//! of them, which retains each collection among them, forgets every place
+//! inside.
 //!
 //! A field or element a call takes `out` is written by the callee in place,
 //! through its address, so every value a write copies on the way to it — the
@@ -89,7 +93,7 @@ use crate::mir::place::PlaceContext;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::residency::{READBACK_FN, UPLOAD_FN};
 use crate::mir::type_facts::unsharing::{
-    boxed_layer_unsharing, is_copied_on_write, variant_unsharing,
+    boxed_layer_unsharing, holds_members_by_name, is_copied_on_write, variant_unsharing,
 };
 use crate::mir::type_facts::DropHookReach;
 use crate::mir::visitor::Visitor;
@@ -875,7 +879,8 @@ impl<'a> Model<'a> {
     }
 
     /// Forgets what a second holder of `place`'s value now reaches: `place`
-    /// itself, and each place reached through it by values a write copies.
+    /// itself, and each place reached through it by values that hold what is
+    /// inside them by name.
     /// A class instance is shared by design, so another name of one does
     /// not hold the blocks its fields hold a second time; a fact below it
     /// lives on until code that may reach the instance runs.
@@ -926,8 +931,9 @@ impl<'a> Model<'a> {
         });
     }
 
-    /// Whether `place` covers `known` through values a write copies alone:
-    /// `place` and every place between it and `known`.
+    /// Whether another name of what `place` holds is another holder of what
+    /// `known` holds: `place` covers `known`, and it and every place between
+    /// hold what is inside them by name ([`holds_members_by_name`]).
     fn is_reached_by_copies(&self, place: &Place, known: &Place) -> bool {
         place.covers(known)
             && (place.projection.len()..known.projection.len()).all(|length| {
@@ -935,7 +941,8 @@ impl<'a> Model<'a> {
                     local: known.local,
                     projection: known.projection[..length].to_vec(),
                 };
-                (self.places.declared(&between)).is_none_or(|ty| is_copied_on_write(self.body, &ty))
+                (self.places.declared(&between))
+                    .is_none_or(|ty| holds_members_by_name(self.body, &ty))
             })
     }
 
@@ -1003,9 +1010,9 @@ impl<'a> Model<'a> {
     }
 
     /// Whether only this body reaches `place`: its root is a local of its
-    /// own nothing else reaches, and every value it is reached through is
-    /// one a write copies first or, like a class instance just built, one
-    /// `facts` know no other name holds.
+    /// own nothing else reaches, and every value it is reached through holds
+    /// what is inside it by name ([`holds_members_by_name`]) or is, like a
+    /// class instance just built, one `facts` know no other name holds.
     fn is_private(&self, place: &Place, facts: &Facts) -> bool {
         if self.shared_roots.contains(&place.local) {
             return false;
@@ -1015,9 +1022,9 @@ impl<'a> Model<'a> {
                 local: place.local,
                 projection: place.projection[..length].to_vec(),
             };
-            let is_copied = (self.places.declared(&prefix))
-                .is_some_and(|ty| is_copied_on_write(self.body, &ty));
-            is_copied || facts.contains(&Fact::Unshared(prefix))
+            let is_held_by_name = (self.places.declared(&prefix))
+                .is_some_and(|ty| holds_members_by_name(self.body, &ty));
+            is_held_by_name || facts.contains(&Fact::Unshared(prefix))
         })
     }
 

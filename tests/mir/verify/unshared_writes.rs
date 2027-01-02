@@ -609,6 +609,107 @@ fn a_field_of_a_struct_held_in_place_needs_no_check_of_the_struct() {
     assert_clean(&body);
 }
 
+/// `[int]?`, held as the list's own pointer, null when absent.
+fn optional_list() -> TypeKind {
+    TypeKind::Option(Box::new(ty(list())))
+}
+
+/// `([int], int)`, held as its bytes.
+fn small_list_pair() -> TypeKind {
+    TypeKind::Tuple(vec![type_expr(list()), type_expr(int())])
+}
+
+/// Every type with no block of its own holding a list, with the path from
+/// its local `_1` to the list.
+fn holders_without_a_block() -> Vec<(TypeKind, Place)> {
+    let optional_pouch = TypeKind::Option(Box::new(ty(pouch())));
+    let within_optional = Place {
+        local: Local(1),
+        projection: vec![PlaceElem::Field(0), PlaceElem::Field(0)],
+    };
+    vec![
+        (pouch(), field(1, 0)),
+        (small_list_pair(), field(1, 0)),
+        (optional_list(), field(1, 0)),
+        (optional_pouch, within_optional),
+    ]
+}
+
+/// A push into `held`, a list reached from the local `_1` of type `holder`:
+/// the check on the list and its copy path, a call to a function of the
+/// program handed nothing of `_1`, then `before_write` in the block the push
+/// ends. `_6` is a spare local of the holder's type.
+fn list_in_a_local_called_then_pushed(
+    (holder, held): &(TypeKind, Place),
+    before_write: Vec<Statement>,
+) -> Body {
+    let locals = [
+        TypeKind::Void,
+        holder.clone(),
+        TypeKind::Boolean,
+        list(),
+        TypeKind::Void,
+        TypeKind::Void,
+        holder.clone(),
+    ];
+    let own = vec![
+        release(held.clone()),
+        statement(StatementKind::Reassign(
+            held.clone(),
+            Rvalue::Use(moved(local(3))),
+        )),
+    ];
+    let blocks = vec![
+        block(
+            Vec::new(),
+            runtime(rt::RC_IS_SHARED, vec![copy(held.clone())], 2, 1),
+        ),
+        block(Vec::new(), branch(2, 3, 2)),
+        block(
+            Vec::new(),
+            runtime(rt::LIST_CLONE, vec![copy(held.clone())], 3, 4),
+        ),
+        block(Vec::new(), program(Vec::new(), 5, 5)),
+        block(own, goto(3)),
+        block(before_write, push(held.clone(), 4, 6)),
+        returning(Vec::new()),
+    ];
+    body_of(&locals, 0, blocks)
+}
+
+/// The bytes of a local are its own, so a function handed nothing of them
+/// reaches no list they name.
+#[test]
+fn a_list_in_a_local_without_a_block_stays_checked_across_a_call_handed_nothing_of_it() {
+    for holder in holders_without_a_block() {
+        assert_clean(&list_in_a_local_called_then_pushed(&holder, Vec::new()));
+    }
+}
+
+/// A class instance is reached by every name of it, one the called function
+/// may hold included.
+#[test]
+fn a_list_in_a_class_instance_is_forgotten_across_a_call_handed_nothing_of_it() {
+    let body = list_in_a_local_called_then_pushed(&(crate_class(), field(1, 0)), Vec::new());
+    assert_one_finding(&body, "_1.0", rt::LIST_PUSH);
+}
+
+/// Copying a value with no block of its own retains each list among its
+/// members, so a list checked before the copy is shared after it.
+#[test]
+fn a_list_in_a_local_copied_after_its_check_is_flagged() {
+    for holder in holders_without_a_block() {
+        let taken = vec![retain(local(1)), copy_into(6, 1)];
+        let found = findings(&list_in_a_local_called_then_pushed(&holder, taken));
+        assert_eq!(found.len(), 1, "{:?}: {found:?}", holder.0);
+        let message = &found[0].message;
+        assert!(
+            message.contains(&format!("writes `{}` in place", holder.1)),
+            "{message}"
+        );
+    }
+}
+
 #[test]
 fn a_field_written_from_the_shared_edge_with_no_copy_is_flagged() {
     let mut body = checked_field_then_pushed(2, 3, Vec::new());
