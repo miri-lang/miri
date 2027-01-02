@@ -104,21 +104,31 @@ impl TypeChecker {
         for held in std::mem::take(&mut self.held_float_literals) {
             let recorded = (self.type_table.types.get(&held.expr_id))
                 .map_or(TypeKind::Float, |ty| ty.kind.clone());
-            let in_f32 = if held.on_device {
-                device_scalar(&recorded) == Some(DeviceScalar::F32)
-            } else {
-                matches!(recorded, TypeKind::F32)
-            };
-            if !in_f32 {
-                continue;
-            }
             self.report_in_source(held.source.as_deref(), |this| {
-                if held.on_device {
-                    this.refuse_device_float(held.value, held.span);
-                } else {
-                    this.refuse_f32_literal(held.value, held.span);
-                }
+                this.refuse_float_past_width(held.value, &recorded, held.on_device, held.span);
             });
+        }
+    }
+
+    /// Reports the float `value` the source writes at `span` when the width
+    /// `stored` it takes there rounds it to infinity: an `f32`, or any float
+    /// `on_device` code holds in 32 bits.
+    pub(crate) fn refuse_float_past_width(
+        &mut self,
+        value: f64,
+        stored: &TypeKind,
+        on_device: bool,
+        span: Span,
+    ) {
+        if !is_past_f32(value) {
+            return;
+        }
+        if on_device {
+            if device_scalar(stored) == Some(DeviceScalar::F32) {
+                self.refuse_device_float(value, span);
+            }
+        } else if matches!(stored, TypeKind::F32) {
+            self.refuse_f32_literal(value, span);
         }
     }
 

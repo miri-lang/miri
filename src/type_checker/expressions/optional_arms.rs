@@ -86,7 +86,7 @@ impl TypeChecker {
     /// literal other than `None`, a regular expression, a constant the guard
     /// compares (one of `equated`), or a variant of an enum other than the
     /// optional, named through its enum.
-    fn is_compared_value(&self, pattern: &Pattern, equated: &[String]) -> bool {
+    pub(super) fn is_compared_value(&self, pattern: &Pattern, equated: &[String]) -> bool {
         match pattern {
             Pattern::Literal(literal) => !matches!(literal, Literal::None),
             Pattern::Regex(_) => true,
@@ -128,7 +128,7 @@ impl TypeChecker {
 
     /// The types of the `count` elements of a tuple `subject`; `None` when it
     /// is not a tuple of that many, which checking the pattern reports.
-    fn element_types(&self, subject: &Type, count: usize) -> Option<Vec<Type>> {
+    pub(super) fn element_types(&self, subject: &Type, count: usize) -> Option<Vec<Type>> {
         let TypeKind::Tuple(elements) = &subject.kind else {
             return None;
         };
@@ -142,7 +142,7 @@ impl TypeChecker {
     /// at a place holding a `subject`; `None` when the pattern names no
     /// variant of the subject's type with that many, which checking the
     /// pattern reports.
-    fn payload_types(
+    pub(super) fn payload_types(
         &self,
         (variant, count): (&Pattern, usize),
         subject: &Type,

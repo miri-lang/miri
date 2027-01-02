@@ -233,7 +233,8 @@ fn compared_value(pattern: &Pattern) -> Pattern {
 
 /// `literal` at the width a written literal of its value is recorded at: an
 /// integer at the narrowest that holds it, a float widened to 64 bits, which
-/// an `f32` value is exactly.
+/// an `f32` value is exactly. The two zeros are one value, as `==` says they
+/// are, so an arm comparing with either matches both.
 fn literal_value(literal: &Literal) -> Literal {
     match literal {
         Literal::Integer(number) => Literal::Integer(
@@ -241,6 +242,9 @@ fn literal_value(literal: &Literal) -> Literal {
                 .above_i128()
                 .map_or_else(|| int(number.to_i128()), IntegerLiteral::U128),
         ),
+        Literal::Float(number) if number.is_zero() => {
+            Literal::Float(FloatLiteral::F64(0.0_f64.to_bits()))
+        }
         Literal::Float(number) => Literal::Float(FloatLiteral::F64(number.value().to_bits())),
         Literal::String(_)
         | Literal::Boolean(_)
