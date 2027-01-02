@@ -105,7 +105,7 @@ const DISK: &Reason = &Reason {
 
 /// How many entries [`PENDING`] holds, so that a change to the list shows as a
 /// number in review.
-pub const LISTED: usize = 313;
+pub const LISTED: usize = 314;
 
 /// Each program, by the path of the test that runs it from the test binary's
 /// root, or a conformance fixture, by its path from the repository root, with
@@ -257,6 +257,7 @@ pub const PENDING: &[(&str, &Reason)] = &[
     ("integration::constant::folded::const_array_of_folded_floats_is_read_by_a_function", CONSTANT_TABLE),
     ("integration::constant::modules::a_constant_of_the_program_never_stands_in_for_a_module_constant", CONSTANT_TABLE),
     ("integration::constant::modules::a_function_reads_the_constants_of_its_own_module", CONSTANT_TABLE),
+    ("integration::constant::order::a_table_computed_from_later_constants_is_one_table_in_every_order", CONSTANT_TABLE),
     ("integration::constant::tables::const_grid_read_by_row_in_a_loop_allocates_nothing_per_read", CONSTANT_TABLE),
     ("integration::constant::tables::const_table_copy_reversed_leaves_the_constant", CONSTANT_TABLE),
     ("integration::constant::tables::const_table_copy_sorted_leaves_the_constant", CONSTANT_TABLE),

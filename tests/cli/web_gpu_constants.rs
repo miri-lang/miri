@@ -61,14 +61,17 @@ fn build_web(main: &str, modules: &[(&str, &str)]) -> WebBuild {
     }
 }
 
-fn buffer_length(manifest: &Value, name: &str) -> Option<u64> {
+fn buffer<'m>(manifest: &'m Value, name: &str) -> &'m Value {
     manifest["buffers"]
         .as_array()
         .unwrap_or_else(|| panic!("manifest.buffers must be an array: {manifest}"))
         .iter()
         .find(|buffer| buffer["name"] == name)
-        .unwrap_or_else(|| panic!("no buffer {name:?} in {manifest}"))["length"]
-        .as_u64()
+        .unwrap_or_else(|| panic!("no buffer {name:?} in {manifest}"))
+}
+
+fn buffer_length(manifest: &Value, name: &str) -> Option<u64> {
+    buffer(manifest, name)["length"].as_u64()
 }
 
 fn frame_passes(manifest: &Value) -> &Vec<Value> {
@@ -270,4 +273,49 @@ forall i in 0..16
     }
     let written = build_web(&program("const TENTH = 0.1\nconst SCALE = TENTH"), &[]);
     assert_eq!(buffer_length(&written.manifest(), "data"), Some(16));
+}
+
+/// A bundle's fixed numbers are the same whatever order the constants they
+/// are computed from are written in, and wherever they stand beside the code
+/// reading them.
+#[test]
+fn web_gpu_reads_a_chain_of_constants_in_every_order() {
+    let chain = [
+        "const SIZE = SIDE * 2",
+        "const SIDE = ROUNDS + 4",
+        "const ROUNDS = 4",
+    ];
+    let code = "
+gpu var a = Array<f32, SIZE>()
+gpu var b = Array<f32, SIZE>()
+gpu var steps = [ROUNDS, SIDE]
+
+gpu frame
+    for _round in 0..ROUNDS
+        forall i in 0..SIZE
+            b[i] = a[i] + (steps[0] as f32)
+";
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let constants = order.map(|at| chain[at]).join("\n");
+        for program in [
+            format!("use system.collections.array\n{code}\n{constants}\n"),
+            format!("use system.collections.array\n\n{constants}\n{code}"),
+        ] {
+            let manifest = build_web(&program, &[]).manifest();
+            assert_eq!(buffer_length(&manifest, "a"), Some(16), "{program}");
+            assert_eq!(frame_passes(&manifest).len(), 4, "{program}");
+            assert_eq!(
+                buffer(&manifest, "steps")["initialData"],
+                serde_json::json!([4, 8]),
+                "{program}"
+            );
+        }
+    }
 }

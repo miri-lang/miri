@@ -384,15 +384,31 @@ pub(crate) fn inline_value_constants(arg: &TypeArgument, context: &Context) -> T
 /// program runs has no value until then, so an argument built from it names no
 /// single instantiation.
 pub(crate) fn non_constant_value_operand(arg: &TypeArgument, context: &Context) -> Option<String> {
+    operand_names(arg)
+        .into_iter()
+        .find(|name| !is_constant_name(name, context))
+        .map(str::to_string)
+}
+
+/// The names the value argument `arg` is written with, in order: its
+/// operands', or its own when it is a bare name, which parses as a type.
+fn operand_names(arg: &TypeArgument) -> Vec<&str> {
     let mut names = Vec::new();
     match &arg.node {
         TypeArgKind::Value(value) => collect_value_names(value, &mut names),
         TypeArgKind::Type(..) => names.extend(written_name(arg)),
     }
     names
-        .into_iter()
-        .find(|name| !is_constant_name(name, context))
-        .map(str::to_string)
+}
+
+/// Whether the value argument `arg` is written with a `const` whose own
+/// declaration was refused, which left it no type: an argument read from it
+/// has no value either, and is not refused again for that.
+pub(crate) fn names_a_refused_constant(arg: &TypeArgument, context: &Context) -> bool {
+    operand_names(arg).into_iter().any(|name| {
+        (context.resolve_value_info(name))
+            .is_some_and(|info| info.is_constant && matches!(info.ty.kind, TypeKind::Error))
+    })
 }
 
 /// Whether `name` is a generic parameter in scope or an integer `const`.
@@ -413,18 +429,16 @@ fn binding_operand(
     context: &Context,
     global_types: &HashMap<String, TypeDefinition>,
 ) -> Option<String> {
-    let mut names = Vec::new();
-    match &arg.node {
-        TypeArgKind::Value(value) => collect_value_names(value, &mut names),
-        TypeArgKind::Type(..) => names.extend(written_name(arg)),
-    }
     let is_binding = |name: &&str| {
         context.resolve_type_definition(name).is_none()
             && !global_types.contains_key(*name)
             && (context.resolve_value_info(name))
                 .is_some_and(|info| !info.is_constant && !matches!(info.ty.kind, TypeKind::Meta(_)))
     };
-    names.into_iter().find(is_binding).map(str::to_string)
+    operand_names(arg)
+        .into_iter()
+        .find(is_binding)
+        .map(str::to_string)
 }
 
 /// Whether `name` is a `let` holding an integer the checker knows: a value
@@ -436,15 +450,19 @@ fn is_let_holding_an_integer(name: &str, context: &Context) -> bool {
 
 impl TypeChecker {
     /// Refuses the value argument `arg` of `class` when it names a `let`, a
-    /// `var` or a parameter in scope, and answers whether it did. A bare
-    /// name in a value slot parses as a type, so without this the binding
-    /// would be looked up as a type and reported as one nobody declared.
+    /// `var` or a parameter in scope, and answers whether it is refused: here,
+    /// or where a `const` it names is declared. A bare name in a value slot
+    /// parses as a type, so without this the binding would be looked up as a
+    /// type and reported as one nobody declared.
     pub(crate) fn refuse_binding_in_value_argument(
         &mut self,
         class: &str,
         arg: &TypeArgument,
         context: &Context,
     ) -> bool {
+        if names_a_refused_constant(arg, context) {
+            return true;
+        }
         let global_types = &self.type_table.global_type_definitions;
         let Some(operand) = binding_operand(arg, context, global_types) else {
             return false;
