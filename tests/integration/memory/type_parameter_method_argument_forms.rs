@@ -39,7 +39,7 @@ class Looker implements Stash
     public fn stash(x Shown) int
         return x.n
 
-fn hand<U implements Stash>(u U, x Shown) int
+fn hand<U implements Stash>(u out U, x Shown) int
     return u.stash(x)
 
 fn make(n int) Shown
@@ -54,6 +54,36 @@ fn with_prelude(forms: &str, main: &str) -> String {
 /// in the call.
 fn printing(call: &str) -> String {
     format!("fn main()\n    println(f\"r {{{call}}}\")\n")
+}
+
+/// The function `name`, which answers what `call` does of a receiver it
+/// builds and hands it `out`, `rest` the arguments after it. The receiver
+/// ends before the function returns.
+fn answering(name: &str, call: &str, receiver: &str, rest: &str) -> String {
+    format!("fn {name}() int\n    var s = {receiver}\n    return {call}(out s{rest})\n\n")
+}
+
+/// `main` printing what `call` answers of a receiver it builds and hands it
+/// `out`, `rest` the arguments after it.
+fn printing_of(call: &str, receiver: &str, rest: &str) -> String {
+    format!(
+        "{}{}",
+        answering("answer", call, receiver, rest),
+        printing("answer()")
+    )
+}
+
+/// `main` printing, under a label each, what every call of `calls` answers
+/// of the receiver named beside it, then that it ends.
+fn printing_each(calls: &[(&str, &str, &str, &str)]) -> String {
+    let named = |index: usize| format!("answer_{index}");
+    let functions: String = (calls.iter().enumerate())
+        .map(|(index, (_, call, receiver, rest))| answering(&named(index), call, receiver, rest))
+        .collect();
+    let lines: String = (calls.iter().enumerate())
+        .map(|(index, (label, ..))| format!("    println(f\"{label} {{{}()}}\")\n", named(index)))
+        .collect();
+    format!("{functions}fn main()\n{lines}    println(\"end\")\n")
 }
 
 /// Asserts `source` is refused with `code` at the line holding `marker`,
@@ -77,27 +107,27 @@ fn assert_one_holder_output(source: &str, expected: &str) {
 /// walked by a loop, one read by index, one bound to a local first, and one
 /// relayed to `hand`.
 const BORROWED: &str = r#"
-fn give_all<U implements Stash>(u U, items List<Shown>) int
+fn give_all<U implements Stash>(u out U, items List<Shown>) int
     var total = 0
     for s in items
         total = total + u.stash(s)
     return total
 
-fn give_first<U implements Stash>(u U, items List<Shown>) int
+fn give_first<U implements Stash>(u out U, items List<Shown>) int
     return u.stash(items[0])
 
-fn give_bound<U implements Stash>(u U, items List<Shown>) int
+fn give_bound<U implements Stash>(u out U, items List<Shown>) int
     let first = items[0]
     return u.stash(first)
 
-fn relay_first<V implements Stash>(v V, items List<Shown>) int
-    return hand(v, items[0])
+fn relay_first<V implements Stash>(v out V, items List<Shown>) int
+    return hand(out v, items[0])
 "#;
 
 /// `main` handing a list it owns to `call` at `receiver`.
 fn handing_a_list(call: &str, receiver: &str) -> String {
     format!(
-        "fn main()\n    if true\n        let items = List([Shown(n: 1), Shown(n: 2)])\n        println(f\"r {{{call}({receiver}, items)}}\")\n    println(\"end\")\n"
+        "fn main()\n    if true\n        var s = {receiver}\n        let items = List([Shown(n: 1), Shown(n: 2)])\n        println(f\"r {{{call}(out s, items)}}\")\n    println(\"end\")\n"
     )
 }
 
@@ -110,7 +140,7 @@ fn an_element_borrowed_from_a_place_handed_to_a_keeping_method_is_refused_at_tha
         ("give_all", "total = total + u.stash(s)"),
         ("give_first", "return u.stash(items[0])"),
         ("give_bound", "return u.stash(first)"),
-        ("relay_first", "return hand(v, items[0])"),
+        ("relay_first", "return hand(out v, items[0])"),
     ];
     for (call, marker) in cases {
         let source = with_prelude(BORROWED, &handing_a_list(call, "Keeper()"));
@@ -138,7 +168,7 @@ fn an_element_borrowed_from_a_place_handed_to_a_reading_method_is_lent() {
 /// reading it, directly and relayed to `hand`, or reading the optional it
 /// was matched out of.
 const PAYLOADS: &str = r#"
-fn give_payload<U implements Stash>(u U) int
+fn give_payload<U implements Stash>(u out U) int
     let o Shown? = Some(Shown(n: 3))
     match o
         Some(x)
@@ -147,11 +177,11 @@ fn give_payload<U implements Stash>(u U) int
             return r
         None: return 0
 
-fn relay_payload<V implements Stash>(v V) int
+fn relay_payload<V implements Stash>(v out V) int
     let o Shown? = Some(Shown(n: 3))
     match o
         Some(x)
-            let r = hand(v, x)
+            let r = hand(out v, x)
             println(f"relayed {x.n}")
             return r
         None: return 0
@@ -161,7 +191,7 @@ fn present(o Shown?) bool
         Some(_): return true
         None: return false
 
-fn give_then_read<U implements Stash>(u U) int
+fn give_then_read<U implements Stash>(u out U) int
     let o Shown? = Some(Shown(n: 3))
     var r = 0
     match o
@@ -174,7 +204,7 @@ fn give_then_read<U implements Stash>(u U) int
 /// A generic body handing `stash` the payload of an optional it owns, not
 /// reading it again.
 const PAYLOAD_ONCE: &str = r#"
-fn give_payload_once<U implements Stash>(u U) int
+fn give_payload_once<U implements Stash>(u out U) int
     let o Shown? = Some(Shown(n: 4))
     match o
         Some(x)
@@ -195,7 +225,7 @@ fn a_read_after_handing_a_payload_to_a_keeping_method_is_refused_at_that_copy() 
         ("give_then_read", "again {present(o)}"),
     ];
     for (call, marker) in cases {
-        let source = with_prelude(PAYLOADS, &printing(&format!("{call}(Keeper())")));
+        let source = with_prelude(PAYLOADS, &printing_of(call, "Keeper()", ""));
         assert_refused_at_copy(&source, "MER_OWN_003", marker, "Keeper");
     }
 }
@@ -206,13 +236,11 @@ fn a_read_after_handing_a_payload_to_a_keeping_method_is_refused_at_that_copy() 
 fn a_payload_handed_to_a_reading_method_stays_the_optionals() {
     let source = with_prelude(
         PAYLOADS,
-        r#"
-fn main()
-    println(f"r {give_payload(Looker())}")
-    println(f"r {relay_payload(Looker())}")
-    println(f"r {give_then_read(Looker())}")
-    println("end")
-"#,
+        &printing_each(&[
+            ("r", "give_payload", "Looker()", ""),
+            ("r", "relay_payload", "Looker()", ""),
+            ("r", "give_then_read", "Looker()", ""),
+        ]),
     );
     let expected = "after 3\ndrop 3\nr 3\nrelayed 3\ndrop 3\nr 3\nagain true\ndrop 3\nr 3\nend";
     assert_one_holder_output(&source, expected);
@@ -224,12 +252,10 @@ fn main()
 fn a_payload_handed_once_is_taken_at_a_keeping_copy_and_lent_at_a_reading_one() {
     let source = with_prelude(
         PAYLOAD_ONCE,
-        r#"
-fn main()
-    println(f"read {give_payload_once(Looker())}")
-    println(f"kept {give_payload_once(Keeper())}")
-    println("end")
-"#,
+        &printing_each(&[
+            ("read", "give_payload_once", "Looker()", ""),
+            ("kept", "give_payload_once", "Keeper()", ""),
+        ]),
     );
     let expected = "stashed\ndrop 4\nread 4\nstashed\ndrop 4\nkept 1\nend";
     assert_one_holder_output(&source, expected);
@@ -238,14 +264,14 @@ fn main()
 /// Generic bodies handing `stash` a value the argument builds, directly and
 /// relayed to `hand`.
 const BUILT: &str = r#"
-fn give_built<U implements Stash>(u U) int
+fn give_built<U implements Stash>(u out U) int
     let a = u.stash(Shown(n: 5))
     let b = u.stash(make(6))
     println("body ends")
     return a + b
 
-fn relay_built<V implements Stash>(v V) int
-    let r = hand(v, Shown(n: 9))
+fn relay_built<V implements Stash>(v out V) int
+    let r = hand(out v, Shown(n: 9))
     println("relayed")
     return r
 "#;
@@ -257,14 +283,12 @@ fn relay_built<V implements Stash>(v V) int
 fn a_value_the_argument_builds_is_taken_at_a_keeping_copy_and_lent_at_a_reading_one() {
     let source = with_prelude(
         BUILT,
-        r#"
-fn main()
-    println(f"read {give_built(Looker())}")
-    println(f"kept {give_built(Keeper())}")
-    println(f"read {relay_built(Looker())}")
-    println(f"kept {relay_built(Keeper())}")
-    println("end")
-"#,
+        &printing_each(&[
+            ("read", "give_built", "Looker()", ""),
+            ("kept", "give_built", "Keeper()", ""),
+            ("read", "relay_built", "Looker()", ""),
+            ("kept", "relay_built", "Keeper()", ""),
+        ]),
     );
     let expected = "drop 5\ndrop 6\nbody ends\nread 11\nbody ends\ndrop 5\ndrop 6\nkept 3\n\
                     drop 9\nrelayed\nread 9\nrelayed\ndrop 9\nkept 1\nend";
@@ -291,7 +315,7 @@ class ReadsBoth implements Pair
     public fn pair(a Shown, b Shown) int
         return a.n + b.n
 
-fn both<P implements Pair>(p P) int
+fn both<P implements Pair>(p out P) int
     let x = Shown(n: 4)
     let r = p.pair(x, x)
     println("paired")
@@ -303,7 +327,7 @@ fn both<P implements Pair>(p P) int
 /// `KeepsSecond.pair` is.
 #[test]
 fn a_binding_handed_twice_to_a_method_keeping_one_position_is_refused_at_that_copy() {
-    let source = with_prelude(PAIRED, &printing("both(KeepsSecond())"));
+    let source = with_prelude(PAIRED, &printing_of("both", "KeepsSecond()", ""));
     assert_refused_at_copy(&source, "MER_OWN_003", "p.pair(x, x)", "KeepsSecond");
 }
 
@@ -311,7 +335,7 @@ fn a_binding_handed_twice_to_a_method_keeping_one_position_is_refused_at_that_co
 /// releases once.
 #[test]
 fn a_binding_handed_twice_to_a_reading_method_runs() {
-    let source = with_prelude(PAIRED, &printing("both(ReadsBoth())"));
+    let source = with_prelude(PAIRED, &printing_of("both", "ReadsBoth()", ""));
     assert_one_holder_output(&source, "paired\ndrop 4\nr 8");
 }
 
@@ -320,25 +344,25 @@ fn a_binding_handed_twice_to_a_reading_method_runs() {
 /// relayed to `hand`, and with the binding a payload bound out of an
 /// optional the body owns.
 const CHOSEN: &str = r#"
-fn give_chosen<U implements Stash>(u U, c bool) int
+fn give_chosen<U implements Stash>(u out U, c bool) int
     let t = Shown(n: 7)
     let r = u.stash(t if c else Shown(n: 8))
     println(f"after {t.n}")
     return r
 
-fn relay_chosen<V implements Stash>(v V, c bool) int
+fn relay_chosen<V implements Stash>(v out V, c bool) int
     let t = Shown(n: 7)
-    let r = hand(v, t if c else Shown(n: 8))
+    let r = hand(out v, t if c else Shown(n: 8))
     println(f"relayed {t.n}")
     return r
 
-fn give_matched<U implements Stash>(u U, c bool) int
+fn give_matched<U implements Stash>(u out U, c bool) int
     let t = Shown(n: 7)
     let r = u.stash((match c: true: t, false: Shown(n: 8)))
     println(f"matched {t.n}")
     return r
 
-fn give_chosen_payload<U implements Stash>(u U, c bool) int
+fn give_chosen_payload<U implements Stash>(u out U, c bool) int
     let o Shown? = Some(Shown(n: 3))
     match o
         Some(x)
@@ -347,11 +371,11 @@ fn give_chosen_payload<U implements Stash>(u U, c bool) int
             return r
         None: return 0
 
-fn relay_chosen_payload<V implements Stash>(v V, c bool) int
+fn relay_chosen_payload<V implements Stash>(v out V, c bool) int
     let o Shown? = Some(Shown(n: 3))
     match o
         Some(x)
-            let r = hand(v, x if c else Shown(n: 8))
+            let r = hand(out v, x if c else Shown(n: 8))
             println(f"relayed {x.n}")
             return r
         None: return 0
@@ -370,7 +394,7 @@ fn a_read_after_handing_a_chosen_binding_to_a_keeping_method_is_refused_at_that_
         ("relay_chosen_payload", "relayed {x.n}"),
     ];
     for (call, marker) in cases {
-        let source = with_prelude(CHOSEN, &printing(&format!("{call}(Keeper(), true)")));
+        let source = with_prelude(CHOSEN, &printing_of(call, "Keeper()", ", true"));
         assert_refused_at_copy(&source, "MER_OWN_003", marker, "Keeper");
     }
 }
@@ -380,23 +404,22 @@ fn a_read_after_handing_a_chosen_binding_to_a_keeping_method_is_refused_at_that_
 /// is released when the statement ends.
 #[test]
 fn a_chosen_binding_handed_to_a_reading_method_stays_the_bodys() {
-    let source = with_prelude(
-        CHOSEN,
-        r#"
-fn main()
-    println(f"r {give_chosen(Looker(), true)}")
-    println(f"r {give_chosen(Looker(), false)}")
-    println(f"r {relay_chosen(Looker(), true)}")
-    println(f"r {relay_chosen(Looker(), false)}")
-    println(f"r {give_matched(Looker(), true)}")
-    println(f"r {give_matched(Looker(), false)}")
-    println(f"r {give_chosen_payload(Looker(), true)}")
-    println(f"r {give_chosen_payload(Looker(), false)}")
-    println(f"r {relay_chosen_payload(Looker(), true)}")
-    println(f"r {relay_chosen_payload(Looker(), false)}")
-    println("end")
-"#,
-    );
+    let calls: Vec<_> = [
+        "give_chosen",
+        "relay_chosen",
+        "give_matched",
+        "give_chosen_payload",
+        "relay_chosen_payload",
+    ]
+    .into_iter()
+    .flat_map(|call| {
+        [
+            ("r", call, "Looker()", ", true"),
+            ("r", call, "Looker()", ", false"),
+        ]
+    })
+    .collect();
+    let source = with_prelude(CHOSEN, &printing_each(&calls));
     let expected = "after 7\ndrop 7\nr 7\ndrop 8\nafter 7\ndrop 7\nr 8\n\
                     relayed 7\ndrop 7\nr 7\ndrop 8\nrelayed 7\ndrop 7\nr 8\n\
                     matched 7\ndrop 7\nr 7\ndrop 8\nmatched 7\ndrop 7\nr 8\n\
@@ -408,19 +431,19 @@ fn main()
 /// Generic bodies handing `stash` a conditional choosing a binding, or a
 /// payload of an optional they own, that they do not read again.
 const CHOSEN_ONCE: &str = r#"
-fn give_chosen_once<U implements Stash>(u U, c bool) int
+fn give_chosen_once<U implements Stash>(u out U, c bool) int
     let t = Shown(n: 7)
     let r = u.stash(t if c else Shown(n: 8))
     println("stashed")
     return r
 
-fn relay_chosen_once<V implements Stash>(v V, c bool) int
+fn relay_chosen_once<V implements Stash>(v out V, c bool) int
     let t = Shown(n: 7)
-    let r = hand(v, t if c else Shown(n: 8))
+    let r = hand(out v, t if c else Shown(n: 8))
     println("relayed")
     return r
 
-fn give_chosen_payload_once<U implements Stash>(u U, c bool) int
+fn give_chosen_payload_once<U implements Stash>(u out U, c bool) int
     let o Shown? = Some(Shown(n: 3))
     match o
         Some(x)
@@ -444,12 +467,12 @@ fn a_chosen_binding_handed_once_is_taken_at_a_keeping_copy_and_lent_at_a_reading
     for (call, said, n) in calls {
         let source = with_prelude(
             CHOSEN_ONCE,
-            &format!(
-                "fn main()\n    println(f\"r {{{call}(Looker(), true)}}\")\n    \
-                 println(f\"r {{{call}(Looker(), false)}}\")\n    \
-                 println(f\"r {{{call}(Keeper(), true)}}\")\n    \
-                 println(f\"r {{{call}(Keeper(), false)}}\")\n    println(\"end\")\n"
-            ),
+            &printing_each(&[
+                ("r", call, "Looker()", ", true"),
+                ("r", call, "Looker()", ", false"),
+                ("r", call, "Keeper()", ", true"),
+                ("r", call, "Keeper()", ", false"),
+            ]),
         );
         let expected = format!(
             "{said}\ndrop {n}\nr {n}\ndrop 8\n{said}\ndrop {n}\nr 8\n\
@@ -462,7 +485,7 @@ fn a_chosen_binding_handed_once_is_taken_at_a_keeping_copy_and_lent_at_a_reading
 /// A generic body handing `stash` a conditional that chooses an element of a
 /// list it is lent or a value it builds.
 const CHOSEN_ELEMENT: &str = r#"
-fn give_chosen_element<U implements Stash>(u U, items List<Shown>, c bool) int
+fn give_chosen_element<U implements Stash>(u out U, items List<Shown>, c bool) int
     return u.stash(items[0] if c else Shown(n: 8))
 "#;
 
@@ -470,9 +493,9 @@ fn give_chosen_element<U implements Stash>(u U, items List<Shown>, c bool) int
 /// down each branch of `calls`.
 fn handing_a_chosen_element(receiver: &str, calls: &[bool]) -> String {
     let lines: String = (calls.iter())
-        .map(|c| format!("    println(f\"r {{give_chosen_element({receiver}, items, {c})}}\")\n"))
+        .map(|c| format!("    println(f\"r {{give_chosen_element(out s, items, {c})}}\")\n"))
         .collect();
-    format!("fn main()\n    let items = List([Shown(n: 1), Shown(n: 2)])\n{lines}    println(\"end\")\n")
+    format!("fn main()\n    var s = {receiver}\n    let items = List([Shown(n: 1), Shown(n: 2)])\n{lines}    println(\"end\")\n")
 }
 
 /// At `Keeper` the element the conditional chooses would gain a second
@@ -499,31 +522,31 @@ fn an_element_a_conditional_chooses_is_refused_at_a_keeping_copy_and_lent_at_a_r
 /// of a conditional, and with the binding a payload bound out of an optional
 /// the body owns.
 const SAME_BINDING_ONCE: &str = r#"
-fn give_same<U implements Stash>(u U, c bool) int
+fn give_same<U implements Stash>(u out U, c bool) int
     let t = Shown(n: 7)
     let r = u.stash(t if c else t)
     println("stashed")
     return r
 
-fn relay_same<V implements Stash>(v V, c bool) int
+fn relay_same<V implements Stash>(v out V, c bool) int
     let t = Shown(n: 7)
-    let r = hand(v, t if c else t)
+    let r = hand(out v, t if c else t)
     println("relayed")
     return r
 
-fn give_same_matched<U implements Stash>(u U, c bool) int
+fn give_same_matched<U implements Stash>(u out U, c bool) int
     let t = Shown(n: 7)
     let r = u.stash((match c: true: t, _: t))
     println("matched")
     return r
 
-fn give_same_block<U implements Stash>(u U, c bool) int
+fn give_same_block<U implements Stash>(u out U, c bool) int
     let t = Shown(n: 7)
     let r = u.stash(if c: t else: t)
     println("block")
     return r
 
-fn give_same_payload<U implements Stash>(u U, c bool) int
+fn give_same_payload<U implements Stash>(u out U, c bool) int
     let o Shown? = Some(Shown(n: 3))
     match o
         Some(x)
@@ -548,12 +571,12 @@ fn a_binding_named_by_both_branches_is_taken_once_at_a_keeping_copy_and_lent_at_
     for (call, said, n) in calls {
         let source = with_prelude(
             SAME_BINDING_ONCE,
-            &format!(
-                "fn main()\n    println(f\"r {{{call}(Looker(), true)}}\")\n    \
-                 println(f\"r {{{call}(Looker(), false)}}\")\n    \
-                 println(f\"r {{{call}(Keeper(), true)}}\")\n    \
-                 println(f\"r {{{call}(Keeper(), false)}}\")\n    println(\"end\")\n"
-            ),
+            &printing_each(&[
+                ("r", call, "Looker()", ", true"),
+                ("r", call, "Looker()", ", false"),
+                ("r", call, "Keeper()", ", true"),
+                ("r", call, "Keeper()", ", false"),
+            ]),
         );
         let lent = format!("{said}\ndrop {n}\nr {n}\n");
         let kept = format!("{said}\ndrop {n}\nr 1\n");
@@ -565,15 +588,15 @@ fn a_binding_named_by_both_branches_is_taken_once_at_a_keeping_copy_and_lent_at_
 /// Generic bodies handing `stash` one binding named by both branches of the
 /// argument, then reading the binding: directly and relayed to `hand`.
 const SAME_BINDING_READ: &str = r#"
-fn give_same_read<U implements Stash>(u U, c bool) int
+fn give_same_read<U implements Stash>(u out U, c bool) int
     let t = Shown(n: 7)
     let r = u.stash(t if c else t)
     println(f"after {t.n}")
     return r
 
-fn relay_same_read<V implements Stash>(v V, c bool) int
+fn relay_same_read<V implements Stash>(v out V, c bool) int
     let t = Shown(n: 7)
-    let r = hand(v, t if c else t)
+    let r = hand(out v, t if c else t)
     println(f"relayed {t.n}")
     return r
 "#;
@@ -587,16 +610,15 @@ fn a_read_after_handing_a_binding_named_by_both_branches_is_refused_at_a_keeping
         ("relay_same_read", "relayed {t.n}"),
     ];
     for (call, marker) in cases {
-        let source = with_prelude(
-            SAME_BINDING_READ,
-            &printing(&format!("{call}(Keeper(), true)")),
-        );
+        let source = with_prelude(SAME_BINDING_READ, &printing_of(call, "Keeper()", ", true"));
         assert_refused_at_copy(&source, "MER_OWN_003", marker, "Keeper");
     }
     let source = with_prelude(
         SAME_BINDING_READ,
-        "fn main()\n    println(f\"r {give_same_read(Looker(), false)}\")\n    \
-         println(f\"r {relay_same_read(Looker(), true)}\")\n",
+        &printing_each(&[
+            ("r", "give_same_read", "Looker()", ", false"),
+            ("r", "relay_same_read", "Looker()", ", true"),
+        ]),
     );
-    assert_one_holder_output(&source, "after 7\ndrop 7\nr 7\nrelayed 7\ndrop 7\nr 7");
+    assert_one_holder_output(&source, "after 7\ndrop 7\nr 7\nrelayed 7\ndrop 7\nr 7\nend");
 }

@@ -30,6 +30,7 @@ use super::{
     RECEIVER,
 };
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::types::Type;
 use crate::type_checker::body_writes::loop_writes::mention_place;
 use crate::type_checker::body_writes::parameters::writes_argument;
 use crate::type_checker::body_writes::{BodyWrites, Mention, Role, Scope};
@@ -310,6 +311,19 @@ impl<'s> PathFacts<'s> {
             fields.add(call.field.as_deref());
         }
         fields
+    }
+
+    /// Each call the body makes on a place below `self`: the type of that
+    /// place, the method, and the field of `self` the place lies in, when it
+    /// names one.
+    pub(super) fn calls_below<'f>(
+        &'f self,
+        checker: &'f TypeChecker,
+    ) -> impl Iterator<Item = (&'f Type, &'s str, Option<&'f str>)> {
+        (self.path_calls.iter()).filter_map(|call| {
+            let receiver = checker.get_type(call.object.id)?;
+            Some((receiver, call.method, call.field.as_deref()))
+        })
     }
 
     /// The methods whose write the body writes below its receiver through,

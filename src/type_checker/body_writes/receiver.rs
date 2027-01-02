@@ -967,11 +967,13 @@ fn runtime_callee<'r>(
     runtime.get(name.as_str()).map(|effect| &**effect)
 }
 
+mod instance_writes;
 mod stated_writes;
 #[cfg(test)]
 mod tests;
 mod value_writers;
 
+pub(crate) use instance_writes::{InstanceWrite, ParameterCall};
 use stated_writes::StatedWrites;
 pub use value_writers::WrittenFields;
 use value_writers::{slot_field, FieldsWritten, PathFacts, ValueWriters};

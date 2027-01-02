@@ -95,6 +95,8 @@ impl TypeChecker {
                 caller_parameters: Vec::new(),
                 reached_because: None,
                 through_slot: None,
+                run_by: Some(class_name.clone()),
+                source: None,
             })
             .collect();
         // The methods these bodies run on what they pin — an element's

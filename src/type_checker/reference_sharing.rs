@@ -19,8 +19,13 @@
 
 use std::collections::HashMap;
 
-use crate::ast::types::{BuiltinCollectionKind, TypeKind, STRING_TYPE_NAME};
+use crate::ast::expression::Expression;
+use crate::ast::place_path::{path_links, PathLink};
+use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind, STRING_TYPE_NAME};
 use crate::type_checker::context::{class_ancestry, class_implements_trait, TypeDefinition};
+use crate::type_checker::instantiation_requirements::spells_a_type;
+use crate::type_checker::writable_places::PlaceStep;
+use crate::type_checker::TypeChecker;
 
 /// How the values of a type are shared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +58,42 @@ pub fn sharing(kind: &TypeKind, definitions: &HashMap<String, TypeDefinition>) -
             Sharing::Value
         }
         Some(TypeDefinition::Generic(_)) | None => Sharing::Either,
+    }
+}
+
+impl TypeChecker {
+    /// Whether binding the whole value `place` starts in to a `var` makes that
+    /// `var` its own holder of `place`, so a write there leaves the original
+    /// alone: every value on the way, from the one held at `root` to the one
+    /// at the place, is a value and none a reference the two would share.
+    /// `walked` holds the steps from the value at `root` to the one `place`
+    /// starts at, when that is a loop's binding. Their types are not written,
+    /// so there only elements are followed, and of a type naming no reference.
+    ///
+    /// NOTE: this is what a repair reads before it offers the copy. Once a
+    /// class instance is a value as every other is, every place answers true
+    /// and the restriction goes.
+    pub(crate) fn var_copies_place(
+        &self,
+        root: &Type,
+        walked: &[PlaceStep],
+        place: &Expression,
+    ) -> bool {
+        let is_value = |ty: &Type| sharing(&ty.kind, self.type_definitions()) == Sharing::Value;
+        let names_a_reference = || {
+            spells_a_type(&root.kind, &|kind| {
+                sharing(kind, self.type_definitions()) != Sharing::Value
+            })
+        };
+        let is_followed = walked.is_empty()
+            || (walked.iter()).all(|step| !matches!(step, PlaceStep::Field(_)))
+                && !names_a_reference();
+        let (start, links) = path_links(place);
+        is_followed
+            && is_value(root)
+            && std::iter::once(start)
+                .chain(links.iter().map(PathLink::place))
+                .all(|step| self.get_type(step.id).is_some_and(is_value))
     }
 }
 

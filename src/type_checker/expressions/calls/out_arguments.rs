@@ -212,7 +212,7 @@ impl TypeChecker {
             Refusal::ImmutableRoot(name, binding) => (
                 DiagnosticCode::TypImmutabilityViolation,
                 immutable_root_message(param_label, &place, name, binding),
-                immutable_root_help(name, binding, (&place, &rest), context),
+                self.immutable_root_help((name, binding), (arg, &place, &rest), context),
             ),
             Refusal::ImmutableField(field) => (
                 DiagnosticCode::TypImmutabilityViolation,
@@ -640,24 +640,34 @@ fn immutable_root_message(
     )
 }
 
-/// The repair for `place`, reached from `name`, a binding of the kind
-/// `binding` nothing may write through.
-fn immutable_root_help(
-    name: &str,
-    binding: ImmutableBinding,
-    (place, rest): (&str, &str),
-    context: &Context,
-) -> String {
-    match binding {
+impl TypeChecker {
+    /// The repair for `place`, reached from `name`, a binding of the kind
+    /// `binding` nothing may write through.
+    fn immutable_root_help(
+        &self,
+        (name, binding): (&str, ImmutableBinding),
+        (argument, place, rest): (&Expression, &str, &str),
+        context: &Context,
+    ) -> String {
+        match binding {
         ImmutableBinding::Let => {
             format!("declare '{name}' with 'var' ('var {name} = …'), then pass 'out {place}'")
         }
         ImmutableBinding::LentParameter => {
-            let declared = (context.resolve_info(name))
-                .map(|info| format!(" {}", spelled(&info.ty)))
+            let ty = context.resolve_info(name).map(|info| info.ty.clone());
+            let declared = (ty.as_ref())
+                .map(|ty| format!(" {}", spelled(ty)))
                 .unwrap_or_default();
+            let is_copied = ty.is_some_and(|ty| {
+                self.var_copies_place(&ty, &[], argument_value(argument).0)
+            });
+            let copied = if is_copied {
+                format!(", or copy it into a 'var' ('var copy = {name}'), pass 'out copy{rest}' and return the copy")
+            } else {
+                String::new()
+            };
             format!(
-                "declare the parameter 'out' ('{name} out{declared}') so the call writes its caller's value, or copy it into a 'var' ('var copy = {name}'), pass 'out copy{rest}' and return the copy"
+                "declare the parameter 'out' ('{name} out{declared}') so the call writes its caller's value{copied}"
             )
         }
         ImmutableBinding::Constant => {
@@ -669,6 +679,7 @@ fn immutable_root_help(
         ImmutableBinding::LoopBinding => format!(
             "iterate by index and pass the place through the collection: 'for i in 0..xs.length()', then pass 'out xs[i]{rest}'"
         ),
+    }
     }
 }
 

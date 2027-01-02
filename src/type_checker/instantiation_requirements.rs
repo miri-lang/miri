@@ -19,18 +19,24 @@
 //! body's required parameter to one of its own parameters carries that
 //! requirement too — and every site is answered against the settled set.
 //!
-//! Two requirements are carried here. A body that compares values of a
-//! parameter states that it orders them, and a site pinning that parameter to a
-//! type without `compare` is refused. A body that applies an arithmetic
+//! Three of the requirements carried here show the forms they take. A body that
+//! compares values of a parameter states that it orders them, and a site
+//! pinning that parameter to a type without `compare` is refused. A body that applies an arithmetic
 //! operator states the operator with both operand types as it wrote them, and a
 //! site answers by substituting what it pins into those operands and replaying
 //! the operator check against the result — so an instantiation is refused
 //! exactly where the written operation is, through every way arithmetic is
-//! admitted rather than through a second opinion about which types have it.
+//! admitted rather than through a second opinion about which types have it. A
+//! body that calls a method on a value of a parameter it is lent states the
+//! call, and a type whose method writes its receiver is refused; which methods
+//! write is settled after every other requirement is answered, so that one is
+//! stated and answered then, at the same sites ([`super::lent_methods`]).
 
 use super::context::{Context, GenericDefinition, TypeDefinition};
 use super::function_analysis::ModuleId;
 use super::generics::collect_value_names;
+use super::held_sources::SourceOverride;
+use super::lent_methods::LentMethod;
 use super::operators::{is_ordering_op, missing_ordering_at_instantiation_message};
 use super::substitution::{apply_generic_sub, base_class_pins, names_an_unpinned_parameter};
 use super::type_mismatch::{MismatchExtras, TypeSides};
@@ -77,7 +83,7 @@ pub(crate) type InstantiationRequirements = HashMap<GenericBodyId, Vec<Obligatio
 
 /// Add `obligation` to what a body has stated, unless it already states it.
 /// Reports whether the set grew.
-fn state_obligation(stated: &mut Vec<Obligation>, obligation: Obligation) -> bool {
+pub(super) fn state_obligation(stated: &mut Vec<Obligation>, obligation: Obligation) -> bool {
     if stated.contains(&obligation) {
         return false;
     }
@@ -126,6 +132,10 @@ pub(crate) enum Obligation {
     /// (`x.hash()`, or a set or map of them), which every type answers that
     /// does not write its own `equals` without a `hash` beside it.
     Hash { value: Type },
+    /// The body calls a method on a value of a parameter that its own caller
+    /// lends it, so a type whose method writes its receiver is refused
+    /// ([`super::lent_methods`]).
+    LentMethod(LentMethod),
 }
 
 /// A unary operator a body applied, with its operand as that body wrote it.
@@ -312,6 +322,9 @@ impl Obligation {
             Obligation::Hash { value } => {
                 delegated_operand_of(value, pins).map(|value| Obligation::Hash { value })
             }
+            Obligation::LentMethod(lent) => {
+                lent.delegated_through(pins).map(Obligation::LentMethod)
+            }
         }
     }
 }
@@ -361,6 +374,12 @@ pub(crate) struct PinningSite {
     /// vtable slot the program reads, when that is how the program reaches
     /// `callee`; shared by every site derived from it.
     pub(super) through_slot: Option<Rc<SlotRead>>,
+    /// The type whose method the program runs here, for a method: among the
+    /// bodies the sites of one use pin, its own and those above it, the one
+    /// this type runs is the one it resolves the method to.
+    pub(super) run_by: Option<String>,
+    /// The source the site is written in, when it is an imported module's.
+    pub(super) source: Option<Rc<SourceOverride>>,
 }
 
 /// A vtable slot read by a call through a trait, as the site pinning the
@@ -396,6 +415,14 @@ impl PinningSite {
         PinningSite {
             callee: (self.callee.0.clone(), method.to_string()),
             ..self.clone()
+        }
+    }
+
+    /// The same site, standing for a method an instance of `type_name` runs.
+    pub(super) fn run_by(self, type_name: &str) -> PinningSite {
+        PinningSite {
+            run_by: Some(type_name.to_string()),
+            ..self
         }
     }
 }
@@ -449,7 +476,8 @@ impl Obligation {
             }
             // The same call states a [`Obligation::ParameterMethod`] too,
             // which is the one that names the method it runs.
-            Obligation::Unary(_)
+            Obligation::LentMethod(_)
+            | Obligation::Unary(_)
             | Obligation::Cast(_)
             | Obligation::SelfConversion { .. }
             | Obligation::GenericMethodCall { .. } => None,
@@ -941,9 +969,11 @@ impl TypeChecker {
     }
 
     /// The body identifier for the declaration currently being checked, or
-    /// `None` outside a function body.
+    /// `None` outside a function body. A nested function declares no type
+    /// parameters and is compiled inside the one around it, so what its body
+    /// states is stated by that one.
     pub(super) fn current_body(&self, context: &Context) -> Option<GenericBodyId> {
-        let function = context.current_function.clone()?;
+        let function = context.outermost_function.clone()?;
         let owner = context.current_class.clone().unwrap_or_else(|| {
             free_function_owner(&ModuleId::checked_as(&self.modules.current_module))
         });
@@ -1070,7 +1100,7 @@ impl TypeChecker {
             return;
         }
         let site = self.pinning_site(body, substitution, span, context);
-        self.pinning_sites.extend(site);
+        self.add_pinning_sites(site);
     }
 
     /// The site pinning `body`'s generic parameters as `substitution` spells
@@ -1109,7 +1139,20 @@ impl TypeChecker {
             caller_parameters,
             reached_because: None,
             through_slot: None,
+            run_by: None,
+            source: None,
         })
+    }
+
+    /// Adds `sites`, written in the module being checked, to those the
+    /// program's bodies are answered at.
+    pub(super) fn add_pinning_sites(&mut self, sites: impl IntoIterator<Item = PinningSite>) {
+        let source = (self.pinning_sources).share(self.modules.current_source_override.as_ref());
+        let placed = sites.into_iter().map(|site| PinningSite {
+            source: source.clone(),
+            ..site
+        });
+        self.pinning_sites.extend(placed);
     }
 
     /// Record the sites a call to `method`, reached through a receiver of type
@@ -1133,7 +1176,7 @@ impl TypeChecker {
             return;
         }
         let sites = self.method_pinning_sites(class_name, method, substitution, span, context);
-        self.pinning_sites.extend(sites);
+        self.add_pinning_sites(sites);
     }
 
     /// The sites [`record_method_pinning_sites`](Self::record_method_pinning_sites)
@@ -1155,6 +1198,7 @@ impl TypeChecker {
                     .map(|(declaring, rekeyed)| ((declaring, method.to_string()), rekeyed)),
             )
             .filter_map(|(body, pins)| self.pinning_site(body, &pins, span, context))
+            .map(|site| site.run_by(class_name))
             .collect()
     }
 
@@ -1172,6 +1216,9 @@ impl TypeChecker {
     /// sites then record the class instantiations each body they reach
     /// builds at the types it is reached at ([`super::reached_instantiations`]),
     /// before any stage asks which types are resources.
+    ///
+    /// The sites are kept for the one kind of obligation stated later, once
+    /// every method's writes are known ([`Self::answer_lent_methods`]).
     pub(crate) fn answer_pinning_sites(&mut self, context: &Context) {
         let mut sites = std::mem::take(&mut self.pinning_sites);
         sites.extend(self.sites_reached_through_trait_slots());
@@ -1191,6 +1238,7 @@ impl TypeChecker {
         }
         self.instantiation_requirements = requirements;
         self.record_reached_instantiations(&sites, context);
+        self.settled_sites = sites;
     }
 
     /// Answer every obligation the body `site` pins has stated.
@@ -1212,6 +1260,9 @@ impl TypeChecker {
                 Obligation::Unary(written) => self.answer_unary(written, site),
                 Obligation::Cast(written) => self.answer_cast(written, site),
                 Obligation::Hash { value } => self.answer_hash(value, site),
+                Obligation::LentMethod(lent) => {
+                    self.answer_lent_method(lent, site);
+                }
                 Obligation::GenericMethodCall {
                     parameter,
                     method,
@@ -1529,8 +1580,10 @@ impl TypeChecker {
         site: &PinningSite,
         help: String,
     ) {
-        let (help, notes) = self.site_help_and_notes(site, help);
-        self.report_error_with_related(code, message, site.span, Some(help), notes, None);
+        self.report_in_source(site.source.as_deref(), |this| {
+            let (help, notes) = this.site_help_and_notes(site, help);
+            this.report_error_with_related(code, message, site.span, Some(help), notes, None);
+        });
     }
 
     /// [`Self::report_at_site`] for a type error that compares two types.
@@ -1542,17 +1595,23 @@ impl TypeChecker {
         sides: TypeSides,
         help: String,
     ) {
-        let (help, related) = self.site_help_and_notes(site, help);
-        let extras = MismatchExtras {
-            repair: None,
-            related,
-        };
-        self.push_type_mismatch(code, message, site.span, sides, help, extras);
+        self.report_in_source(site.source.as_deref(), |this| {
+            let (help, related) = this.site_help_and_notes(site, help);
+            let extras = MismatchExtras {
+                repair: None,
+                related,
+            };
+            this.push_type_mismatch(code, message, site.span, sides, help, extras);
+        });
     }
 
     /// `help` extended with why the site was reached, and the call that
     /// reached it when that call is in the file being reported.
-    fn site_help_and_notes(&self, site: &PinningSite, help: String) -> (String, Vec<RelatedNote>) {
+    pub(super) fn site_help_and_notes(
+        &self,
+        site: &PinningSite,
+        help: String,
+    ) -> (String, Vec<RelatedNote>) {
         let Some(reason) = &site.reached_because else {
             return (help, Vec::new());
         };
@@ -1858,6 +1917,8 @@ mod tests {
             caller_parameters: Vec::new(),
             reached_because: None,
             through_slot: None,
+            run_by: None,
+            source: None,
         }
     }
 

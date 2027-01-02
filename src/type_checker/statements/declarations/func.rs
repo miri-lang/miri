@@ -266,6 +266,10 @@ impl TypeChecker {
         let previous_in_async = context.in_async_function;
         let previous_in_static_method = context.in_static_method;
         let previous_function = context.current_function.replace(name.to_string());
+        let previous_outermost = context.outermost_function.clone();
+        if previous_function.is_none() {
+            context.outermost_function = Some(name.to_string());
+        }
         context.in_function = true;
         context.in_async_function = properties.is_async;
         context.in_static_method = properties.is_static;
@@ -302,6 +306,7 @@ impl TypeChecker {
         context.in_async_function = previous_in_async;
         context.in_static_method = previous_in_static_method;
         context.current_function = previous_function;
+        context.outermost_function = previous_outermost;
         context.loop_depth = old_loop_depth;
         context.gpu_for_depth = old_gpu_for_depth;
         // The body's statements share the parameters' scope.

@@ -118,6 +118,8 @@ pub(crate) struct GenericBody {
     /// own: a refusal of those parameters bound past a bound names the
     /// declaration, as lowering names the instantiation it would compile.
     declared_at: Option<Span>,
+    /// The names of those type parameters, in order.
+    type_parameters: Vec<String>,
     /// The classes it builds from its parameters.
     built: Vec<BuiltClass>,
 }
@@ -341,13 +343,22 @@ impl TypeChecker {
         span: Span,
         context: &Context,
     ) {
-        if type_parameters.is_none_or(<[_]>::is_empty) {
+        let parameters = type_parameters.unwrap_or_default();
+        if parameters.is_empty() {
             return;
         }
         if let Some(body) = self.current_body(context) {
             let generic_body = self.classes_built_in_bodies.entry(body).or_default();
             generic_body.declared_at = Some(span);
+            generic_body.type_parameters = (parameters.iter().filter_map(declared_parameter_name))
+                .map(str::to_string)
+                .collect();
         }
+    }
+
+    /// The type parameters the body `body` declares of its own, in order.
+    pub(super) fn type_parameters_of(&self, body: &GenericBodyId) -> &[String] {
+        (self.classes_built_in_bodies.get(body)).map_or(&[], |body| body.type_parameters.as_slice())
     }
 
     /// Record every class instantiation a body the program reaches through

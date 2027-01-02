@@ -316,6 +316,15 @@ impl FunctionId {
             method: method.to_string(),
         }
     }
+
+    /// The name its declaration gives it.
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Free(name) => name,
+            Self::Declared(declared) => &declared.name,
+            Self::Method { method, .. } => method,
+        }
+    }
 }
 
 /// How a diagnostic names the function: a free function by its name, a method

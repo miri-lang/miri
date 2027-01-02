@@ -83,6 +83,7 @@ pub(crate) mod iteration_plan;
 pub mod kept_parameters;
 pub(crate) mod launch_rules;
 pub(crate) mod lent_functions;
+pub(crate) mod lent_methods;
 pub mod literal_hooks;
 mod live_across_exit;
 pub(crate) mod loop_facts;
@@ -354,6 +355,13 @@ pub struct TypeChecker {
     /// Every site that pins a generic body's parameters, recorded during the
     /// body pass and answered once all requirements are known.
     pub(crate) pinning_sites: Vec<instantiation_requirements::PinningSite>,
+    /// Every site of `pinning_sites` and each one derived from them, once
+    /// answered, for the obligation stated after the rest are
+    /// ([`Self::answer_lent_methods`]).
+    pub(crate) settled_sites: Vec<instantiation_requirements::PinningSite>,
+    /// The source each pinning site is written in, shared by the sites of one
+    /// module.
+    pub(crate) pinning_sources: held_sources::HeldSources,
     /// Every class instance converted to a trait, whose methods a call
     /// through that trait reaches; see [`used_methods`].
     pub(crate) trait_conversions: Vec<used_methods::TraitConversion>,
@@ -581,6 +589,8 @@ impl TypeChecker {
             open_generic_calls: call_instantiation::OpenGenericCalls::default(),
             instantiation_requirements: HashMap::new(),
             pinning_sites: Vec::new(),
+            settled_sites: Vec::new(),
+            pinning_sources: held_sources::HeldSources::default(),
             trait_conversions: Vec::new(),
             trait_method_calls: Vec::new(),
             global_scope: None,

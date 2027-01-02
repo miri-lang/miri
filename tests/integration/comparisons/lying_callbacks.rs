@@ -825,7 +825,7 @@ fn a_closure_ordering_by_a_compare_that_writes_its_lent_element_is_refused() {
     );
     assert_eq!(
         refusal.help.as_deref(),
-        Some("declare the parameter 'a' 'out' ('a out Restless') to write the caller's value, or copy it into a 'var' ('var copy = a') and write the copy")
+        Some("declare the parameter 'a' 'out' ('a out Restless') to write the caller's value")
     );
     assert!(
         refusal.repair.is_none(),

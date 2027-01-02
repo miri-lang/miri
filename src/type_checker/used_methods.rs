@@ -605,7 +605,7 @@ impl TypeChecker {
             return;
         }
         let sites = self.receiver_sites(class_name, method, substitution, receiver, span, context);
-        self.pinning_sites.extend(sites);
+        self.add_pinning_sites(sites);
     }
 
     /// The sites [`record_receiver_method_sites`](Self::record_receiver_method_sites)
@@ -622,6 +622,7 @@ impl TypeChecker {
         self.bodies_run_for(class_name, method, substitution, receiver)
             .into_iter()
             .filter_map(|(body, pins)| self.pinning_site(body, &pins, span, context))
+            .map(|site| site.run_by(class_name))
             .collect()
     }
 
@@ -668,6 +669,13 @@ impl TypeChecker {
         if sites.is_empty() {
             return;
         }
+        let source = (self.pinning_sources).share(self.modules.current_source_override.as_ref());
+        let sites = (sites.into_iter())
+            .map(|site| PinningSite {
+                source: source.clone(),
+                ..site
+            })
+            .collect();
         let reached = self.traits_reached(conversion.trait_name, conversion.trait_substitution);
         self.trait_conversions.push(TraitConversion {
             sites,
@@ -950,7 +958,9 @@ impl TypeChecker {
             return Vec::new();
         }
         if let Some(earlier) = derivation.embedded_ancestor(parent, use_of) {
-            self.report_unbounded_use(use_of, &earlier, site.span);
+            self.report_in_source(site.source.as_deref(), |this| {
+                this.report_unbounded_use(use_of, &earlier, site.span);
+            });
             return Vec::new();
         }
         let origin = Origin {
@@ -967,7 +977,10 @@ impl TypeChecker {
         )
         .into_iter()
         .filter(|(_, pins)| !pins.is_empty())
-        .map(|(body, pins)| (derived_site(site, body, &pins), origin.clone()))
+        .map(|(body, pins)| {
+            let reached = derived_site(site, body, &pins).run_by(use_of.class_name);
+            (reached, origin.clone())
+        })
         .collect()
     }
 
@@ -1247,6 +1260,8 @@ fn derived_site(
         caller_parameters: parent.caller_parameters.clone(),
         reached_because: parent.reached_because.clone(),
         through_slot: parent.through_slot.clone(),
+        run_by: None,
+        source: parent.source.clone(),
     }
 }
 

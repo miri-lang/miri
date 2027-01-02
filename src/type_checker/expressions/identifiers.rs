@@ -51,6 +51,7 @@ use crate::error::foreign_syntax::ForeignForm;
 use crate::error::format::find_best_match;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo, TypeDefinition};
+use crate::type_checker::lent_methods::spells_a_parameter;
 use crate::type_checker::statements::script_bindings::ScriptBindingUse;
 use crate::type_checker::TypeChecker;
 
@@ -326,6 +327,17 @@ impl TypeChecker {
         }
     }
 
+    /// Records the mention `expr_id` of `info` when it is a lent parameter,
+    /// with the body it is in where the parameter's type spells one of that
+    /// body's type parameters.
+    fn record_lent_mention(&mut self, expr_id: usize, info: &SymbolInfo, context: &Context) {
+        let body = spells_a_parameter(&info.ty)
+            .then(|| self.current_body(context))
+            .flatten();
+        let source = self.modules.current_source_override.as_ref();
+        (self.lent_mentions).record((expr_id, info), source, body);
+    }
+
     fn try_variable_lookup(
         &mut self,
         name: &str,
@@ -354,7 +366,7 @@ impl TypeChecker {
             if info.is_constant {
                 self.constant_mentions.record(expr_id, source);
             }
-            self.lent_mentions.record(expr_id, &info, source);
+            self.record_lent_mention(expr_id, &info, context);
             self.record_place_mention(expr_id, &info);
             if context.in_gpu_function && info.is_constant && !info.module_scope {
                 (self.fn_analysis.kernel_constants).insert(expr_id, info.clone());
