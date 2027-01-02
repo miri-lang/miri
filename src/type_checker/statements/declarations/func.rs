@@ -45,6 +45,7 @@ use std::rc::Rc;
 use crate::ast::captures::collect_free_identifier_reads_excluding;
 use crate::ast::factory::make_type;
 use crate::ast::gpu_wire::{device_scalar, scalar_capture_wire};
+use crate::ast::statement::BindingResidency;
 use crate::ast::types::{
     TypeKind, GPU_CONTEXT_DEPRECATED_IDENT, GPU_CONTEXT_TYPE_NAME, KERNEL_CONTEXT_IDENT,
     KERNEL_TYPE_NAME,
@@ -63,7 +64,7 @@ use crate::type_checker::statements::entry_point::EntryPointCandidate;
 use crate::type_checker::statements::returns::collect_tail_expression_spans;
 use crate::type_checker::statements::ReturnStatus;
 use crate::type_checker::type_mismatch::{worded_sides, TypeSides};
-use crate::type_checker::utils::is_gpu_signature_type;
+use crate::type_checker::utils::{is_gpu_buffer_type, is_gpu_signature_type};
 use crate::type_checker::{DeclaredFunction, TypeChecker};
 
 /// A declaration about to be given a symbol.
@@ -133,6 +134,9 @@ struct ParameterDeclaration {
     /// What declaring a parameter `out` takes, its offset left for the
     /// parameter to fill.
     out_insertion: Option<OutInsertion>,
+    /// Whether the function is a `gpu fn`, whose defaults the host evaluates
+    /// at a launch.
+    is_kernel: bool,
 }
 
 /// Whether a class the class `class` extends, or a trait it or one of those implements,
@@ -237,6 +241,7 @@ impl TypeChecker {
             function: self.summarized_as(name, (is_member, nested), context),
             first_index: usize::from(is_member),
             out_insertion: self.out_insertion_of(name, (is_member, nested), properties, context),
+            is_kernel: properties.is_gpu,
         };
         self.check_function_parameters(params, declaration, context);
 
@@ -496,6 +501,11 @@ impl TypeChecker {
 
     /// Defines each parameter of the function `declaration` describes in the
     /// function's scope.
+    ///
+    /// The defaults of a `gpu fn` are host code a launch evaluates, and the
+    /// buffers it is handed live on the device, so while the parameters are
+    /// checked each buffer is a gpu-resident binding: a default reading an
+    /// element of one is refused as any host read of device memory is.
     fn check_function_parameters(
         &mut self,
         params: &[Parameter],
@@ -505,37 +515,11 @@ impl TypeChecker {
         let receivers = (params.iter())
             .take_while(|param| param.name == RECEIVER_PARAM_NAME)
             .count();
+        let mut buffers = Vec::new();
         for (position, param) in params.iter().enumerate() {
             let param_type = self.resolve_type_expression(&param.typ, context);
 
-            if let Some(default_val) = &param.default_value {
-                // A default value is the argument a call leaves out, so it is
-                // built at the parameter's type as an argument written there is.
-                let inferred =
-                    self.infer_expression_at(default_val, Some(param_type.clone()), context);
-                let default_val_type = self
-                    .build_at_declared(default_val, &inferred, &param_type, context)
-                    .unwrap_or(inferred);
-                if !self.accepts_value_at(
-                    &param_type,
-                    &default_val_type,
-                    Some(default_val),
-                    context,
-                ) {
-                    let help = self.conversion_help(&param_type, &default_val_type);
-                    let worded = worded_sides(&param_type, &default_val_type);
-                    self.report_type_mismatch(
-                        DiagnosticCode::TypTypeMismatch,
-                        format!(
-                            "Type mismatch for default value: expected {}, got {}",
-                            worded.expected, worded.found
-                        ),
-                        default_val.span,
-                        TypeSides::of(&param_type, &default_val_type),
-                        help,
-                    );
-                }
-            }
+            self.check_parameter_default(param, &param_type, declaration.is_kernel, context);
 
             let mut info = SymbolInfo::new(
                 param_type.clone(),
@@ -563,6 +547,50 @@ impl TypeChecker {
             context.define(param.name.clone(), info);
 
             self.check_parameter_guard(param, &param_type, context);
+            if declaration.is_kernel && is_gpu_buffer_type(&param_type.kind) {
+                context.set_residency(&param.name, BindingResidency::Gpu);
+                buffers.push(param);
+            }
+        }
+        for buffer in buffers {
+            context.set_residency(&buffer.name, buffer.residency.unwrap_or_default());
+        }
+    }
+
+    /// Checks the default of `param` at its type, `param_type`: a default is
+    /// the argument a call leaves out, so it is built at the parameter's type
+    /// as an argument written there is. One of a `gpu fn` (`is_kernel`) is
+    /// also held to the lane a launch passes it in.
+    fn check_parameter_default(
+        &mut self,
+        param: &Parameter,
+        param_type: &Type,
+        is_kernel: bool,
+        context: &mut Context,
+    ) {
+        let Some(default) = &param.default_value else {
+            return;
+        };
+        let inferred = self.infer_expression_at(default, Some(param_type.clone()), context);
+        let default_type = self
+            .build_at_declared(default, &inferred, param_type, context)
+            .unwrap_or(inferred);
+        if !self.accepts_value_at(param_type, &default_type, Some(default), context) {
+            let help = self.conversion_help(param_type, &default_type);
+            let worded = worded_sides(param_type, &default_type);
+            self.report_type_mismatch(
+                DiagnosticCode::TypTypeMismatch,
+                format!(
+                    "Type mismatch for default value: expected {}, got {}",
+                    worded.expected, worded.found
+                ),
+                default.span,
+                TypeSides::of(param_type, &default_type),
+                help,
+            );
+        }
+        if is_kernel {
+            self.refuse_kernel_default_outside_lane(param, param_type, context);
         }
     }
 
@@ -1649,7 +1677,7 @@ impl TypeChecker {
     ) {
         if properties.is_gpu {
             for param in params {
-                if let Some(crate::ast::statement::BindingResidency::Host) = param.residency {
+                if let Some(BindingResidency::Host) = param.residency {
                     self.report_error(DiagnosticCode::TypFunctionSignature,
                         format!(
                             "conflict: parameter '{}' cannot be explicitly marked 'host' in a gpu function",

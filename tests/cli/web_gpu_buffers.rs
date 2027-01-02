@@ -358,6 +358,17 @@ fn web_gpu_refuses_a_gpu_fn_launch_with_a_scalar_argument() {
     assert_refused(&build, &["MER_TAR_010", "scalar input"]);
 }
 
+/// A launch leaving a scalar parameter to its default passes it in the same
+/// uniform, so it is refused as the launch writing the value is.
+#[test]
+fn web_gpu_refuses_a_gpu_fn_launch_leaving_a_scalar_to_its_default() {
+    let source = (GPU_FN_WITH_SCALAR_ARG.replace("scale f32)", "scale f32 = 2.0)"))
+        .replace("fill(out dst, 2.0)", "fill(out dst)");
+    assert_ne!(source, GPU_FN_WITH_SCALAR_ARG);
+    let build = build_web(&source, &[]);
+    assert_refused(&build, &["MER_TAR_010", "scalar input"]);
+}
+
 const FORALL_CAPTURING_A_SCALAR: &str = r#"use system.collections.array
 
 fn main()

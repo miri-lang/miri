@@ -3,7 +3,7 @@
 
 //! GPU kernel launch lowering.
 
-use crate::ast::expression::{bind_arguments_to_parameters, Expression};
+use crate::ast::expression::Expression;
 use crate::ast::gpu_wire::scalar_capture_wire;
 use crate::ast::{ExpressionKind, Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
@@ -13,56 +13,60 @@ use crate::mir::symbol::Symbol;
 use crate::mir::{GpuLaunchArgs, Operand, Place, Rvalue, Statement, StatementKind, TerminatorKind};
 use crate::type_checker::launch_rules::{self, LaunchRefusal};
 
+use super::dispatch::KernelArgument;
 use super::forall_gpu::needs_wire_conversion;
+use super::out_places::Restores;
 use super::LoweringContext;
 
 /// Aggregated result of analyzing GPU function arguments for a kernel launch.
-pub(super) struct ThreadedGpuFnArgs {
-    pub(super) kernel: Symbol,
-    pub(super) args: GpuFnArgs,
+struct ThreadedGpuFnArgs {
+    kernel: Symbol,
+    args: GpuFnArgs,
+    /// What the launch leaves to store back once it returns.
+    restores: Restores,
 }
 
 /// The arguments of a `gpu fn` call, split the way a launch binds them: each
 /// buffer with its device handle, access and wire conversion, and each scalar
 /// packed into the kernel's scalar-input uniform, all in parameter order.
 #[derive(Default)]
-pub(super) struct GpuFnArgs {
-    pub(super) buffer_args: Vec<Operand>,
-    pub(super) arg_handles: Vec<Option<crate::mir::body::DeviceHandleId>>,
-    pub(super) arg_read_only: Vec<bool>,
-    pub(super) arg_int_narrow: Vec<bool>,
-    pub(super) scalar_args: Vec<Operand>,
+struct GpuFnArgs {
+    buffer_args: Vec<Operand>,
+    arg_handles: Vec<Option<crate::mir::body::DeviceHandleId>>,
+    arg_read_only: Vec<bool>,
+    arg_int_narrow: Vec<bool>,
+    scalar_args: Vec<Operand>,
 }
 
-/// Lowers the arguments of a call to the `gpu fn` `callee` names, each in the
-/// order it is written and bound at the parameter it names, as an ordinary
-/// call binds it ([`bind_arguments_to_parameters`]): the launch binds its
-/// buffers and packs its scalars in parameter order, the order the kernel
-/// declares them in, whatever order the call writes them in.
-pub(super) fn process_gpu_fn_args(
+/// Splits the arguments of the call `call_expr_id` to the `gpu fn` `callee`
+/// names, launched as `kernel`, the way the launch binds them.
+///
+/// They are the arguments an ordinary call passes
+/// ([`super::dispatch::lower_kernel_arguments`]): in parameter order whatever
+/// order they are written in, each at its parameter's type, an omitted one
+/// given its default. The launch binds its buffers and packs its scalars in
+/// that order, the order the kernel declares them in.
+fn split_gpu_fn_args(
     ctx: &mut LoweringContext,
-    callee: &Expression,
+    (callee, call_expr_id): (&Expression, usize),
     call_args: &[Expression],
+    kernel: &Symbol,
     span: Span,
-) -> Result<GpuFnArgs, LoweringError> {
-    let out_params = ctx
-        .type_checker
-        .callee_out_params(callee)
-        .cloned()
-        .unwrap_or_default();
-    let param_names = super::dispatch::callee_parameter_names(ctx, callee.id);
-    let names: Vec<&str> = param_names.iter().map(String::as_str).collect();
-    let mut slots = Vec::with_capacity(call_args.len());
-    for (position, value) in bind_arguments_to_parameters(call_args, &names) {
-        let is_out = out_params.get(position).copied().unwrap_or(false);
-        let argument = lower_launch_argument(ctx, callee, (position, value), is_out, span)?;
-        super::dispatch::place_at_parameter(&mut slots, position, argument);
-    }
+) -> Result<(GpuFnArgs, Restores), LoweringError> {
+    let watermark = ctx.body.local_decls.len();
+    let (arguments, restores) = super::dispatch::lower_kernel_arguments(
+        ctx,
+        (callee, call_expr_id),
+        call_args,
+        kernel,
+        span,
+    )?;
     let mut args = GpuFnArgs::default();
-    for argument in super::dispatch::operands_in_parameter_order(slots, span)? {
+    for argument in arguments {
+        let argument = launch_argument(ctx, callee, (argument, watermark), span)?;
         args.push(argument);
     }
-    Ok(args)
+    Ok((args, restores))
 }
 
 /// One argument of a `gpu fn` launch, bound the way the launch passes it.
@@ -98,53 +102,56 @@ impl GpuFnArgs {
     }
 }
 
-/// Lowers `value`, the argument bound at parameter `position` of the launched
-/// `callee`: a buffer must be a gpu-resident place, and a scalar is any type
-/// the GPU wire format gives a uniform lane ([`scalar_capture_wire`]). Any
-/// other argument is an internal error rather than a silently dropped
-/// binding: the type checker refuses a scalar parameter with no 32-bit lane.
-fn lower_launch_argument(
+/// `argument` of a launch of `callee`, bound as its parameter's type says: a
+/// buffer must be a gpu-resident place, and a scalar is any type the GPU wire
+/// format gives a uniform lane ([`scalar_capture_wire`]). Any other argument
+/// is an internal error rather than a silently dropped binding: the type
+/// checker refuses a scalar parameter with no 32-bit lane. `watermark` is the
+/// local count from before the arguments were lowered.
+fn launch_argument(
     ctx: &mut LoweringContext,
     callee: &Expression,
-    (position, value): (usize, &Expression),
-    is_out: bool,
+    (argument, watermark): (KernelArgument, usize),
     span: Span,
 ) -> Result<LaunchArgument, LoweringError> {
-    let arg_ty = ctx
-        .type_checker
-        .get_type(value.id)
-        .cloned()
-        .unwrap_or_else(|| Type::new(TypeKind::Void, span));
-    let arg_op = super::sequencing::lower_operand(ctx, value)?;
-    if is_gpu_buffer_type(&arg_ty.kind) {
-        buffer_argument(ctx, arg_op, &arg_ty, is_out, span)
-    } else if scalar_capture_wire(&arg_ty.kind).is_some() {
-        let scalar = scalar_arg_place(ctx, arg_op, arg_ty, span);
+    let KernelArgument {
+        parameter,
+        ty,
+        is_out,
+        operand,
+    } = argument;
+    if is_gpu_buffer_type(&ty.kind) {
+        buffer_argument(ctx, operand, &ty, is_out, span)
+    } else if scalar_capture_wire(&ty.kind).is_some() {
+        let scalar = scalar_arg_place(ctx, (operand, watermark), ty, span);
         Ok(LaunchArgument::Scalar(scalar))
     } else {
         Err(LoweringError::internal(
             DiagnosticCode::MirGpuLaunchMetadataMismatch,
             format!(
-                "parameter {position} of the launch of '{}' is handed type '{arg_ty}', \
+                "parameter '{parameter}' of the launch of '{}' has type '{ty}', \
                  which binds neither as a buffer nor as a scalar input",
                 callee.node
             ),
-            value.span,
+            span,
         ))
     }
 }
 
-/// A scalar launch argument as a projection-free local, the form the launch
-/// reads its scalar inputs from: a constant or projected value is first
-/// copied into a temporary of its type.
+/// A scalar launch argument as a local holding the value the argument had when
+/// it was evaluated, the form the launch reads its scalar inputs from: a
+/// constant, a projected value or a binding, which the grid's own code may
+/// write before the launch, is copied into a temporary of its type. A local
+/// declared from `watermark` on is a temporary the arguments were lowered
+/// into.
 fn scalar_arg_place(
     ctx: &mut LoweringContext,
-    arg_op: Operand,
+    (arg_op, watermark): (Operand, usize),
     arg_ty: Type,
     span: Span,
 ) -> Operand {
     if let Operand::Copy(place) | Operand::Move(place) = &arg_op {
-        if place.projection.is_empty() {
+        if place.projection.is_empty() && place.local.0 >= watermark {
             return arg_op;
         }
     }
@@ -189,9 +196,9 @@ fn buffer_argument(
 }
 
 /// Analyze GPU function arguments for a kernel launch, producing operands and metadata.
-pub(super) fn thread_gpu_fn_args(
+fn thread_gpu_fn_args(
     ctx: &mut LoweringContext,
-    callee: &Expression,
+    (callee, call_expr_id): (&Expression, usize),
     call_args: &[Expression],
     span: Span,
 ) -> Result<ThreadedGpuFnArgs, LoweringError> {
@@ -204,8 +211,13 @@ pub(super) fn thread_gpu_fn_args(
         ));
     }
 
-    let args = process_gpu_fn_args(ctx, callee, call_args, span)?;
-    Ok(ThreadedGpuFnArgs { kernel, args })
+    let (args, restores) =
+        split_gpu_fn_args(ctx, (callee, call_expr_id), call_args, &kernel, span)?;
+    Ok(ThreadedGpuFnArgs {
+        kernel,
+        args,
+        restores,
+    })
 }
 
 fn is_gpu_buffer_type(kind: &TypeKind) -> bool {
@@ -289,6 +301,24 @@ pub(crate) fn try_lower_kernel_launch(
     if args.len() != 2 {
         return Err(LoweringError::invalid_gpu_launch_args(2, args.len(), *span));
     }
+    let (kernel_op, kernel_name, gpu_args, restores) =
+        if let ExpressionKind::Call(callee, call_args) = &obj.node {
+            let threaded = thread_gpu_fn_args(ctx, (callee, obj.id), call_args, *span)?;
+            (
+                Operand::function(threaded.kernel.clone(), *span),
+                Some(threaded.kernel),
+                threaded.args,
+                threaded.restores,
+            )
+        } else {
+            (
+                super::sequencing::lower_operand(ctx, obj)?,
+                None,
+                GpuFnArgs::default(),
+                Restores::none(),
+            )
+        };
+
     let dimension_watermark = ctx.body.local_decls.len();
     let grid_op = super::sequencing::lower_operand(ctx, &args[0])?;
     let block_op = super::sequencing::lower_operand(ctx, &args[1])?;
@@ -305,22 +335,6 @@ pub(crate) fn try_lower_kernel_launch(
         .unwrap_or_else(|| Type::new(TypeKind::Void, *span));
     let (destination, op) = super::dispatch::call_destination(ctx, return_ty, dest, *span);
     let target_bb = ctx.new_basic_block();
-
-    let (kernel_op, kernel_name, gpu_args) =
-        if let ExpressionKind::Call(callee, call_args) = &obj.node {
-            let threaded = thread_gpu_fn_args(ctx, callee, call_args, *span)?;
-            (
-                Operand::function(threaded.kernel.clone(), *span),
-                Some(threaded.kernel),
-                threaded.args,
-            )
-        } else {
-            (
-                super::sequencing::lower_operand(ctx, obj)?,
-                None,
-                GpuFnArgs::default(),
-            )
-        };
 
     if let Some(ref kernel_name) = kernel_name {
         let workgroup_size = launch_block_size(ctx, &args[1])?;
@@ -362,6 +376,7 @@ pub(crate) fn try_lower_kernel_launch(
         *span,
     ));
     ctx.set_current_block(target_bb);
+    restores.store_back(ctx)?;
     // The grid and block dimensions are allocations of their own, read by the
     // launch and dead once it returns. A local the caller named is older than
     // the watermark and keeps its own release.
