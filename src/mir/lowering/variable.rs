@@ -69,6 +69,22 @@ fn emit_gpu_transfer(
     );
 }
 
+/// Exchanges the live activations of two handles, and the device buffers they
+/// hold: the device half of `swap(out a, out b)` over two `gpu var` bindings,
+/// emitted after the call that exchanged their host arrays.
+pub(super) fn emit_gpu_exchange(
+    ctx: &mut LoweringContext,
+    (first, second): (DeviceHandleId, DeviceHandleId),
+    span: Span,
+) {
+    emit_void_runtime_call(
+        ctx,
+        &crate::mir::compiler_intrinsics::EXCHANGE,
+        vec![handle_operand(first, span), handle_operand(second, span)],
+        span,
+    );
+}
+
 fn handle_operand(handle: DeviceHandleId, span: Span) -> Operand {
     Operand::Constant(Box::new(Constant {
         span,

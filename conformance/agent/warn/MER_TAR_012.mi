@@ -1,0 +1,10 @@
+// expect: MER_TAR_012
+// summary: Triggers MER_TAR_012: Unswapped Frame Buffers.
+use system.collections.array
+
+gpu var level_a = Array<f32, 4>()
+gpu var level_b = Array<f32, 4>()
+
+gpu frame
+    forall i in 0..4
+        level_b[i] = level_a[i] + 1.0

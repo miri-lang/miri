@@ -163,7 +163,8 @@ A `gpu frame` block holds `forall` passes. A web build (`--target web-gpu`) runs
 
 - **Passes run in order.** A later pass sees what an earlier pass of the same frame wrote.
 - **`forall _ in 0..1` runs one thread**, for what happens once a frame: the player, the rules.
-- **Every `gpu var` keeps its contents between frames.** A thread may update its own elements in place. A pass that reads elements other threads write needs two buffers named `x_a` and `x_b`: when a frame reads one first and writes the other last, the page swaps them after the frame, so the next frame reads what this one wrote. The pair is found by its names alone; a native build swaps nothing.
+- **Every `gpu var` keeps its contents between frames.** A thread may update its own elements in place. A pass that reads elements other threads write needs two buffers: it reads `grid`, writes `next`, and `swap(out grid, out next)` after it exchanges the two, so what was written is what the next pass and the next frame read.
+- **`swap` is a step of the frame.** It takes effect where it stands, after any pass or inside a `for _ in 0..k` repeat of passes, copies nothing, and comes from `system.memory`. Both sides are `gpu var` arrays of one type and size. No pair is found by its names.
 - **The page shows the first `f32` buffer the last pass writes**, as RGBA: four floats a pixel.
 - **Build a bound from literals and `const`s.** `0..PIXELS` and `0..(W * H)` both build for the web; a bound a `let` holds is refused there (MER_TAR_010).
 
@@ -173,26 +174,51 @@ use system.collections.array
 const SIDE = 64
 const PIXELS = SIDE * SIDE
 
-// The player's [x, y]: read from pos_a, written to pos_b, swapped after the frame.
-gpu var pos_a = Array<f32, 2>()
-gpu var pos_b = Array<f32, 2>()
+// The player's [x, y]: one thread reads and writes it, so it is updated in place.
+gpu var pos = Array<f32, 2>()
 gpu var paint = Array<f32, PIXELS * 4>()
 
 gpu frame
     // Pass 1, one thread: step the player toward the pointer.
     forall _ in 0..1
-        pos_b[0] = pos_a[0] + (frame.mouse_x * SIDE as f32 - pos_a[0]) * 0.1
-        pos_b[1] = pos_a[1] + (frame.mouse_y * SIDE as f32 - pos_a[1]) * 0.1
+        pos[0] = pos[0] + (frame.mouse_x * SIDE as f32 - pos[0]) * 0.1
+        pos[1] = pos[1] + (frame.mouse_y * SIDE as f32 - pos[1]) * 0.1
     // Pass 2, one thread a pixel: reads what pass 1 wrote this frame.
     forall idx in 0..PIXELS
-        let dx = (idx % SIDE) as f32 - pos_b[0]
-        let dy = (idx / SIDE) as f32 - pos_b[1]
+        let dx = (idx % SIDE) as f32 - pos[0]
+        let dy = (idx / SIDE) as f32 - pos[1]
         var lit = 0.1
         if dx * dx + dy * dy < 9.0: lit = 1.0
         paint[idx * 4] = lit
         paint[idx * 4 + 1] = lit
         paint[idx * 4 + 2] = lit
         paint[idx * 4 + 3] = 1.0
+```
+
+A pass whose threads read their neighbours writes the other buffer and swaps:
+
+```miri,target=web-gpu
+use system.collections.array
+use system.memory
+
+const CELLS = 64
+
+gpu var heat = Array<f32, CELLS>()
+gpu var next = Array<f32, CELLS>()
+gpu var paint = Array<f32, CELLS * 4>()
+
+forall i in 0..CELLS
+    heat[i] = 1.0 if i == 0 else 0.0
+
+gpu frame
+    // Four steps a frame: each reads what the one before it wrote.
+    for _ in 0..4
+        forall i in 0..CELLS
+            next[i] = (heat[i] + heat[(i + 1) % CELLS] + heat[(i + CELLS - 1) % CELLS]) / 3.0
+        swap(out heat, out next)
+    forall i in 0..CELLS
+        paint[i * 4] = heat[i]
+        paint[i * 4 + 3] = 1.0
 ```
 
 Passes read the frame input fields through `frame`. The complete list of 14 available fields:

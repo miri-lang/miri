@@ -28,10 +28,10 @@ use crate::mir::backend::GpuBufferInit;
 use crate::mir::body::DeviceHandleId;
 use crate::mir::symbol::Symbol;
 use crate::mir::{Body, ExecutionModel, LocalDecl};
-use buffers::{BufferTable, HostProgram};
+use buffers::{BufferTable, HostProgram, HostStep};
 use manifest::{
-    BindingSpec, BufferSpec, CanvasSpec, InputFieldSpec, KernelSpec, LaneSpec, Manifest,
-    SourceMapEntry,
+    BindingSpec, BufferSpec, CanvasSpec, FrameStepSpec, InputFieldSpec, KernelSpec, LaneSpec,
+    Manifest, SourceMapEntry,
 };
 use page_hint::PageHint;
 use serde_json::json;
@@ -57,8 +57,8 @@ struct BufferBinding {
     element_type: String,
     read_only: bool,
     /// Whether the kernel writes this buffer. `read_only` is the WGSL storage
-    /// qualifier and is forced false for atomic buffers, so it cannot answer
-    /// the data-flow question the runtime's state-pair inference asks.
+    /// qualifier and is forced false for atomic buffers, so it cannot say what
+    /// the pass's data flow is.
     writes: bool,
 }
 
@@ -123,7 +123,7 @@ pub fn emit_bundle(
         None => &no_types,
     };
     let buffers = BufferTable::build(
-        plans.iter().flat_map(plan_bindings),
+        (plans.iter().flat_map(plan_bindings)).chain(host.exchanged_buffers()),
         &host,
         gpu_buffer_inits.unwrap_or(&no_inits),
         declared,
@@ -142,7 +142,7 @@ pub fn emit_bundle(
         .and_then(|f| f.to_str())
         .map(|s| s.to_string())
         .unwrap_or_else(|| "gpu_program".to_string());
-    let manifest = build_manifest(&program_name, &artifacts, &buffers)?;
+    let manifest = build_manifest(&program_name, &artifacts, &host, &buffers)?;
     let manifest_path = bundle_dir.join(format!("{}.json", program_name));
     let manifest_json = manifest
         .to_json(style)
@@ -412,6 +412,7 @@ fn extract_buffer_bindings(
 fn build_manifest(
     program_name: &str,
     artifacts: &[KernelArtifact],
+    host: &HostProgram,
     buffers: &BufferTable,
 ) -> Result<Manifest, CompilerError> {
     // `BufferTable` iterates by name, producing byte-identical bundles from
@@ -503,18 +504,11 @@ fn build_manifest(
         None
     };
 
-    // Split kernels into seed and frame passes
-    let mut seed_kernels = Vec::new();
-    let mut frame_passes = Vec::new();
-
-    for artifact in artifacts {
-        let kernel_spec = build_kernel_spec(artifact)?;
-        if artifact.is_frame_step {
-            frame_passes.push(kernel_spec);
-        } else {
-            seed_kernels.push(kernel_spec);
-        }
-    }
+    let seed_kernels = (artifacts.iter())
+        .filter(|artifact| !artifact.is_frame_step)
+        .map(build_kernel_spec)
+        .collect();
+    let frame_passes = build_frame_steps(artifacts, host, buffers)?;
 
     Ok(Manifest {
         name: program_name.to_string(),
@@ -528,6 +522,56 @@ fn build_manifest(
         paint: paint_buffer,
         paint_mode,
     })
+}
+
+/// The steps of the program's frame: each frame pass and each exchange of two
+/// buffers, in the order the host makes them. A body whose launches another
+/// one already made — a function compiled both on its own and into its caller
+/// — adds no step.
+fn build_frame_steps(
+    artifacts: &[KernelArtifact],
+    host: &HostProgram,
+    buffers: &BufferTable,
+) -> Result<Vec<FrameStepSpec>, CompilerError> {
+    let passes: HashMap<&str, &KernelArtifact> = (artifacts.iter())
+        .filter(|artifact| artifact.is_frame_step)
+        .map(|artifact| (artifact.entry_point.as_str(), artifact))
+        .collect();
+    let name_of = |handle: DeviceHandleId| {
+        (buffers.buffer_of(handle))
+            .map(|buffer| buffer.name.clone())
+            .ok_or_else(|| {
+                CompilerError::Codegen(format!("exchanged buffer {handle} has no bundle entry"))
+            })
+    };
+    let mut placed: HashSet<&str> = HashSet::with_capacity(passes.len());
+    let mut steps = Vec::new();
+    for body_steps in host.steps() {
+        let repeats = (body_steps.iter())
+            .any(|step| matches!(step, HostStep::Launch(name) if placed.contains(name.as_str())));
+        if repeats {
+            continue;
+        }
+        for step in body_steps {
+            match step {
+                HostStep::Launch(name) => {
+                    if let Some(pass) = passes.get(name.as_str()) {
+                        placed.insert(&pass.entry_point);
+                        steps.push(FrameStepSpec::Pass(Box::new(build_kernel_spec(pass))));
+                    }
+                }
+                HostStep::Exchange(first, second) => steps.push(FrameStepSpec::Swap {
+                    swap: [name_of(*first)?, name_of(*second)?],
+                }),
+            }
+        }
+    }
+    if let Some(missing) = (passes.keys()).find(|name| !placed.contains(**name)) {
+        return Err(CompilerError::Codegen(format!(
+            "frame pass {missing} is launched by no host body the bundle follows"
+        )));
+    }
+    Ok(steps)
 }
 
 /// The manifest's lanes of a vector or struct element: each lane's path,
@@ -553,7 +597,7 @@ fn lane_type(value: LaneValue) -> &'static str {
     }
 }
 
-fn build_kernel_spec(artifact: &KernelArtifact) -> Result<KernelSpec, CompilerError> {
+fn build_kernel_spec(artifact: &KernelArtifact) -> KernelSpec {
     let bindings = artifact
         .bindings
         .iter()
@@ -597,7 +641,7 @@ fn build_kernel_spec(artifact: &KernelArtifact) -> Result<KernelSpec, CompilerEr
     // Planning refused every kernel whose grid is known only at run time.
     let workgroups = artifact.grid_size;
 
-    Ok(KernelSpec {
+    KernelSpec {
         entry_point: artifact.entry_point.clone(),
         wgsl: artifact.wgsl_source.clone(),
         workgroups,
@@ -606,7 +650,7 @@ fn build_kernel_spec(artifact: &KernelArtifact) -> Result<KernelSpec, CompilerEr
         write,
         inputs,
         source_map: artifact.source_map.clone(),
-    })
+    }
 }
 
 fn build_frame_inputs() -> Vec<InputFieldSpec> {

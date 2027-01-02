@@ -125,6 +125,12 @@ pub const ALLOCATES_ATTRIBUTE: &str = "allocates";
 /// function's kind comes from its body, and it is marked bare.
 pub const DIVERGES_ATTRIBUTE: &str = "diverges";
 
+/// Marks the function that exchanges the values of its two `out` parameters
+/// (`swap`). A call of it with two device buffers exchanges which buffer each
+/// name denotes and moves no element; the compiler finds the function by the
+/// mark, never by its name.
+pub const EXCHANGES_ATTRIBUTE: &str = "exchanges";
+
 /// Represents a declaration that can carry attributes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AttributeTarget {

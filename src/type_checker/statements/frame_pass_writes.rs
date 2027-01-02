@@ -79,10 +79,7 @@ impl TypeChecker {
     /// is written in.
     pub(crate) fn judge_pending_frame_writes(&mut self) {
         for (_, pending) in std::mem::take(&mut self.pending_frame_writes) {
-            let query = CalleeAtomics {
-                checker: self,
-                walking: RefCell::new(Vec::new()),
-            };
+            let query = self.callee_atomics();
             if writes_any(&pending.body, &pending.buffers, &query) {
                 continue;
             }
@@ -104,11 +101,17 @@ impl TypeChecker {
         args: &[Expression],
         argument: &Expression,
     ) -> bool {
-        let query = CalleeAtomics {
+        (self.callee_atomics()).runs_atomic_through(callee, args, argument)
+    }
+
+    /// The answer to what each call of a pass writes, read off the bodies of
+    /// the functions it reaches. Meaningful once every function body is
+    /// checked.
+    pub(super) fn callee_atomics(&self) -> CalleeAtomics<'_> {
+        CalleeAtomics {
             checker: self,
             walking: RefCell::new(Vec::new()),
-        };
-        query.runs_atomic_through(callee, args, argument)
+        }
     }
 
     fn refuse_frame_pass_writing_nothing(&mut self, span: Span) {
@@ -170,7 +173,7 @@ impl OutArgumentQuery for HandedBuffers<'_> {
 /// parameter it binds or on a field of it, itself or through a call handing
 /// it on. A function already being walked, which calls itself, writes
 /// nothing more.
-struct CalleeAtomics<'t> {
+pub(super) struct CalleeAtomics<'t> {
     checker: &'t TypeChecker,
     walking: RefCell<Vec<DeclaredFunction>>,
 }

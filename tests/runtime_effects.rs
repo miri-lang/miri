@@ -355,6 +355,24 @@ fn replace_overwrites_its_place_and_hands_back_what_it_held() {
     assert_eq!(effect.result_typed_by, Some(0), "so is the result");
 }
 
+/// The exchange writes new bytes over both of the caller's places and keeps
+/// neither value anywhere else, so no reference is gained or lost.
+#[test]
+fn swap_overwrites_both_places_and_keeps_neither_value() {
+    let effect = record(rt::SWAP);
+    for place in [0, 1] {
+        assert!(effect.overwrites(place), "place {place} is overwritten");
+        assert!(!effect.writes_in_place(place), "no block is written");
+        assert!(!effect.stores(place), "what place {place} held is not kept");
+    }
+    assert_eq!(
+        effect.element_roles(),
+        vec![(0, ElementRole::Parameter), (1, ElementRole::Parameter)],
+        "both are values of its own type parameter"
+    );
+    assert!(!effect.returns_element_value());
+}
+
 /// The getters a map and a set read their entries through by position lend
 /// the entry their collection keeps holding, as `m[k]` does: the caller gets
 /// no reference of its own, so a resource entry keeps its one holder.

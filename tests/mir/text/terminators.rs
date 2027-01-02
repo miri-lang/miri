@@ -51,6 +51,36 @@ fn every_terminator_of_a_program_reads_back() {
     assert!(has(|k| matches!(k, TerminatorKind::Return)), "a return");
 }
 
+/// The exchange a `gpu frame` makes between its passes is marked as a step of
+/// it, and one outside a frame is not; both marks survive the text.
+#[test]
+fn an_exchange_of_two_device_buffers_reads_back_with_its_place_in_the_frame() {
+    let source = "
+use system.memory
+
+fn main()
+    gpu var a = [1, 2]
+    gpu var b = [3, 4]
+    gpu frame
+        forall i in 0..2
+            b[i] = a[i] + 1
+        swap(out a, out b)
+    swap(out a, out b)
+";
+    let exchanges = |t: &&Terminator| match &t.kind {
+        TerminatorKind::Call { func, .. } => {
+            func.called_runtime_name() == Some("miri_gpu_exchange")
+        }
+        _ => false,
+    };
+    let in_frame: Vec<bool> = assert_terminators_read_back(&bodies(source))
+        .iter()
+        .filter(exchanges)
+        .map(|t| call_flags(t).frame_step)
+        .collect();
+    assert_eq!(in_frame, [true, false]);
+}
+
 #[test]
 fn a_call_through_a_vtable_slot_reads_back() {
     let source = "

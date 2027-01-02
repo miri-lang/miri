@@ -13,9 +13,10 @@
 // 0.9, light L2 decay). This is only expressible on-device because the gradient
 // and per-sample activations live in per-invocation local `Array` scratch
 // (g[205], h1/h2/d1/d2) accumulated across the batch — no cross-thread reduction,
-// no host round-trip. Weights and velocities ping-pong (a -> b); the host swaps
-// a/b between frames, so the decision field converges to a clean closed boundary
-// within a second or two.
+// no host round-trip. Each frame trains from the current weights and velocities
+// into the next ones and swaps them, so the rest of the frame and the next one see
+// the newest net; the decision field converges to a clean closed boundary within a
+// second or two.
 //
 // The dataset itself cycles on a timer — spiral, then rings, then xor — so the
 // demo shows the same net re-forming its decision boundary for three different
@@ -23,16 +24,17 @@
 // persistent state is needed; the net simply adapts in place as the data changes.
 //
 // A `gpu frame` block runs four buffer-disjoint passes:
-// 1. Train:   one thread — one full-batch backprop epoch, w_a/v_a -> w_b/v_b.
+// 1. Train:   one thread — one full-batch backprop epoch, current -> next.
 // 2. Stats:   one thread — post-step loss + accuracy for the HUD readback.
-// 3. Dataset: regenerate the current mode's points (`train` stays the first pass
-//             so it keeps ownership of the weight ping-pong).
+// 3. Dataset: regenerate the current mode's points, for the render below and the
+//             next frame's training.
 // 4. Render:  per-pixel decision field (class glow over navy, flowing confidence
 //             bands, a bright pulsing seam) with the data points overlaid.
 // Math on f32 values stays f32, so the device path is 32-bit throughout.
 
 use system.collections.array
 use system.math
+use system.memory
 use system.io
 
 // Network shape: 2 inputs -> 12 -> 12 -> 1 output.
@@ -50,7 +52,7 @@ const W3 = 192
 const B3 = 204
 const PARAMS = 205
 
-// One slot past the weights carries the epoch count, so it ping-pongs with them
+// One slot past the weights carries the epoch count, so it is swapped with them
 // and resets exactly when they do. The host reads it out for the HUD.
 const EPOCH = PARAMS
 const SLOTS = PARAMS + 1
@@ -86,11 +88,12 @@ const CH = 540
 const PIXELS = CW * CH
 const PAINT = PIXELS * 4
 
-// Weights (plus the trailing epoch slot) and velocities, ping-ponged a -> b.
-gpu var w_a = Array<f32, SLOTS>()
-gpu var w_b = Array<f32, SLOTS>()
-gpu var v_a = Array<f32, PARAMS>()
-gpu var v_b = Array<f32, PARAMS>()
+// Weights (plus the trailing epoch slot) and velocities: the current ones,
+// and the ones the frame under way writes.
+gpu var weights = Array<f32, SLOTS>()
+gpu var next_weights = Array<f32, SLOTS>()
+gpu var velocity = Array<f32, PARAMS>()
+gpu var next_velocity = Array<f32, PARAMS>()
 
 // Dataset points and the [loss, accuracy, epoch] HUD stats.
 gpu var data = Array<f32, DATA>()
@@ -117,8 +120,8 @@ fn mode_at(t f32) i32
 
 // Seed weights from that spread; zero the velocities.
 forall i in 0..PARAMS
-    w_a[i] = (rand_unit(i + 1) * 2.0 - 1.0) * init_scale(i)
-    v_a[i] = 0.0
+    weights[i] = (rand_unit(i + 1) * 2.0 - 1.0) * init_scale(i)
+    velocity[i] = 0.0
 
 // Seed a two-arm spiral: points 0..PER_ARM are class 0, the rest class 1.
 forall s in 0..SAMPLES
@@ -145,25 +148,24 @@ forall px, py in 0..CW, 0..CH
 
 gpu frame
     // Pass 1: several full-batch backprop epochs. A single thread takes the
-    // previous frame's weights from `w_a`/`v_a`, and for each epoch forwards
-    // every sample, backpropagates the cross-entropy error into the exact
+    // previous frame's weights from `weights`/`velocity`, and for each epoch
+    // forwards every sample, backpropagates the cross-entropy error into the exact
     // gradient `g`, and takes one momentum SGD step. The result is published to
-    // `w_b`/`v_b`, which the host ping-pongs back each frame. Weights, gradient
-    // and activations are all per-invocation scratch, which is what makes the
+    // `next_weights`/`next_velocity`, swapped in right after the pass. Weights,
+    // gradient and activations are all per-invocation scratch, which is what makes the
     // whole training loop expressible on-device: no cross-thread reduction and
     // no host round-trip.
     forall t in 0..1
         // The epochs run against per-invocation copies of the weights. A pass may
         // not both read and write a device buffer — the compiler rejects that as a
         // race, and rightly, since it cannot know this pass is a single lane — so
-        // the ping-pong happens once at the edges of the frame rather than once
-        // per epoch.
+        // the swap happens once a frame, after this pass, rather than once per epoch.
         var w = Array<f32, PARAMS>()
         var vel = Array<f32, PARAMS>()
         var c = 0
         while c < PARAMS
-            w[c] = w_a[c]
-            vel[c] = v_a[c]
+            w[c] = weights[c]
+            vel[c] = velocity[c]
             c = c + 1
 
         var g = Array<f32, PARAMS>()
@@ -267,18 +269,21 @@ gpu frame
         var o = 0
         while o < PARAMS
             if restart
-                w_b[o] = (rand_unit(key_base + o + 1) * 2.0 - 1.0) * init_scale(o)
-                v_b[o] = 0.0
+                next_weights[o] = (rand_unit(key_base + o + 1) * 2.0 - 1.0) * init_scale(o)
+                next_velocity[o] = 0.0
             else
-                w_b[o] = w[o]
-                v_b[o] = vel[o]
+                next_weights[o] = w[o]
+                next_velocity[o] = vel[o]
             o = o + 1
 
         // Epochs taken by the net now on screen: it counts from zero for each
         // freshly seeded one, so it measures this shape's training, not the
         // session's.
-        let epochs_before = 0.0 if restart else w_a[EPOCH]
-        w_b[EPOCH] = epochs_before + (EPOCHS_PER_FRAME as f32)
+        let epochs_before = 0.0 if restart else weights[EPOCH]
+        next_weights[EPOCH] = epochs_before + (EPOCHS_PER_FRAME as f32)
+
+    swap(out weights, out next_weights)
+    swap(out velocity, out next_velocity)
 
     // Pass 2: post-step loss + accuracy over the batch, plus the epoch count
     // the train pass just advanced, for the HUD readback.
@@ -294,22 +299,22 @@ gpu frame
             let lbl = data[s * 3 + 2]
             var j = 0
             while j < H1
-                let a1 = w_b[W1 + j * IN] * x0 + w_b[W1 + j * IN + 1] * x1 + w_b[B1 + j]
+                let a1 = weights[W1 + j * IN] * x0 + weights[W1 + j * IN + 1] * x1 + weights[B1 + j]
                 h1[j] = tanh(a1)
                 j = j + 1
             j = 0
             while j < H2
-                var a2 = w_b[B2 + j]
+                var a2 = weights[B2 + j]
                 var k = 0
                 while k < H1
-                    a2 = a2 + w_b[W2 + j * H1 + k] * h1[k]
+                    a2 = a2 + weights[W2 + j * H1 + k] * h1[k]
                     k = k + 1
                 h2[j] = tanh(a2)
                 j = j + 1
-            var y = w_b[B3]
+            var y = weights[B3]
             j = 0
             while j < H2
-                y = y + w_b[W3 + j] * h2[j]
+                y = y + weights[W3 + j] * h2[j]
                 j = j + 1
             let p = clamp(1.0 / (1.0 + exp(0.0 - y)), 0.000001, 0.999999)
             loss = loss - (lbl * log(p) + (1.0 - lbl) * log(1.0 - p))
@@ -318,15 +323,15 @@ gpu frame
             s = s + 1
         stats[0] = loss / (SAMPLES as f32)
         stats[1] = correct / (SAMPLES as f32)
-        stats[2] = w_b[EPOCH]
+        stats[2] = weights[EPOCH]
 
     // Pass 3: regenerate the dataset for the current mode. A timer cycles the
     // shape every SECS_PER_MODE seconds (spiral -> rings -> xor), so the field
     // visibly re-forms for each one from the net the train pass just reseeded.
     // Within a mode the layout is a deterministic function of the point index,
-    // so it is stable across frames and the net can learn it. `train` stays the
-    // first pass (it owns the weight ping-pong); this pass feeds the render below
-    // and next frame's training, so the shape only lags a frame at a boundary.
+    // so it is stable across frames and the net can learn it. This pass feeds the
+    // render below and next frame's training, so the shape only lags a frame at a
+    // boundary.
     forall s in 0..SAMPLES
         let mode = mode_at(frame.time)
         var dx = 0.0
@@ -375,22 +380,22 @@ gpu frame
         var h2 = Array<f32, H2>()
         var j = 0
         while j < H1
-            let a1 = w_b[W1 + j * IN] * gx + w_b[W1 + j * IN + 1] * gy + w_b[B1 + j]
+            let a1 = weights[W1 + j * IN] * gx + weights[W1 + j * IN + 1] * gy + weights[B1 + j]
             h1[j] = tanh(a1)
             j = j + 1
         j = 0
         while j < H2
-            var a2 = w_b[B2 + j]
+            var a2 = weights[B2 + j]
             var k = 0
             while k < H1
-                a2 = a2 + w_b[W2 + j * H1 + k] * h1[k]
+                a2 = a2 + weights[W2 + j * H1 + k] * h1[k]
                 k = k + 1
             h2[j] = tanh(a2)
             j = j + 1
-        var y = w_b[B3]
+        var y = weights[B3]
         j = 0
         while j < H2
-            y = y + w_b[W3 + j] * h2[j]
+            y = y + weights[W3 + j] * h2[j]
             j = j + 1
         let p = 1.0 / (1.0 + exp(0.0 - y))
 

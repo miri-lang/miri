@@ -8,21 +8,22 @@
 //
 // All simulation state lives on the device and never touches the CPU between
 // frames. A `gpu frame` block runs four buffer-disjoint passes:
-// 1. Advect: read pstate_a + frame.* → write pstate_b (curl flow + pointer
+// 1. Advect: read pstate + frame.* → write next_pstate (curl flow + pointer
 //    vortex + age/respawn). One thread owns one particle.
-// 2. Fade: read accum_a → write accum_b (multiply the persistent intensity
+// 2. Fade: read accum → write next_accum (multiply the persistent intensity
 //    surface by a decay factor, leaving motion trails).
-// 3. Scatter: read pstate_b → atomically deposit each particle's intensity
-//    into accum_b at its pixel (many particles contend for one cell).
-// 4. Present: read accum_b → write paint RGBA (tone-mapped white/blue).
+// 3. Scatter: read next_pstate → atomically deposit each particle's intensity
+//    into next_accum at its pixel (many particles contend for one cell).
+// 4. Present: read next_accum → write paint RGBA (tone-mapped white/blue).
 //
-// Particle state and the accumulator both ping-pong (a→b); the host swaps the
-// a/b bindings between frames. Math on f32 values stays f32, so the device
+// Particle state and the accumulators each have a current and a next buffer, which
+// the frame ends by swapping. Math on f32 values stays f32, so the device
 // path is 32-bit throughout (browser WGSL has no f64).
 
 use system.collections.array
 use system.gpu.atomic
 use system.math
+use system.memory
 use system.io
 
 // Canvas: 1280×720 intensity cells (16:9), one per display pixel, RGBA paint.
@@ -37,20 +38,20 @@ const PAINT = GRID * 4
 const PARTICLES = 384 * 384
 const PSTATE = PARTICLES * 4
 
-gpu var pstate_a = Array<f32, PSTATE>()
-gpu var pstate_b = Array<f32, PSTATE>()
+gpu var pstate = Array<f32, PSTATE>()
+gpu var next_pstate = Array<f32, PSTATE>()
 
-// Persistent fixed-point intensity surface (ping-ponged for the decay pass).
-gpu var accum_a = Array<Atomic<u32>, GRID>()
-gpu var accum_b = Array<Atomic<u32>, GRID>()
+// Persistent fixed-point intensity surface (the decay pass reads one, writes the other).
+gpu var accum = Array<Atomic<u32>, GRID>()
+gpu var next_accum = Array<Atomic<u32>, GRID>()
 
 // The warm particles' share of each cell, deposited and faded alongside the
 // total. One scalar surface cannot carry a hue, so a field scattered into a
 // single accumulator can only ramp one colour toward white; the reference draws
 // blue and yellow particles and keeps both. The ratio of the two surfaces is the
 // warm fraction, which is what the present pass mixes on.
-gpu var warm_a = Array<Atomic<u32>, GRID>()
-gpu var warm_b = Array<Atomic<u32>, GRID>()
+gpu var warm_share = Array<Atomic<u32>, GRID>()
+gpu var next_warm_share = Array<Atomic<u32>, GRID>()
 
 // Paint output (RGBA: 4 floats per pixel).
 gpu var paint = Array<f32, PAINT>()
@@ -107,18 +108,18 @@ forall i in 0..PARTICLES
     let sa = rand_unit(i * 4 + 2)
     let ss = rand_unit(i * 4 + 3)
     let base = i * 4
-    pstate_a[base] = sx * 3.5555556 - 1.7777778
-    pstate_a[base + 1] = sy * 2.0 - 1.0
-    pstate_a[base + 2] = sa * 6.0
-    pstate_a[base + 3] = ss
+    pstate[base] = sx * 3.5555556 - 1.7777778
+    pstate[base + 1] = sy * 2.0 - 1.0
+    pstate[base + 2] = sa * 6.0
+    pstate[base + 3] = ss
 
 // Clear the intensity surfaces and their warm-share counterparts. An atomic
 // element changes only through an atomic builtin, so each clear swaps in zero.
 forall i in 0..921600
-    atomic_exchange(accum_a, i, 0 as u32)
-    atomic_exchange(accum_b, i, 0 as u32)
-    atomic_exchange(warm_a, i, 0 as u32)
-    atomic_exchange(warm_b, i, 0 as u32)
+    atomic_exchange(accum, i, 0 as u32)
+    atomic_exchange(next_accum, i, 0 as u32)
+    atomic_exchange(warm_share, i, 0 as u32)
+    atomic_exchange(next_warm_share, i, 0 as u32)
 
 // Clear the paint buffer. This 2-D pass over the exact display extent also
 // tells the web-gpu backend the canvas is 1280×720 (a flat paint buffer that
@@ -135,10 +136,10 @@ gpu frame
     // vortex, then age and respawn expired or escaped particles.
     forall i in 0..PARTICLES
         let base = i * 4
-        let px = pstate_a[base]
-        let py = pstate_a[base + 1]
-        let age = pstate_a[base + 2]
-        let seed = pstate_a[base + 3]
+        let px = pstate[base]
+        let py = pstate[base + 1]
+        let age = pstate[base + 2]
+        let seed = pstate[base + 3]
         let life = 4.0 + seed * 6.0
         let t = frame.time
 
@@ -179,31 +180,31 @@ gpu frame
             ny = hash2(seed * 53.0 - t, 7.31) * 2.0 - 1.0
             nage = 0.0
 
-        pstate_b[base] = nx
-        pstate_b[base + 1] = ny
-        pstate_b[base + 2] = nage
-        pstate_b[base + 3] = seed
+        next_pstate[base] = nx
+        next_pstate[base + 1] = ny
+        next_pstate[base + 2] = nage
+        next_pstate[base + 3] = seed
 
     // Pass 2: decay the persistent intensity surface (motion trails).
     forall p in 0..921600
-        let prev = accum_a[p] as f32
-        let prev_warm = warm_a[p] as f32
+        let prev = accum[p] as f32
+        let prev_warm = warm_share[p] as f32
         // Trails fade toward black at the same rate the reference blends its
         // background over the previous frame, so a streak lives about a dozen
         // frames — long enough to draw the flow line, short enough that the
         // field never fills in. The decayed value is swapped in atomically, as
         // every write to an atomic element is.
-        atomic_exchange(accum_b, p, (prev * 0.915) as u32)
-        atomic_exchange(warm_b, p, (prev_warm * 0.915) as u32)
+        atomic_exchange(next_accum, p, (prev * 0.915) as u32)
+        atomic_exchange(next_warm_share, p, (prev_warm * 0.915) as u32)
 
     // Pass 3: scatter — additively deposit each particle's intensity into its
     // pixel. Contended cells are correct because the deposit is atomic. The
     // aspect-scaled x ∈ [-1.7777778, 1.7777778] maps to the full 1280 columns.
     forall i in 0..PARTICLES
         let base = i * 4
-        let px = pstate_b[base]
-        let py = pstate_b[base + 1]
-        let seed = pstate_b[base + 3]
+        let px = next_pstate[base]
+        let py = next_pstate[base + 1]
+        let seed = next_pstate[base + 3]
         let sx = ((px / 1.7777778 * 0.5 + 0.5) * 1280.0) as i32
         let sy = ((py * 0.5 + 0.5) * 720.0) as i32
         let cx = max(0, min(1279, sx)) as i32
@@ -217,15 +218,15 @@ gpu frame
         let warm = 1.0 if seed > 0.86 else 0.0
         let amount = (220.0 + warm * 160.0) as u32
         let warm_amount = (amount as f32 * warm) as u32
-        atomic_add(accum_b, cell, amount)
-        atomic_add(warm_b, cell, warm_amount)
+        atomic_add(next_accum, cell, amount)
+        atomic_add(next_warm_share, cell, warm_amount)
 
     // Pass 4: present — tone-map the intensity surface to a saturated blue
     // field on black (empty cells stay black), whitening as intensity rises.
     // The per-pixel color is scaled by brightness so untouched cells are pure
     // black, matching the sparse blue/white streaks of the reference field.
     forall p in 0..921600
-        let total = accum_b[p] as f32
+        let total = next_accum[p] as f32
         // The divisor sets where the tone map's knee falls. Saturated blue is a
         // darker colour than the white the field used to ramp to, so the knee sits
         // lower to keep the overall brightness the reference has.
@@ -234,7 +235,7 @@ gpu frame
         // Hue comes from the cell's warm share, so blue and yellow particles stay
         // distinguishable however they pile up; a single accumulator could only
         // have ramped one colour toward white.
-        let warmth = (warm_b[p] as f32) / max(1.0, total)
+        let warmth = (next_warm_share[p] as f32) / max(1.0, total)
         let hue_r = mix(0.22, 1.0, warmth)
         let hue_g = mix(0.42, 0.82, warmth)
         let hue_b = mix(1.0, 0.25, warmth)
@@ -247,11 +248,15 @@ gpu frame
         paint[base + 2] = (hue_b + (1.0 - hue_b) * wash) * bright
         paint[base + 3] = 1.0
 
+    swap(out pstate, out next_pstate)
+    swap(out accum, out next_accum)
+    swap(out warm_share, out next_warm_share)
+
 // Native smoke: after the seed and one frame, sum the whole intensity surface.
 // The total is the per-particle deposit summed over all 1,048,576 particles, so
 // it is independent of atomic contention order — a deterministic value that
 // verifies the full advect + atomic-scatter chain end to end.
-let host = accum_b
+let host = accum
 var total = 0
 var k = 0
 while k < 921600

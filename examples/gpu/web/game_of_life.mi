@@ -6,11 +6,13 @@
 // per cell folds two things the reference shader keeps in separate channels:
 //   state == 1.0  → alive
 //   state <  1.0  → the decaying "trail" left where a cell recently died
-// Folding them lets the whole simulation ride one ping-pong pair (the runtime
-// double-buffers exactly one state pair; `paint` is a separate terminal output).
+// Folding them lets the whole simulation run on two buffers: each frame reads
+// `grid`, writes `next`, and ends by swapping the two, so what was written is
+// what the following frame reads.
 
 use system.collections.array
 use system.math
+use system.memory
 use system.io
 
 // Simulation grid, display canvas, and the cell-to-pixel magnification.
@@ -22,9 +24,9 @@ const CH = 720
 const PIXELS = CW * CH
 const SCALE = 4
 
-// Grid state (ping-ponged across frames) and the RGBA paint output.
-gpu var state_a = Array<f32, CELLS>()
-gpu var state_b = Array<f32, CELLS>()
+// The current generation, the next one, and the RGBA paint output.
+gpu var grid = Array<f32, CELLS>()
+gpu var next = Array<f32, CELLS>()
 gpu var paint = Array<f32, PIXELS * 4>()
 
 // Seed the grid: a deterministic ~18%-density soup. The mix is deliberately
@@ -39,7 +41,7 @@ fn soup(idx int) f32
     return 1.0 if c % 100 < 18 else 0.0
 
 forall idx in 0..CELLS
-    state_a[idx] = soup(idx)
+    grid[idx] = soup(idx)
 
 // Clear the canvas to the background color. This 2-D pass over the exact
 // display extent also tells the web-gpu backend the canvas is 1280×720 (a flat
@@ -62,22 +64,22 @@ gpu frame
         let yp = (y + 1) % GH
         let xm = (x - 1 + GW) % GW
         let xp = (x + 1) % GW
-        let n1 = 1 if state_a[ym * GW + xm] > 0.99 else 0
-        let n2 = 1 if state_a[ym * GW + x] > 0.99 else 0
-        let n3 = 1 if state_a[ym * GW + xp] > 0.99 else 0
-        let n4 = 1 if state_a[y * GW + xm] > 0.99 else 0
-        let n5 = 1 if state_a[y * GW + xp] > 0.99 else 0
-        let n6 = 1 if state_a[yp * GW + xm] > 0.99 else 0
-        let n7 = 1 if state_a[yp * GW + x] > 0.99 else 0
-        let n8 = 1 if state_a[yp * GW + xp] > 0.99 else 0
+        let n1 = 1 if grid[ym * GW + xm] > 0.99 else 0
+        let n2 = 1 if grid[ym * GW + x] > 0.99 else 0
+        let n3 = 1 if grid[ym * GW + xp] > 0.99 else 0
+        let n4 = 1 if grid[y * GW + xm] > 0.99 else 0
+        let n5 = 1 if grid[y * GW + xp] > 0.99 else 0
+        let n6 = 1 if grid[yp * GW + xm] > 0.99 else 0
+        let n7 = 1 if grid[yp * GW + x] > 0.99 else 0
+        let n8 = 1 if grid[yp * GW + xp] > 0.99 else 0
         let n = n1 + n2 + n3 + n4 + n5 + n6 + n7 + n8
-        let self_alive = state_a[idx] > 0.99
+        let self_alive = grid[idx] > 0.99
         var alive_next = false
         if self_alive
             alive_next = n == 2 or n == 3
         else
             alive_next = n == 3
-        state_b[idx] = 1.0 if alive_next else state_a[idx] * 0.94
+        next[idx] = 1.0 if alive_next else grid[idx] * 0.94
 
     // Pass 2: paint held pointer as live cells (click / drag to seed).
     forall idx in 0..CELLS
@@ -89,12 +91,12 @@ gpu frame
             let dx = (x as f32) - mx
             let dy = (y as f32) - my
             if dx * dx + dy * dy < 36.0
-                state_b[idx] = 1.0
+                next[idx] = 1.0
 
     // Pass 3: reseed a fresh soup on double-click.
     forall idx in 0..CELLS
         if frame.double_clicked
-            state_b[idx] = soup(idx)
+            next[idx] = soup(idx)
 
     // Pass 4: shade each display pixel. Cells are drawn as rounded dots (an
     // `inner` factor that falls off toward the cell edge) over a dark-blue
@@ -113,7 +115,7 @@ gpu frame
         ey = ey if ey >= 0.0 else 0.0 - ey
         let inner = 1.0 - smoothstep(0.32, 0.46, max(ex, ey))
 
-        let st = state_b[cell]
+        let st = next[cell]
         let alive = 1.0 if st > 0.99 else 0.0
         let trail = st * (1.0 - alive)
         let blue_w = trail * trail * (0.25 + 0.75 * inner)
@@ -124,6 +126,8 @@ gpu frame
         paint[base + 1] = 0.02 + 0.32 * blue_w + 0.84 * yellow_w
         paint[base + 2] = 0.046 + 0.8 * blue_w + 0.24 * yellow_w
         paint[base + 3] = 1.0
+
+    swap(out grid, out next)
 
 // Native smoke: sum the paint red channel across the frame — a deterministic,
 // order-independent total exercising the Life step, trail decay, and palette.

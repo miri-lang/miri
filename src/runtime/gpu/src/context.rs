@@ -68,7 +68,7 @@ pub enum GpuError {
     /// overflows. The reason string says which. It is rejected before dispatch
     /// to avoid wgpu validation failures or a silently truncated uniform.
     GridTooLarge(String),
-    /// A gpu binding's handle was used or released with no live activation —
+    /// A gpu binding's handle was used, released or exchanged with no live activation —
     /// the compiled acquire/release pairing went wrong, so the device table is
     /// not trusted to resolve it to the right buffer.
     InactiveHandle(String),

@@ -319,6 +319,33 @@ fn main()
     );
 }
 
+/// `swap` of two device buffers reads neither back and launches nothing; what
+/// is read under either name afterwards is the other's, so both lag.
+#[test]
+fn a_swap_of_two_gpu_bindings_exchanges_their_handles_and_reads_nothing_back() {
+    let swapping = |after: &str| {
+        main_after_readback_pass(&format!(
+            "
+use system.memory
+
+fn main()
+    gpu var a = [1, 2]
+    gpu var b = [3, 4]
+    gpu forall i in 0..2
+        a[i] = i * 5
+    swap(out a, out b)
+{after}"
+        ))
+    };
+    let unread = swapping("");
+    assert_verifies_clean(&unread);
+    assert_eq!(calls_to(&unread, "miri_gpu_exchange"), 1, "{unread}");
+    assert_eq!(readback_calls(&unread), 0, "{unread}");
+    let read = swapping("    let x = a\n    let y = b\n");
+    assert_verifies_clean(&read);
+    assert_eq!(readback_calls(&read), 2, "{read}");
+}
+
 /// A readback into an array the body owns gives the binding a host array of its
 /// own only when another value shares it: copy-on-write, not an unconditional
 /// clone that the readback then overwrites in full.

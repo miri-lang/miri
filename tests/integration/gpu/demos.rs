@@ -166,9 +166,9 @@ fn demo_game_of_life_web() {
 /// mandelbrot_web: interactive pan/zoom Mandelbrot, a faithful port of the
 /// reference fragment shader (bailout radius 64, smooth iteration count, and a
 /// five-stop navy→blue→cyan→yellow→white palette). A `gpu frame` block
-/// integrates the view state (ping-ponged view_a → view_b, driven by frame.*)
-/// then renders into an RGBA surface. The native run uses zero pointer input,
-/// so the seeded viewport is fixed; the smoke value sums the tone-mapped red
+/// integrates the view state (view → next_view, driven by frame.*), renders it
+/// into an RGBA surface and swaps the two. The native run uses zero pointer
+/// input, so the seeded viewport is fixed; the smoke value sums the tone-mapped red
 /// channel across the frame — a deterministic, order-independent total over the
 /// escape-time iteration and the smooth palette.
 #[test]
@@ -241,7 +241,7 @@ fn demo_wormhole_web() {
 /// flow field, scattered with additive GPU atomics into a fixed-point intensity
 /// surface, tone-mapped to a white/blue field. A `gpu frame` block runs four
 /// buffer-disjoint passes (advect / fade / atomic-scatter / present) over
-/// ping-ponged particle state and a ping-ponged `Array<Atomic<u32>, N>` surface.
+/// particle state and an `Array<Atomic<u32>, N>` surface the frame ends by swapping.
 /// The native run uses zero pointer input; the smoke value is the whole-surface
 /// intensity total — the per-particle deposit summed over every particle, so it
 /// is independent of atomic contention order and verifies the advect + atomic
@@ -258,9 +258,9 @@ fn demo_particles_web() {
 
 /// fluid_web: Stam-style stable-fluids simulation, the frame-graph stress test.
 /// A `gpu frame` block runs the full pressure-projection pipeline as ordered
-/// passes over ping-ponged fields: splat, semi-Lagrangian advect (velocity then
+/// passes over paired fields: splat, semi-Lagrangian advect (velocity then
 /// dye, manual bilinear), divergence, a 24-iteration Jacobi pressure solve
-/// (written as `for _ in 0..12` of two ping-pong passes — the repeated-pass
+/// (written as `for _ in 0..12` of two alternating passes — the repeated-pass
 /// unroll), gradient subtraction, and a bilinearly-sampled tone-mapped display.
 /// The native run uses zero pointer input, so an ambient swirl drives the field;
 /// the smoke
@@ -280,9 +280,8 @@ fn demo_fluid_web() {
 /// on the GPU to classify cycling 2-D datasets (spiral, rings, XOR). A `gpu
 /// frame` block runs the training as buffer-disjoint passes: a single-thread
 /// full-batch analytic backprop epoch that accumulates the exact gradient into
-/// local scratch and applies a momentum update (wa/va -> wb/vb, ping-ponged by
-/// the host), a stats pass for the HUD
-/// readback, a dataset-regeneration pass, and a per-pixel decision-field render
+/// local scratch and applies a momentum update, which a `swap` after it
+/// makes the current net, a stats pass for the HUD readback, a dataset-regeneration pass, and a per-pixel decision-field render
 /// with a data-point overlay. The native run does one frame (one epoch)
 /// from the seeded weights; the smoke value is the post-step loss and accuracy
 /// (in milli-units), proving the on-device forward + backprop + update chain

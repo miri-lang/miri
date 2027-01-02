@@ -41,6 +41,7 @@
 
 use crate::ast::captures::collect_free_identifiers_excluding;
 use crate::ast::factory::make_type;
+use crate::ast::gpu_frame_passes::{flatten_frame_steps, FrameStep, FRAME_BLOCK_RULE};
 use crate::ast::gpu_writes::{visit_buffer_writes, OutArgumentQuery};
 use crate::ast::statement;
 use crate::ast::types::{is_range_type_name, is_unresolved, Type, TypeKind, ENTRIES_TRAIT_NAME};
@@ -1059,6 +1060,7 @@ impl TypeChecker {
         // A pass writes a gpu buffer, and its threads are judged for races by
         // the rule every launch is.
         self.check_gpu_frame_pass_writes(decls, body, context, stmt_span);
+        self.note_unswapped_pairs_of_pass(body, context, stmt_span);
         self.check_concurrent_writes((decls, iterable), body, context);
 
         context.gpu_for_depth -= 1;
@@ -1095,27 +1097,30 @@ impl TypeChecker {
             return;
         }
 
-        // Flatten the block into its ordered passes, expanding any `for _ in
+        // Flatten the block into its ordered steps, expanding any `for _ in
         // 0..k` repeat whose bounds fold. Malformed children are reported here.
         if !self.infer_frame_repeat_bounds(stmts, context) {
             return;
         }
         let bound_value = |bound: &Expression| self.constant_bound(bound.id);
-        let passes = match crate::ast::gpu_frame_passes::flatten_frame_passes(stmts, &bound_value) {
-            Ok(passes) => passes,
+        let steps = match flatten_frame_steps(stmts, &bound_value) {
+            Ok(steps) => steps,
             Err((msg, sp)) => {
                 self.report_error(DiagnosticCode::TarGpuParallelConstruct, msg, sp);
                 return;
             }
         };
-
-        // Enter GPU scope
-        context.enter_scope();
-        let outer_in_gpu = context.in_gpu_function;
-        context.in_gpu_function = true;
-        context.gpu_for_depth += 1;
+        if !(steps.iter()).any(|step| matches!(step, FrameStep::Pass(_))) {
+            self.report_error(
+                DiagnosticCode::TarGpuParallelConstruct,
+                "'gpu frame' block must contain at least one 'gpu forall' pass".to_string(),
+                stmt_span,
+            );
+            return;
+        }
 
         // Bind the per-frame input context, readable in all passes
+        context.enter_scope();
         context.define(
             FRAME_INPUT_IDENT.to_string(),
             SymbolInfo::new(
@@ -1128,44 +1133,59 @@ impl TypeChecker {
             ),
         );
 
-        // Type-check each pass and apply per-pass buffer read/write disjointness validation.
-        for pass in passes {
-            if let StatementKind::Forall {
-                device,
-                vars: decls,
-                iterable,
-                body,
-            } = &pass.node
-            {
-                self.check_loop_variable_names(decls, context);
-                // Route by residency: a bare `forall` whose captured data is
-                // host-resident resolves to the CPU and does not belong in a
-                // gpu frame. `gpu forall` stays the explicit guard; an explicit
-                // pass with no gpu buffer falls through to the buffer check
-                // below for its more precise diagnostic.
-                if matches!(
-                    resolve_forall_device(body, *device, decls, context),
-                    ForallTarget::Cpu
-                ) {
-                    self.report_error(DiagnosticCode::TarGpuParallelConstruct,
-                        "'gpu frame' block may only contain 'gpu forall' passes or a literal-count 'for _ in 0..k' repeat around them".to_string(),
-                        pass.span,
-                    );
-                    continue;
-                }
-                // Type-check the pass, which judges its threads for races as
-                // every launch is, then require it to write a gpu buffer: a
-                // write through an `out` argument is recorded as the pass's
-                // calls are checked.
-                self.check_gpu_for(decls, iterable, body, context, pass.span);
-                self.check_gpu_frame_pass_writes(decls, body, context, pass.span);
+        for step in &steps {
+            match step {
+                FrameStep::Pass(pass) => self.check_frame_pass(pass, context),
+                FrameStep::Exchange(call) => self.check_frame_exchange(call, context),
             }
+        }
+        self.note_unswapped_pairs(stmts, &steps, context, stmt_span);
+
+        self.exit_block_scope(context);
+    }
+
+    /// Checks `pass`, a `forall` statement of a `gpu frame` block, as device
+    /// code, and holds it to writing a gpu buffer it captures.
+    fn check_frame_pass(&mut self, pass: &Statement, context: &mut Context) {
+        let StatementKind::Forall {
+            device,
+            vars: decls,
+            iterable,
+            body,
+        } = &pass.node
+        else {
+            return;
+        };
+        let outer_in_gpu = context.in_gpu_function;
+        context.in_gpu_function = true;
+        context.gpu_for_depth += 1;
+
+        self.check_loop_variable_names(decls, context);
+        // Route by residency: a bare `forall` whose captured data is
+        // host-resident resolves to the CPU and does not belong in a gpu
+        // frame. `gpu forall` stays the explicit guard; an explicit pass with
+        // no gpu buffer falls through to the buffer check below for its more
+        // precise diagnostic.
+        if matches!(
+            resolve_forall_device(body, *device, decls, context),
+            ForallTarget::Cpu
+        ) {
+            self.report_error(
+                DiagnosticCode::TarGpuParallelConstruct,
+                FRAME_BLOCK_RULE.to_string(),
+                pass.span,
+            );
+        } else {
+            // Type-check the pass, which judges its threads for races as every
+            // launch is, then require it to write a gpu buffer: a write
+            // through an `out` argument is recorded as the pass's calls are
+            // checked.
+            self.check_gpu_for(decls, iterable, body, context, pass.span);
+            self.check_gpu_frame_pass_writes(decls, body, context, pass.span);
         }
 
         context.gpu_for_depth -= 1;
         context.in_gpu_function = outer_in_gpu;
-
-        self.exit_block_scope(context);
     }
 
     /// Infers the range bounds of every `for` repeat among a `gpu frame`
@@ -1598,7 +1618,7 @@ fn collect_written_names_in_stmt(
 
 /// Helper: determines if a type is a gpu-compatible buffer type.
 /// This checks for Array types and List/Map/Set (future gpu buffers).
-fn is_gpu_buffer_type(kind: &TypeKind) -> bool {
+pub(super) fn is_gpu_buffer_type(kind: &TypeKind) -> bool {
     match kind {
         TypeKind::Array(_, _) => true,
         TypeKind::Custom(name, _) => {

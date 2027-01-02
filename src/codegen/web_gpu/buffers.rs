@@ -27,7 +27,8 @@ use crate::diagnostics::DiagnosticCode;
 use crate::error::compiler::CompilerError;
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
-use crate::mir::analysis::traversal::successors_of;
+use crate::mir::analysis::heap_effects::call_flags;
+use crate::mir::analysis::traversal::{reverse_postorder, successors_of};
 use crate::mir::backend::GpuBufferInit;
 use crate::mir::body::DeviceHandleId;
 use crate::mir::residency::{device_effect, DeviceEffect};
@@ -50,14 +51,25 @@ struct HostUpload {
     follows_launch: bool,
 }
 
+/// One step the host runs, in the order it runs them.
+#[derive(Debug, Clone)]
+pub(super) enum HostStep {
+    /// The launch of the kernel of this entry point.
+    Launch(String),
+    /// The exchange of two device buffers between two passes of a frame.
+    Exchange(DeviceHandleId, DeviceHandleId),
+}
+
 /// What the host side of the program says about device buffers: every launch
 /// site, the literal grids those launches were written with, the local
-/// that declared each device buffer, and every host write into one.
+/// that declared each device buffer, every host write into one, and the
+/// launches and exchanges each body makes, in order.
 pub(super) struct HostProgram<'a> {
     launches: HashMap<String, Vec<LaunchSite<'a>>>,
     grids: HashMap<String, Vec<[u32; 3]>>,
     owners: HashMap<u64, Vec<&'a LocalDecl>>,
     uploads: HashMap<u64, Vec<HostUpload>>,
+    steps: Vec<Vec<HostStep>>,
 }
 
 impl<'a> HostProgram<'a> {
@@ -67,12 +79,14 @@ impl<'a> HostProgram<'a> {
             grids: HashMap::new(),
             owners: HashMap::new(),
             uploads: HashMap::new(),
+            steps: Vec::new(),
         };
         for (_, body) in mir_bodies {
             if runs_on_host(body) {
                 program.record_owners(body);
                 program.record_launches(body)?;
                 program.record_uploads(body);
+                program.record_steps(body)?;
             }
         }
         Ok(program)
@@ -142,6 +156,63 @@ impl<'a> HostProgram<'a> {
         Ok(())
     }
 
+    /// Record the launches and exchanges `body` makes, in the order it makes
+    /// them. Only the exchanges of a `gpu frame` are steps of a bundle; one
+    /// written outside a frame is host code no browser runs, and is refused:
+    /// every kernel after it would bind the buffers the other way round.
+    fn record_steps(&mut self, body: &Body) -> Result<(), CompilerError> {
+        let mut order = reverse_postorder(body);
+        let reached: HashSet<usize> = order.iter().copied().collect();
+        order.extend((0..body.basic_blocks.len()).filter(|block| !reached.contains(block)));
+        let mut steps = Vec::new();
+        let terminators = (order.into_iter())
+            .filter_map(|block| body.basic_blocks.get(block)?.terminator.as_ref());
+        for terminator in terminators {
+            if let TerminatorKind::GpuLaunch { kernel, .. } = &terminator.kind {
+                steps.extend((kernel.called_symbol()).map(|k| HostStep::Launch(k.wgsl_name())));
+                continue;
+            }
+            let DeviceEffect::Exchanges(first, second) = device_effect(&terminator.kind) else {
+                continue;
+            };
+            if !call_flags(terminator).frame_step {
+                return Err(refusal(
+                    "this exchange of two gpu buffers is host code, which a web bundle does not \
+                     run: a bundle exchanges buffers only between the passes of a `gpu frame`"
+                        .to_string(),
+                    terminator.span,
+                    "move the `swap` into the `gpu frame`, after the pass that writes the new \
+                     values",
+                ));
+            }
+            steps.push(HostStep::Exchange(
+                DeviceHandleId(first),
+                DeviceHandleId(second),
+            ));
+        }
+        if !steps.is_empty() {
+            self.steps.push(steps);
+        }
+        Ok(())
+    }
+
+    /// The steps each host body makes, one list per body that makes any.
+    pub(super) fn steps(&self) -> &[Vec<HostStep>] {
+        &self.steps
+    }
+
+    /// Each device buffer a frame exchanges and the local that declared it,
+    /// so a buffer no kernel binds is carried by the bundle as well.
+    pub(super) fn exchanged_buffers(
+        &self,
+    ) -> impl Iterator<Item = (DeviceHandleId, &'a LocalDecl)> + '_ {
+        let handles = self.steps.iter().flatten().flat_map(|step| match step {
+            HostStep::Launch(_) => Vec::new(),
+            HostStep::Exchange(first, second) => vec![*first, *second],
+        });
+        handles.filter_map(|handle| Some((handle, *self.owners_of(handle).first()?)))
+    }
+
     /// The one launch site of `kernel`. A bundle binds each kernel to a single
     /// set of buffers, so a kernel never launched, or launched with different
     /// buffers at two sites, cannot be bundled.
@@ -193,14 +264,21 @@ impl<'a> HostProgram<'a> {
     }
 }
 
-/// Which blocks of `body` a launch on the device buffer `handle` may run
-/// before, by block index.
+/// Which blocks of `body` a launch on the device buffer `handle`, or an
+/// exchange of it, may run before, by block index.
 fn blocks_after_launches_on(body: &Body, handle: u64) -> Vec<bool> {
     let launches_on_handle = |block: &usize| {
-        (body.basic_blocks[*block].terminator.as_ref()).is_some_and(|terminator| {
-            matches!(device_effect(&terminator.kind), DeviceEffect::Launches(handles)
-                if handles.contains(&Some(DeviceHandleId(handle))))
-        })
+        (body.basic_blocks[*block].terminator.as_ref()).is_some_and(
+            |terminator| match device_effect(&terminator.kind) {
+                DeviceEffect::Launches(handles) => handles.contains(&Some(DeviceHandleId(handle))),
+                DeviceEffect::Exchanges(first, second) => handle == first || handle == second,
+                DeviceEffect::Activates(_)
+                | DeviceEffect::ReadsBack(..)
+                | DeviceEffect::Uploads(_)
+                | DeviceEffect::Transfers { .. }
+                | DeviceEffect::Nothing => false,
+            },
+        )
     };
     let mut reached = vec![false; body.basic_blocks.len()];
     let mut pending: Vec<usize> = (0..body.basic_blocks.len())

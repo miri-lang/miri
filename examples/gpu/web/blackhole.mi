@@ -10,18 +10,19 @@
 // and gravitational redshift, front-to-back compositing, and a tone map).
 //
 // A `gpu frame` block with two passes:
-// 1. Integrate: read cam_a + frame.* (drag orbits, scroll zooms, idle
-//    auto-rotates) → cam_b.
-// 2. Render: read cam_b + frame.time → integrate one geodesic per pixel and
+// 1. Integrate: read cam + frame.* (drag orbits, scroll zooms, idle
+//    auto-rotates) → next_cam.
+// 2. Render: read next_cam + frame.time → integrate one geodesic per pixel and
 //    write paint RGBA.
 //
-// Camera state ping-pongs (cam_a → cam_b) so the integrator never reads the
-// buffer it writes; the host swaps a/b between frames. Vectors are carried as
+// The integrator never reads the buffer it writes: it reads `cam` and writes
+// `next_cam`, and the frame ends by swapping the two. Vectors are carried as
 // loose scalar components, and math on f32 values stays f32, so the device
 // path is 32-bit throughout (browser WGSL has no f64).
 
 use system.collections.array
 use system.math
+use system.memory
 use system.io
 
 // Canvas: 1280×720 pixels (16:9); RGBA paint output.
@@ -30,9 +31,9 @@ const CH = 720
 const PIXELS = CW * CH
 const PAINT = PIXELS * 4
 
-// Camera state: [yaw, pitch, distance, idle_seconds] — ping-ponged across frames.
-gpu var cam_a = Array<f32, 4>()
-gpu var cam_b = Array<f32, 4>()
+// Camera state: [yaw, pitch, distance, idle_seconds] — the current one and the next.
+gpu var cam = Array<f32, 4>()
+gpu var next_cam = Array<f32, 4>()
 
 // Paint output (RGBA: 4 floats per pixel).
 gpu var paint = Array<f32, PAINT>()
@@ -121,10 +122,10 @@ fn disk_opacity(r f32) f32
 // with margin to spare, since the page scales the 16:9 render to cover frames of
 // other aspect ratios and crops the overflow.
 forall i in 0..1
-    cam_a[0] = 1.15
-    cam_a[1] = 0.18
-    cam_a[2] = 26.0
-    cam_a[3] = 99.0
+    cam[0] = 1.15
+    cam[1] = 0.18
+    cam[2] = 26.0
+    cam[3] = 99.0
 
 // Clear the canvas. This 2-D pass over the exact display extent also tells the
 // web-gpu backend the canvas is 1280×720 (a flat paint buffer reads as square).
@@ -138,21 +139,21 @@ forall px, py in 0..CW, 0..CH
 gpu frame
     // Pass 1: integrate orbit angles, zoom distance, and idle timer from input.
     forall i in 0..1
-        let yaw = cam_a[0]
-        let pitch = cam_a[1]
-        let dist = cam_a[2]
-        let idle = cam_a[3]
+        let yaw = cam[0]
+        let pitch = cam[1]
+        let dist = cam[2]
+        let idle = cam[3]
         let dragging = 1.0 if frame.mouse_down else 0.0
         let next_idle = 0.0 if dragging > 0.5 else idle + frame.dt
         // After a brief idle the camera auto-orbits; drag always steers it.
         let auto = frame.dt * 0.08 if next_idle > 0.1 else 0.0
-        cam_b[0] = yaw + frame.drag_dx * 0.008 + auto
+        next_cam[0] = yaw + frame.drag_dx * 0.008 + auto
         // `drag_dy` points up the screen while the pointer's travel points down,
         // so raising the pointer must raise the camera: subtract, matching the
         // reference's `rot.y += (clientY - lastY) * 0.006`.
-        cam_b[1] = clamp(pitch - frame.drag_dy * 0.006, -1.45, 1.45)
-        cam_b[2] = clamp(dist * exp(frame.wheel * 0.0012), 4.5, 34.0)
-        cam_b[3] = next_idle
+        next_cam[1] = clamp(pitch - frame.drag_dy * 0.006, -1.45, 1.45)
+        next_cam[2] = clamp(dist * exp(frame.wheel * 0.0012), 4.5, 34.0)
+        next_cam[3] = next_idle
 
     // Pass 2: trace one photon geodesic per pixel and composite the result.
     forall idx in 0..PIXELS
@@ -165,9 +166,9 @@ gpu frame
         let uvy = 0.5 - (py as f32) / (CH as f32)
 
         // Camera orbiting the hole on a sphere of radius `dist`.
-        let ya = cam_b[0]
-        let pa = clamp(cam_b[1], -1.45, 1.45)
-        let dist = cam_b[2]
+        let ya = next_cam[0]
+        let pa = clamp(next_cam[1], -1.45, 1.45)
+        let dist = next_cam[2]
         let cpa = cos(pa)
         let rox = cos(ya) * cpa * dist
         let roy = sin(pa) * dist
@@ -351,6 +352,8 @@ gpu frame
         paint[base + 1] = pow(max(col_g, 0.0), 0.82)
         paint[base + 2] = pow(max(col_b, 0.0), 0.82)
         paint[base + 3] = 1.0
+
+    swap(out cam, out next_cam)
 
 // Native smoke: the center ray falls straight into the hole (a pure-black
 // captured pixel), so instead sum the tone-mapped red channel over the whole

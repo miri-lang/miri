@@ -218,5 +218,6 @@ The auto-applicable repairs are:
 - `remove-unused-import`: Delete a `use` line nothing reads, or the unread names in a selection.
 - `rename-to-suggestion`: Rewrite a name as the one spelling the help offers in its place.
 - `spell-out-argument`: Write `out` before an argument whose parameter is declared `out`.
+- `swap-frame-buffers`: End a `gpu frame` with `swap(out x_a, out x_b)`, so the next frame reads what this one wrote.
 - `underscore-unread-binding`: Prefix a binding nothing reads with `_` to say the value is not meant to be read.
 - `word-operator`: Rewrite `!`, `&&` or `||` as `not`, `and` or `or`.

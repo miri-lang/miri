@@ -16,10 +16,21 @@ pub struct Manifest {
     pub buffers: Vec<BufferSpec>,
     pub seed: Vec<KernelSpec>,
     #[serde(rename = "framePasses", skip_serializing_if = "Vec::is_empty")]
-    pub frame_passes: Vec<KernelSpec>,
+    pub frame_passes: Vec<FrameStepSpec>,
     pub paint: String,
     #[serde(rename = "paintMode", skip_serializing_if = "Option::is_none")]
     pub paint_mode: Option<String>,
+}
+
+/// One step of a frame, in the order the frame runs them.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum FrameStepSpec {
+    /// A kernel to dispatch.
+    Pass(Box<KernelSpec>),
+    /// Two buffers to exchange: every later pass, of this frame and of the
+    /// next ones, finds under each name what the other one held.
+    Swap { swap: [String; 2] },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -95,9 +106,8 @@ pub struct BindingSpec {
     pub name: String,
     pub access: String, // "read" or "read_write"
     /// Whether this pass writes the buffer. `access` is only the WGSL storage
-    /// qualifier and is forced to `read_write` for atomic buffers, so consumers
-    /// that need the pass's real data flow — state-pair inference in the runtime
-    /// driver — read this instead.
+    /// qualifier and is forced to `read_write` for atomic buffers, so a tool
+    /// that needs the pass's real data flow reads this instead.
     pub writes: bool,
 }
 

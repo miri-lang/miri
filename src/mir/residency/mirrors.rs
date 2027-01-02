@@ -80,6 +80,10 @@ impl HandleCarriers {
     /// An upload brings the binding it assigns current, but a handle another
     /// binding also carries now holds a value that binding's host array does
     /// not: the upload is then, to every mirror, as good as a launch.
+    ///
+    /// An exchange hands each binding the host array and the device buffer of
+    /// the other, so each then lags as far as the other did. Both are counted
+    /// as lagging: a readback of a handle with no buffer copies nothing.
     pub(crate) fn changes(&self, effect: &DeviceEffect<'_>) -> MirrorChanges {
         match *effect {
             DeviceEffect::Activates(handle) => self.all_current(handle),
@@ -100,6 +104,10 @@ impl HandleCarriers {
             DeviceEffect::Transfers { from, to } => MirrorChanges {
                 current: self.mirrors(from).collect(),
                 lagging: self.mirrors(to).collect(),
+            },
+            DeviceEffect::Exchanges(first, second) => MirrorChanges {
+                current: Vec::new(),
+                lagging: self.mirrors(first).chain(self.mirrors(second)).collect(),
             },
             DeviceEffect::Launches(handles) => MirrorChanges {
                 current: Vec::new(),

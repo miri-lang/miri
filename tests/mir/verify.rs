@@ -2598,6 +2598,46 @@ fn a_transfer_leaves_the_target_lagging_the_buffer_it_took_over() {
     assert_one_unfenced_read_of(&transferred, 2);
 }
 
+/// `swap(out a, out b)` exchanges the two handles' buffers, so each host array
+/// lags what the other binding's launches wrote.
+fn exchanged_body(after: Vec<Statement>) -> Body {
+    two_gpu_arrays_body(
+        7,
+        8,
+        vec![
+            block(Vec::new(), launch_over_binding(7, 1)),
+            block(
+                Vec::new(),
+                runtime_call(
+                    "miri_gpu_exchange",
+                    vec![handle_argument(7), handle_argument(8)],
+                    3,
+                    2,
+                ),
+            ),
+            block(after, ret()),
+        ],
+    )
+}
+
+#[test]
+fn an_exchange_leaves_both_bindings_lagging() {
+    let first = exchanged_body(vec![assign_copy(4, 1)]);
+    assert_one_unfenced_read_of(&first, 1);
+    let second = exchanged_body(vec![assign_copy(5, 2)]);
+    assert_one_unfenced_read_of(&second, 2);
+}
+
+#[test]
+fn the_readback_pass_fences_both_bindings_of_an_exchange() {
+    let mut exchanged = exchanged_body(vec![assign_copy(4, 1), assign_copy(5, 2)]);
+
+    miri::mir::residency::insert_readbacks(&mut exchanged);
+
+    assert_fenced(&exchanged, "the pass's output");
+    assert_eq!(readback_calls(&exchanged), 2, "{exchanged}");
+}
+
 #[test]
 fn the_readback_pass_fences_a_binding_that_took_a_buffer_over() {
     let mut transferred = transferred_body(vec![assign_copy(2, 1), assign_copy(5, 2)]);

@@ -24,16 +24,20 @@
 //          "stride"?: number, "lanes"?: [ Lane ] }
 //     ],
 //     "seed":  [ Kernel ],          // run once, in order, on mount
-//     "framePasses": [ Kernel ],    // run every animation frame (empty = static)
+//     "framePasses": [ Kernel | Swap ], // run every animation frame, in order
+//                                   // (absent = static)
 //     "paint": string               // buffer name to paint each frame
 //   }
 //   Kernel = {
 //     "entryPoint": string, "wgsl": string, "workgroups": [number,number,number],
 //     "bindings": [ { "name": string, "access": "read"|"read_write" } ],
-//     "read":  string|null,         // multi-pass only: first pass's ping-pong source
-//     "write": string|null,         // multi-pass only: last pass's ping-pong destination
+//     "read":  string|null,         // frame passes only: the first buffer it only reads
+//     "write": string|null,         // frame passes only: the first buffer it writes
 //     "inputs": [ InputField ]|null // per-frame input uniforms (e.g., frame.*)
 //   }
+//   Swap = { "swap": [string, string] } // exchange two buffers: from here on, in
+//                                 // this frame and every later one, each name
+//                                 // binds the buffer the other one did
 //   Lane = { "name": string, "ty": "i32"|"u32"|"f32"|"bool"|"enum", "offset": number }
 //   A buffer of vectors or structs carries `stride` (the bytes between
 //   elements) and `lanes` (every value of an element, at its byte offset);
@@ -387,10 +391,15 @@ function declaresFaultWord(kernel) {
     return typeof kernel.wgsl === "string" && kernel.wgsl.includes(FAULT_DECLARATION);
 }
 
-// A manifest's per-frame passes, or null for a static demo. The single-pass
+// A manifest's per-frame steps, or null for a static demo. The single-pass
 // `frame` field is the older spelling of a one-element `framePasses`.
-function manifestFramePasses(manifest) {
+function manifestFrameSteps(manifest) {
     return manifest.framePasses ?? (manifest.frame ? [manifest.frame] : null);
+}
+
+// Whether a frame step exchanges two buffers, rather than dispatch a kernel.
+function isSwapStep(step) {
+    return Array.isArray(step.swap);
 }
 
 // Allocate a program's fault word — a zeroed 4-byte storage buffer — with the
@@ -398,7 +407,8 @@ function manifestFramePasses(manifest) {
 // that binds it there. Null when none of the manifest's kernels declares the
 // word, so a demo without checked arithmetic allocates nothing.
 function createFaultWord(device, manifest) {
-    const kernels = [...(manifest.seed ?? []), ...(manifestFramePasses(manifest) ?? [])];
+    const passes = (manifestFrameSteps(manifest) ?? []).filter((step) => !isSwapStep(step));
+    const kernels = [...(manifest.seed ?? []), ...passes];
     if (!kernels.some(declaresFaultWord)) return null;
     const buffer = device.createBuffer({
         label: "miri-fault",
@@ -481,8 +491,8 @@ function recordDispatch(compute, compiled, kernel, bindGroup) {
 // A frame pass ready to record: its pipeline, its `_inputs` uniform (or null),
 // and `bindGroupFor(resolve)`, which hands back the bind group for the buffers
 // `resolve` maps the pass's bindings to. A group is made the first time the
-// pass binds a set of buffers and reused after, so once both sides of every
-// swapped pair have been bound no frame makes another.
+// pass binds a set of buffers and reused after, so once every arrangement the
+// frame's swaps bring about has been bound no frame makes another.
 function prepareFramePass(device, kernel, fault) {
     const compiled = compilePipeline(device, kernel, fault);
     const uniform = createInputUniform(device, kernel);
@@ -498,17 +508,52 @@ function prepareFramePass(device, kernel, fault) {
     return { kernel, compiled, uniform, bindGroupFor };
 }
 
-// Record one frame into `encoder`: every pass in order in one compute pass,
+// A frame's steps ready to record, in order: `{ pass }` for a kernel and
+// `{ swap }` for an exchange of two buffers.
+function prepareFrameSteps(device, steps, fault) {
+    return steps.map((step) =>
+        isSwapStep(step) ? { swap: step.swap } : { pass: prepareFramePass(device, step, fault) },
+    );
+}
+
+// The buffer each manifest name stands for. A name starts as the buffer it was
+// declared with; `swap` exchanges two names' buffers, and each keeps what it
+// was given until the next swap, across frames. Nothing else exchanges them:
+// no name says so by how it is spelled.
+function makeBufferNames(bufferOf) {
+    const bound = new Map();
+    const resolve = (name) => bound.get(name) ?? bufferOf(name).buffer;
+    return {
+        resolve,
+        swap(first, second) {
+            const held = resolve(first);
+            bound.set(first, resolve(second));
+            bound.set(second, held);
+        },
+    };
+}
+
+// Record one frame into `encoder`: every step in order in one compute pass,
 // each pass's frame inputs written through the queue first. The writes reach
 // the device before the encoder's submit, and every pass writes a uniform of
-// its own, so no pass can see another's inputs.
-function encodeFrame(device, encoder, passes, resolve, state) {
+// its own, so no pass can see another's inputs. A swap records nothing: it
+// changes which buffers the passes after it bind. Returns the buffer `paint`
+// named as the last pass ran, which holds this frame's picture whatever is
+// swapped after it.
+function encodeFrame(device, encoder, steps, names, state, paint) {
     const compute = encoder.beginComputePass();
-    for (const pass of passes) {
+    let painted = names.resolve(paint);
+    for (const { pass, swap } of steps) {
+        if (swap) {
+            names.swap(swap[0], swap[1]);
+            continue;
+        }
         if (pass.uniform) writeInputUniform(device, pass.uniform, state);
-        recordDispatch(compute, pass.compiled, pass.kernel, pass.bindGroupFor(resolve));
+        recordDispatch(compute, pass.compiled, pass.kernel, pass.bindGroupFor(names.resolve));
+        painted = names.resolve(paint);
     }
     compute.end();
+    return painted;
 }
 
 // The numbers buffer `src`, laid out as `spec`, holds.
@@ -898,93 +943,14 @@ function runSeedKernels(device, manifest, bufferOf, fault) {
     device.queue.submit([encoder.finish()]);
 }
 
-// The animation's cross-frame ping-pong pairs. Buffers named `X_a`/`X_b` form a
-// double-buffered pair; a pair swaps between frames when the side read at frame
-// start (`source`) differs from the side written last (`dest`) — so the next
-// frame reads exactly the value just produced. This covers the two common shapes
-// at once:
-//   • a one-directional step (weights `wa`→`wb`, camera `cam_a`→`cam_b`): read
-//     side ≠ last-write side ⇒ swap.
-//   • an in-frame round trip (fluid dye `dr_a`→`dr_b`→`dr_a`): read side ==
-//     last-write side ⇒ no swap, the field already persists in place.
-// A demo can ping-pong several fields independently (e.g. weights AND velocities)
-// since every qualifying pair swaps. A name-paired buffer that is never written
-// (a read-only input) is not a pair, so an input is never swapped with a scratch.
-//
-// Which side is read and which is written comes from each binding's `writes`
-// flag, not from its WGSL `access` qualifier: atomic storage is always bound
-// read-write, so a pair of atomic buffers would otherwise present as two
-// destinations and no source, and never swap at all.
-export function statePairs(framePasses) {
-    const rec = new Map();
-    const get = (base) => {
-        let r = rec.get(base);
-        if (!r) {
-            r = { hasA: false, hasB: false, firstRead: null, lastWrite: null };
-            rec.set(base, r);
-        }
-        return r;
-    };
-    for (const pass of framePasses) {
-        for (const b of pass.bindings ?? []) {
-            const m = /^(.*)_(a|b)$/.exec(b.name);
-            if (m) (m[2] === "a" ? (get(m[1]).hasA = true) : (get(m[1]).hasB = true));
-        }
-    }
-    for (const pass of framePasses) {
-        for (const b of pass.bindings ?? []) {
-            const m = /^(.*)_(a|b)$/.exec(b.name);
-            if (!m) continue;
-            const r = rec.get(m[1]);
-            if (!r.hasA || !r.hasB) continue;
-            // `writes` is the pass's data flow; `access` is only the WGSL
-            // binding qualifier, and an atomic buffer is bound read-write even
-            // where a pass only reads it. Keying on `access` therefore made a
-            // pair of atomic buffers look like two destinations and no source,
-            // which left the pair unregistered and never swapped.
-            if (!b.writes && r.firstRead === null) r.firstRead = m[2];
-            if (b.writes) r.lastWrite = m[2];
-        }
-    }
-    const pairs = [];
-    for (const [base, r] of rec) {
-        if (!r.hasA || !r.hasB || r.firstRead === null || r.lastWrite === null) continue;
-        if (r.firstRead !== r.lastWrite) {
-            pairs.push({ source: `${base}_${r.firstRead}`, dest: `${base}_${r.lastWrite}` });
-        }
-    }
-    return pairs;
-}
-
-// Track each swap pair's two physical buffers: `resolve` maps a binding name to
-// its current-frame buffer (non-pair names resolve to themselves), and `swap`
-// exchanges every pair's buffers after a frame so the next reads what this wrote.
-function makeSwapState(pairs, bufferOf) {
-    const phys = new Map();
-    for (const p of pairs) {
-        phys.set(p.source, bufferOf(p.source).buffer);
-        phys.set(p.dest, bufferOf(p.dest).buffer);
-    }
-    return {
-        resolve: (name) => phys.get(name) ?? bufferOf(name).buffer,
-        swap: () => {
-            for (const p of pairs) {
-                const s = phys.get(p.source);
-                phys.set(p.source, phys.get(p.dest));
-                phys.set(p.dest, s);
-            }
-        },
-    };
-}
-
 /// Run a Miri GPU demo headlessly (no canvas, no requestAnimationFrame) and
 /// return the paint buffer's values. This is the CI smoke path a Node/Deno
 /// runner drives to verify a `--target web-gpu` bundle actually boots and
 /// dispatches without a browser. Static demos run their seed kernels once;
-/// animated demos additionally run `opts.frames` (default 1) frame rounds with
-/// ping-pong. `frame.index` counts those rounds from 0, as it does in `mount`;
-/// `frame.time` and `frame.dt` stay 0, so a run is deterministic. Returns
-/// `{ name, paint, values }`.
+/// animated demos additionally run `opts.frames` (default 1) frame rounds, each
+/// every step of the frame in order. `frame.index` counts those rounds from 0,
+/// as it does in `mount`; `frame.time` and `frame.dt` stay 0, so a run is
+/// deterministic. Returns `{ name, paint, values }`.
 export async function runHeadless(manifest, opts = {}) {
     if (!manifest || !manifest.buffers) throw new MiriGpuError("runHeadless: invalid manifest");
 
@@ -996,28 +962,23 @@ export async function runHeadless(manifest, opts = {}) {
         runSeedKernels(device, manifest, bufferOf, fault);
 
         const paintBuffer = bufferOf(manifest.paint);
-        const framePasses = manifestFramePasses(manifest);
+        const frameSteps = manifestFrameSteps(manifest);
         let outputBuffer = paintBuffer.buffer;
 
-        if (framePasses) {
+        if (frameSteps) {
             const frames = Math.max(0, opts.frames ?? 1);
-            const passes = framePasses.map((pass) => prepareFramePass(device, pass, fault));
+            const steps = prepareFrameSteps(device, frameSteps, fault);
             // Headless has no pointer/wheel source and no clock: every input but
             // the frame counter stays zero, so passes that read `frame.*` still
             // validate and dispatch deterministically.
             const state = newInputState();
-            const swapState = makeSwapState(statePairs(framePasses), bufferOf);
-            const resolve = swapState.resolve;
+            const names = makeBufferNames(bufferOf);
             for (let f = 0; f < frames; f++) {
                 state.index = f;
                 // One submit per frame, as `mount` makes.
                 const encoder = device.createCommandEncoder();
-                encodeFrame(device, encoder, passes, resolve, state);
+                outputBuffer = encodeFrame(device, encoder, steps, names, state, manifest.paint);
                 device.queue.submit([encoder.finish()]);
-                // Read back whichever physical buffer holds this frame's paint
-                // output before the pairs swap for the next frame.
-                outputBuffer = resolve(manifest.paint);
-                swapState.swap();
             }
         }
 
@@ -1095,7 +1056,7 @@ function createStatsSampler(device, manifest, resolve, opts) {
 /// Returns `{ pause(), resume(), stop() }`. The paint buffer is drawn to the
 /// canvas entirely on the GPU (a fullscreen render pass, no readback). Static
 /// demos present one frame; demos with `framePasses` animate via
-/// requestAnimationFrame, double-buffering the state pair each frame.
+/// requestAnimationFrame, running every step of the frame in order.
 ///
 /// `opts.input: false` leaves the pointer unwired, for a demo shown as a preview
 /// inside something the pointer is meant to reach — a card that is itself a
@@ -1103,7 +1064,8 @@ function createStatsSampler(device, manifest, resolve, opts) {
 ///
 /// `opts.onStats` with `opts.statsBuffer` reads that buffer back `opts.statsHz`
 /// times a second (default 4) and hands its values to the callback, for a demo
-/// that publishes numbers alongside its picture.
+/// that publishes numbers alongside its picture. The buffer read is the one the
+/// name stands for when the frame is over, its swaps included.
 ///
 /// `opts.onEnd` is called once when the program ends on its own, with
 /// `{ reason, message }`: `reason` is `"device-lost"` or `"fault"`, and
@@ -1139,11 +1101,10 @@ export async function mount(canvas, manifest, opts = {}) {
     runSeedKernels(device, manifest, bufferOf, fault);
 
     // Determine whether this is static (no animation) or animated.
-    // New multi-pass syntax: framePasses is an array. Old single-pass: frame is a Kernel.
-    const framePasses = manifestFramePasses(manifest);
+    const frameSteps = manifestFrameSteps(manifest);
 
     // Static demo: run-once already done by seed; present a single frame.
-    if (!framePasses) {
+    if (!frameSteps) {
         const encoder = device.createCommandEncoder();
         encodePresent(device, encoder, presenter, bufferOf(manifest.paint).buffer);
         device.queue.submit([encoder.finish()]);
@@ -1167,17 +1128,16 @@ export async function mount(canvas, manifest, opts = {}) {
         };
     }
 
-    // Animated demo: dispatch all frame passes in order each animation frame,
-    // double-buffering the state pair (see `statePair`) so each frame reads the
-    // previous frame's result.
-    const passes = framePasses.map((pass) => prepareFramePass(device, pass, fault));
+    // Animated demo: run the frame's steps in order each animation frame. A
+    // swap among them is what makes the next frame read this one's result.
+    const steps = prepareFrameSteps(device, frameSteps, fault);
+    const passes = steps.filter((step) => step.pass).map((step) => step.pass);
     for (const pass of passes) {
         if (pass.uniform) resources.push(pass.uniform.buffer);
     }
 
-    const swapState = makeSwapState(statePairs(framePasses), bufferOf);
-    const resolve = swapState.resolve;
-    const stats = createStatsSampler(device, manifest, resolve, opts);
+    const names = makeBufferNames(bufferOf);
+    const stats = createStatsSampler(device, manifest, names.resolve, opts);
 
     // Live pointer/wheel state feeding the `frame.*` uniforms. Only wired when a
     // pass actually reads inputs, so static and input-free demos add no listeners.
@@ -1223,11 +1183,11 @@ export async function mount(canvas, manifest, opts = {}) {
         state.index = frameCount;
         frameCount += 1;
 
-        // The whole frame rides one encoder and one submit: every pass in order
-        // against the shared resolver, so a later pass reading a pair's `dest`
-        // sees this frame's write, then the present, then the fault-word copy.
+        // The whole frame rides one encoder and one submit: every step in order,
+        // so a later pass sees this frame's writes and the swaps before it, then
+        // the present, then the fault-word copy.
         const encoder = device.createCommandEncoder();
-        encodeFrame(device, encoder, passes, resolve, state);
+        const painted = encodeFrame(device, encoder, steps, names, state, manifest.paint);
         // Per-frame deltas are consumed by this frame; clear them for the next.
         // The frame's uniforms already hold them, written as it was recorded.
         state.drag_dx = 0;
@@ -1238,11 +1198,10 @@ export async function mount(canvas, manifest, opts = {}) {
         state.clicked = 0;
         state.double_clicked = 0;
 
-        // Present whichever physical buffer holds this frame's paint output (a
-        // terminal target resolves to itself; a pair member to its live buffer).
-        // GPU-resident: the compute output is blitted straight to the canvas with
-        // no CPU readback, so animation is bound by the GPU, not by copy latency.
-        encodePresent(device, encoder, presenter, resolve(manifest.paint));
+        // Present the buffer the frame painted. The compute output is blitted
+        // straight to the canvas with no CPU readback, so animation is bound by
+        // the GPU, not by copy latency.
+        encodePresent(device, encoder, presenter, painted);
         // Look at the fault word without waiting on it, so the frame loop never
         // blocks: its copy is the frame's last command, mapped once submitted.
         // While a check is in flight this frame starts none; the word is
@@ -1252,10 +1211,7 @@ export async function mount(canvas, manifest, opts = {}) {
         if (checking) faults.watch();
         // Report the just-submitted frame so callers can derive an FPS readout.
         if (typeof opts.onFrame === "function") opts.onFrame(state.dt);
-        // Sample before the swap, so the copy reads the buffer this frame wrote.
         if (stats) stats.tick(state.dt);
-        // Swap every ping-pong pair: next frame reads what this frame produced.
-        swapState.swap();
         rafId = requestAnimationFrame(step);
     };
 

@@ -654,6 +654,11 @@ pub struct CallFlags {
     /// value, and a collection of resources is itself a resource, moved and
     /// never shared, so it never copies a resource.
     pub unshares: bool,
+    /// The call is a step of the `gpu frame` it is written in: the exchange of
+    /// two device buffers a `swap` between its passes makes. A web bundle runs
+    /// it between the kernels around it; any other exchange is host code it
+    /// does not run.
+    pub frame_step: bool,
 }
 
 /// How a call passes one argument.

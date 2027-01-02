@@ -9,7 +9,7 @@
 // swirl keeps the field alive.
 //
 // A `gpu frame` block runs the classic pressure-projection pipeline as ordered,
-// buffer-disjoint passes over ping-ponged fields (a→b):
+// buffer-disjoint passes over paired fields (read one, write the other):
 // 1. Splat:      inject a velocity impulse, then dye color, where the pointer
 //    moves (or the ambient swirl when the pointer is still). Two passes, so
 //    neither binds more storage buffers than a WebGPU device guarantees.
@@ -17,7 +17,7 @@
 // 3. Advect dye: carry the dye along the velocity field.
 // 4. Divergence: measure the velocity field's divergence.
 // 5. Jacobi:     solve for a pressure field (the `for _ in 0..12` repeat unrolls
-//    to 24 ping-pong passes — the frame-graph stress test).
+//    to 24 alternating passes — the frame-graph stress test).
 // 6. Gradient:   subtract the pressure gradient to make velocity divergence-free.
 // 7. Display:    bilinearly sample the dye into a 16:9 canvas and gamma tone-map
 //    it over a dark background into paint RGBA.
@@ -29,6 +29,7 @@
 
 use system.collections.array
 use system.math
+use system.memory
 use system.io
 
 // Simulation grid (36864 cells); the display samples it into a 16:9 canvas.
@@ -38,13 +39,14 @@ const CH = 720
 const PIXELS = CW * CH
 const PAINT = PIXELS * 4
 
-// Velocity components (ping-ponged a -> b).
+// Velocity components. The passes leave the newest field in the `_b` buffers, so
+// the frame ends by swapping each pair.
 gpu var vx_a = Array<f32, CELLS>()
 gpu var vx_b = Array<f32, CELLS>()
 gpu var vy_a = Array<f32, CELLS>()
 gpu var vy_b = Array<f32, CELLS>()
 
-// Dye color channels (ping-ponged a -> b).
+// Dye color channels: splatted into `_b`, advected back into `_a`.
 gpu var dr_a = Array<f32, CELLS>()
 gpu var dr_b = Array<f32, CELLS>()
 gpu var dg_a = Array<f32, CELLS>()
@@ -52,7 +54,7 @@ gpu var dg_b = Array<f32, CELLS>()
 gpu var db_a = Array<f32, CELLS>()
 gpu var db_b = Array<f32, CELLS>()
 
-// Divergence and ping-ponged pressure.
+// Divergence, and the pressure the solve passes back and forth.
 gpu var divg = Array<f32, CELLS>()
 gpu var p_a = Array<f32, CELLS>()
 gpu var p_b = Array<f32, CELLS>()
@@ -236,7 +238,7 @@ gpu frame
         p_a[idx] = 0.0
 
     // Pass 5: Jacobi pressure solve. The repeat unrolls to 24 ordered passes;
-    // each iteration runs two passes that ping-pong p_a <-> p_b.
+    // each iteration runs two passes, p_a -> p_b and p_b -> p_a.
     for _ in 0..12
         forall idx in 0..36864
             let x = idx % 192
@@ -301,6 +303,9 @@ gpu frame
         paint[base + 1] = 0.02 + pow(cg, 0.85)
         paint[base + 2] = 0.046 + pow(cb, 0.85)
         paint[base + 3] = 1.0
+
+    swap(out vx_a, out vx_b)
+    swap(out vy_a, out vy_b)
 
 // Native smoke: after the seed and one frame, the ambient swirl has injected
 // dye and the pressure solve has run. Sum the dye-green channel over the whole

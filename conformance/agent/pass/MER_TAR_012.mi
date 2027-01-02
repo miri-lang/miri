@@ -1,0 +1,15 @@
+// summary: Accepted counterpart of MER_TAR_012: a frame that swaps its two buffers advances.
+// command: build
+// The pass dispatches to the GPU, so running this would need a device the
+// machine may not have. Building carries the program past the check that
+// raises the diagnostic and stops before dispatch.
+use system.collections.array
+use system.memory
+
+gpu var level_a = Array<f32, 4>()
+gpu var level_b = Array<f32, 4>()
+
+gpu frame
+    forall i in 0..4
+        level_b[i] = level_a[i] + 1.0
+    swap(out level_a, out level_b)

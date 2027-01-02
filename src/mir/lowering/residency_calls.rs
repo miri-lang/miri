@@ -99,6 +99,21 @@ fn device_handle(ctx: &LoweringContext, local: Local) -> Option<DeviceHandleId> 
     }
 }
 
+/// The device handles of the two buffers a call of `callee` with `operands`
+/// exchanges: the callee is declared `@exchanges` and both arguments are
+/// gpu-resident bindings, which the type checker holds it to when one is.
+pub(super) fn exchanged_handles(
+    ctx: &LoweringContext,
+    callee: &Expression,
+    operands: &[Operand],
+) -> Option<(DeviceHandleId, DeviceHandleId)> {
+    if !ctx.type_checker.exchanges_its_arguments(callee) {
+        return None;
+    }
+    let handle = |position: usize| device_handle(ctx, operands.get(position)?.bare_local()?);
+    handle(0).zip(handle(1))
+}
+
 /// Where each of `operands` lives, one entry per parameter of the callee.
 fn argument_residencies(
     ctx: &LoweringContext,

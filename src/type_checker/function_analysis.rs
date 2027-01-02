@@ -165,6 +165,9 @@ pub(crate) struct FunctionAnalysis {
     pub(crate) function_out_params: HashMap<DeclaredFunction, Vec<bool>>,
     /// The functions declared `@diverges`, which never return to their caller.
     pub(crate) diverging_functions: HashSet<DeclaredFunction>,
+    /// The functions declared `@exchanges`, which exchange the values of
+    /// their two `out` parameters.
+    pub(crate) exchanging_functions: HashSet<DeclaredFunction>,
     /// The callee identifiers that name a function in `diverging_functions`.
     pub(crate) diverging_callees: HashSet<usize>,
     /// The functions declared `@must_use`, whose result every caller reads.
@@ -250,6 +253,7 @@ impl FunctionAnalysis {
             function_bodies: HashMap::new(),
             function_out_params: HashMap::new(),
             diverging_functions: HashSet::new(),
+            exchanging_functions: HashSet::new(),
             diverging_callees: HashSet::new(),
             must_use_functions: HashSet::new(),
             must_use_callees: HashSet::new(),

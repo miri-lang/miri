@@ -70,6 +70,11 @@ pub(crate) const ACQUIRE_FN: &str = "miri_gpu_acquire";
 /// what a gpu-to-gpu move (`gpu var b = a`) does to the two bindings.
 pub(crate) const TRANSFER_FN: &str = "miri_gpu_transfer";
 
+/// Runtime entry that exchanges the live activations of two handles, and the
+/// device buffers they hold: what `swap(out a, out b)` does to two `gpu var`
+/// bindings once their host arrays are exchanged.
+pub(crate) const EXCHANGE_FN: &str = "miri_gpu_exchange";
+
 /// Runtime entry that frees the device buffer of a `gpu`-resident binding's
 /// innermost activation and closes it.
 pub(crate) const RELEASE_FN: &str = "miri_gpu_release";
@@ -89,6 +94,9 @@ pub(crate) enum DeviceEffect<'a> {
     /// A gpu-to-gpu move: `to` takes over `from`'s device buffer, and `from` is
     /// left with none.
     Transfers { from: u64, to: u64 },
+    /// An exchange: each handle takes over the device buffer the other held,
+    /// beside the host arrays their bindings exchanged.
+    Exchanges(u64, u64),
     /// A kernel launch, or a call specialized to launch on a caller's buffer:
     /// each handle it runs on may now hold results its host arrays lack.
     Launches(&'a [Option<DeviceHandleId>]),
@@ -130,6 +138,9 @@ fn runtime_entry_effect<'a>(func: &Operand, args: &[Operand]) -> Option<DeviceEf
         TRANSFER_FN => handle()
             .zip(args.get(1).and_then(handle_argument))
             .map(|(from, to)| DeviceEffect::Transfers { from, to }),
+        EXCHANGE_FN => handle()
+            .zip(args.get(1).and_then(handle_argument))
+            .map(|(first, second)| DeviceEffect::Exchanges(first, second)),
         _ => return None,
     };
     Some(effect.unwrap_or(DeviceEffect::Nothing))
@@ -146,7 +157,8 @@ pub(crate) enum ActivationEvent {
     /// The handle's activation, and the device buffer it holds, is released.
     Closes(u64),
     /// Each handle's live activation is read: a launch on it, a call that
-    /// launches on it, a readback from it or an upload into it.
+    /// launches on it, a readback from it, an upload into it, or an exchange
+    /// of it with another's. Every handle stays open.
     Uses(Vec<u64>),
 }
 
@@ -166,6 +178,7 @@ pub(crate) fn activation_event(kind: &TerminatorKind) -> ActivationEvent {
         DeviceEffect::ReadsBack(handle, _) | DeviceEffect::Uploads(handle) => {
             ActivationEvent::Uses(vec![handle])
         }
+        DeviceEffect::Exchanges(first, second) => ActivationEvent::Uses(vec![first, second]),
         DeviceEffect::Launches(handles) => {
             ActivationEvent::Uses(handles.iter().flatten().map(|handle| handle.0).collect())
         }

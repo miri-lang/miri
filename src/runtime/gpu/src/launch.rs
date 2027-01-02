@@ -1389,11 +1389,11 @@ mod gpu_launch_error_message_tests {
     #[test]
     fn inactive_handle_error() {
         let err = GpuError::InactiveHandle(
-            "gpu binding 7 was released with no live activation".to_string(),
+            "gpu binding 7 was released or exchanged with no live activation".to_string(),
         );
         let msg = gpu_launch_error_message(&err);
         assert!(msg.starts_with("GPU launch failed"));
-        assert!(msg.contains("gpu binding 7 was released with no live activation"));
+        assert!(msg.contains("gpu binding 7 was released or exchanged with no live activation"));
     }
 
     #[test]

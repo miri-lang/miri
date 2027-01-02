@@ -218,8 +218,8 @@ fn main()
             PASS_JUMP,
             &source,
             keyword,
-            "'gpu frame' block may only contain 'gpu forall' passes or a literal-count \
-             'for _ in 0..k' repeat around them",
+            "'gpu frame' block may only contain 'gpu forall' passes, 'swap(out a, out b)' \
+             of two gpu buffers, or a literal-count 'for _ in 0..k' repeat around them",
         );
     }
     let in_repeat = r#"
@@ -236,7 +236,8 @@ fn main()
             PASS_JUMP,
             &source,
             keyword,
-            "'gpu frame' repeat body may only contain 'gpu forall' passes",
+            "'gpu frame' repeat body may only contain 'gpu forall' passes and \
+             'swap(out a, out b)' of two gpu buffers",
         );
     }
 }

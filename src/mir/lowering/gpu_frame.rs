@@ -12,8 +12,14 @@
 //! parameters ahead of its scalar captures, so they are the leading fields of
 //! the WGSL `_Inputs` struct, one 4-byte slot each from offset 0, where the
 //! web-gpu driver writes them; member_expr reads them by name.
+//!
+//! A `swap` of two gpu buffers between the passes is lowered as the call it
+//! is, in its place among the launches, and its exchange of the two device
+//! buffers is marked as a step of the frame: a web bundle runs the frame's
+//! steps and no other host code.
 
 use crate::ast::expression::Expression;
+use crate::ast::gpu_frame_passes::{flatten_frame_steps, FrameStep};
 use crate::ast::statement::{Statement, StatementKind, VariableDeclaration};
 use crate::ast::types::{
     frame_input_param_key, FrameFieldKind, Type, TypeKind, FRAME_INPUT_FIELDS,
@@ -21,8 +27,9 @@ use crate::ast::types::{
 use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::backend::BackendConfig;
+use crate::mir::residency::EXCHANGE_FN;
 use crate::mir::symbol::{GpuKernelKind, Symbol};
-use crate::mir::{Operand, Place, Rvalue, StorageClass};
+use crate::mir::{Operand, Place, Rvalue, StorageClass, Terminator, TerminatorKind};
 
 use super::context::LoweringContext;
 use super::forall_gpu::{self, ForallKernel, KernelRole};
@@ -45,10 +52,9 @@ pub fn lower_gpu_frame(
     lower_frame_pass(ctx, stmt_id, 0, pass)
 }
 
-/// Lowers a `gpu frame` block (multi-pass form) into ordered frame passes.
-///
-/// Each child of the block MUST be a `Forall` statement. They are lowered
-/// sequentially, each marked as a frame step with frame inputs injected.
+/// Lowers a `gpu frame` block (multi-pass form) into its ordered steps: each
+/// pass a kernel marked as a frame step with frame inputs injected, each
+/// exchange of two buffers a call between the launches around it.
 pub fn lower_gpu_frame_block(
     ctx: &mut LoweringContext,
     span: &Span,
@@ -62,38 +68,75 @@ pub fn lower_gpu_frame_block(
         ));
     };
 
-    // Flatten the block into an ordered list of `gpu forall` passes, expanding
-    // any `for _ in 0..k` repeat into `k` sequential copies, `k` folded from
-    // the bounds the type checker recorded.
+    // Flatten the block into an ordered list of steps, expanding any
+    // `for _ in 0..k` repeat into `k` sequential copies, `k` folded from the
+    // bounds the type checker recorded.
     let bound_value = |bound: &Expression| ctx.type_checker.constant_bound(bound.id);
-    let passes = crate::ast::gpu_frame_passes::flatten_frame_passes(stmts, &bound_value)
+    let steps = flatten_frame_steps(stmts, &bound_value)
         .map_err(|(msg, sp)| LoweringError::unsupported_expression(msg, sp))?;
 
-    if passes.is_empty() {
+    let mut pass_idx = 0;
+    for step in steps {
+        match step {
+            FrameStep::Pass(pass_stmt) => {
+                lower_frame_pass_statement(ctx, pass_stmt, pass_idx)?;
+                pass_idx += 1;
+            }
+            FrameStep::Exchange(call) => lower_frame_exchange(ctx, call)?,
+        }
+    }
+
+    if pass_idx == 0 {
         return Err(LoweringError::unsupported_expression(
             "gpu frame block must contain at least one 'gpu forall' pass".to_string(),
             *span,
         ));
     }
+    Ok(())
+}
 
-    for (pass_idx, pass_stmt) in passes.iter().enumerate() {
-        if let StatementKind::Forall {
-            vars,
-            iterable,
-            body,
+/// Lowers the `forall` statement `pass_stmt` as the frame's pass `pass_idx`.
+fn lower_frame_pass_statement(
+    ctx: &mut LoweringContext,
+    pass_stmt: &Statement,
+    pass_idx: usize,
+) -> Result<(), LoweringError> {
+    let StatementKind::Forall {
+        vars,
+        iterable,
+        body,
+        ..
+    } = &pass_stmt.node
+    else {
+        return Ok(());
+    };
+    let pass = FramePass {
+        decls: vars,
+        iterable,
+        body,
+        span: pass_stmt.span,
+    };
+    lower_frame_pass(ctx, pass_stmt.id, pass_idx, pass)
+}
+
+/// Lowers `call`, the exchange of two device buffers between two passes, as
+/// the call it is, and marks the exchange of the device buffers it ends in as
+/// a step of the frame.
+fn lower_frame_exchange(ctx: &mut LoweringContext, call: &Statement) -> Result<(), LoweringError> {
+    let (open, fresh) = (ctx.current_block.0, ctx.body.basic_blocks.len());
+    super::lower_statement(ctx, call)?;
+    for (index, block) in ctx.body.basic_blocks.iter_mut().enumerate() {
+        if index != open && index < fresh {
+            continue;
+        }
+        if let Some(Terminator {
+            kind: TerminatorKind::Call { func, flags, .. },
             ..
-        } = &pass_stmt.node
+        }) = &mut block.terminator
         {
-            let pass = FramePass {
-                decls: vars,
-                iterable,
-                body,
-                span: pass_stmt.span,
-            };
-            lower_frame_pass(ctx, pass_stmt.id, pass_idx, pass)?;
+            flags.frame_step |= func.called_runtime_name() == Some(EXCHANGE_FN);
         }
     }
-
     Ok(())
 }
 

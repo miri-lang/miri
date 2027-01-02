@@ -14,26 +14,27 @@ use super::headless_runner::{build_bundle, manifest_path, resolve_runtime};
 use std::fs;
 use std::process::Command;
 
-/// Seven one-thread passes and a paint pass. `s_a`/`s_b` swap between frames,
+/// Six one-thread passes and two paint passes. The frame swaps `s` and `next`,
 /// the `+ 1` steps are checked, so the program carries a fault word, and two
 /// passes read the frame's inputs.
 const MANY_PASSES: &str = r#"
 use system.gpu
+use system.memory
 use system.collections.array
 
-gpu var s_a = Array<i32, 4>()
-gpu var s_b = Array<i32, 4>()
+gpu var s = Array<i32, 4>()
+gpu var next = Array<i32, 4>()
 gpu var t = Array<i32, 4>()
 gpu var paint = Array<f32, 4>()
 
 gpu forall i in 0..4
-    s_a[i] = 1
+    s[i] = 1
 
 gpu frame
     gpu forall i in 0..1
-        s_b[i] = s_a[i] + 1
+        next[i] = s[i] + 1
     gpu forall i in 0..1
-        t[i] = s_b[i] + 1
+        t[i] = next[i] + 1
     gpu forall i in 0..1
         t[i] = t[i] + 1
     gpu forall i in 0..1
@@ -46,6 +47,7 @@ gpu frame
         paint[i] = frame.time + t[0] as f32
     gpu forall i in 0..4
         paint[i] = paint[i] + frame.dt
+    swap(out s, out next)
 "#;
 
 /// A stub device that logs, in order, every uniform write and every submitted
@@ -115,7 +117,7 @@ log = [];
 bindGroups = 0;
 await runHeadless(manifest, { frames: 4 });
 console.log(JSON.stringify({
-  passes: manifest.framePasses.map((p) => p.entryPoint),
+  passes: manifest.framePasses.filter((p) => !p.swap).map((p) => p.entryPoint),
   mounted,
   headless: log,
 }));

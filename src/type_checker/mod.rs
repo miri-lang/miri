@@ -331,6 +331,10 @@ pub struct TypeChecker {
     /// function body is checked.
     pub(crate) pending_frame_writes:
         BTreeMap<usize, statements::frame_pass_writes::PendingFrameWrites>,
+    /// Each `gpu frame` naming buffers as the web driver used to pair them and
+    /// exchanging none of them, by the id of its first pass, judged once every
+    /// function body is checked.
+    pub(crate) pending_frame_pairs: BTreeMap<usize, statements::frame_swaps::PendingFramePairs>,
     /// Each call device code makes of a program function, by the id of the
     /// call, whose body is validated as device code once every function body
     /// is checked.
@@ -573,6 +577,7 @@ impl TypeChecker {
             kernel_launches: Vec::new(),
             pending_walks: BTreeMap::new(),
             pending_frame_writes: BTreeMap::new(),
+            pending_frame_pairs: BTreeMap::new(),
             device_callees: BTreeMap::new(),
             call_generic_mappings: HashMap::new(),
             open_generic_calls: call_instantiation::OpenGenericCalls::default(),
@@ -1394,6 +1399,18 @@ impl TypeChecker {
         }
     }
 
+    /// Records the function `declared` as one that exchanges the values of
+    /// its two `out` parameters, when its `attributes` say so.
+    pub(crate) fn note_exchanging_declaration(
+        &mut self,
+        declared: DeclaredFunction,
+        attributes: &[Attribute],
+    ) {
+        if attributes::has_attribute(attributes, EXCHANGES_ATTRIBUTE) {
+            self.fn_analysis.exchanging_functions.insert(declared);
+        }
+    }
+
     /// The one answer to whether a call through `callee` can come back: its
     /// declaration says, and a name that shadows it is a different declaration.
     pub(crate) fn callee_never_returns(&self, callee: &Expression) -> bool {
@@ -1604,11 +1621,12 @@ impl TypeChecker {
     /// module declaring both. Each function device code calls is validated
     /// as device code, each kernel's accesses are walked into the functions
     /// it hands a buffer to, each frame pass is judged by the writes those
-    /// functions make, and each launch of a `gpu fn` is proven apart.
+    /// functions make, each frame by the buffers it reads from the last one, and each launch of a `gpu fn` is proven apart.
     fn judge_kernel_code(&mut self, program: &Program) {
         self.validate_device_callees(program);
         self.make_pending_walks();
         self.judge_pending_frame_writes();
+        self.judge_pending_frame_pairs();
         self.refuse_racing_launches();
     }
 
@@ -2273,6 +2291,7 @@ impl TypeChecker {
         }
 
         self.note_diverging_declaration(self.declared_here(&decl.name), &decl.attributes);
+        self.note_exchanging_declaration(self.declared_here(&decl.name), &decl.attributes);
         self.note_must_use_declaration(self.declared_here(&decl.name), &decl.attributes);
         context.define(decl.name.clone(), declared);
     }

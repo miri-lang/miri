@@ -4,7 +4,7 @@
 //! The flattening the `gpu frame` checker and lowering share.
 
 use miri::ast::expression::{Expression, ExpressionKind};
-use miri::ast::gpu_frame_passes::flatten_frame_passes;
+use miri::ast::gpu_frame_passes::{flatten_frame_steps, FrameStep};
 use miri::ast::literal::Literal;
 use miri::ast::operator::UnaryOp;
 use miri::ast::program::Program;
@@ -31,7 +31,7 @@ fn literal_value(bound: &Expression) -> Option<i128> {
 
 /// The error message flattening reports for `source`, if any.
 fn refusal(source: &str) -> Option<String> {
-    flatten_frame_passes(&parse(source).body, &literal_value)
+    flatten_frame_steps(&parse(source).body, &literal_value)
         .err()
         .map(|(msg, _)| msg)
 }
@@ -40,10 +40,51 @@ fn refusal(source: &str) -> Option<String> {
 fn passes_are_returned_in_source_order() {
     let program = parse("gpu forall i in 0..4\n    a[i] = 1\ngpu forall i in 0..4\n    b[i] = 2\n");
     let passes =
-        flatten_frame_passes(&program.body, &literal_value).expect("both children are passes");
+        flatten_frame_steps(&program.body, &literal_value).expect("both children are passes");
     assert_eq!(passes.len(), 2);
-    assert!(std::ptr::eq(passes[0], &program.body[0]));
-    assert!(std::ptr::eq(passes[1], &program.body[1]));
+    assert!(matches!(passes[0], FrameStep::Pass(pass) if std::ptr::eq(pass, &program.body[0])));
+    assert!(matches!(passes[1], FrameStep::Pass(pass) if std::ptr::eq(pass, &program.body[1])));
+}
+
+/// A call standing as a statement may exchange two buffers, so it keeps its
+/// place among the passes; which function it calls is the checker's to judge.
+#[test]
+fn a_call_keeps_its_place_between_the_passes() {
+    let program = parse(concat!(
+        "gpu forall i in 0..4\n    b[i] = a[i]\n",
+        "swap(out a, out b)\n",
+        "gpu forall i in 0..4\n    c[i] = a[i]\n",
+    ));
+    let steps = flatten_frame_steps(&program.body, &literal_value).expect("the block is steps");
+    assert_eq!(steps.len(), 3);
+    assert!(matches!(steps[0], FrameStep::Pass(_)));
+    assert!(matches!(steps[1], FrameStep::Exchange(call) if std::ptr::eq(call, &program.body[1])));
+    assert!(matches!(steps[2], FrameStep::Pass(_)));
+}
+
+/// An exchange inside a repeat happens once per iteration, after the passes
+/// written before it.
+#[test]
+fn a_repeat_expands_to_one_exchange_per_iteration() {
+    let program = parse(concat!(
+        "for _ in 0..3\n",
+        "    gpu forall i in 0..4\n",
+        "        b[i] = a[i]\n",
+        "    swap(out a, out b)\n",
+    ));
+    let steps = flatten_frame_steps(&program.body, &literal_value).expect("the block is steps");
+    let order: Vec<bool> = steps
+        .iter()
+        .map(|step| matches!(step, FrameStep::Exchange(_)))
+        .collect();
+    assert_eq!(order, [false, true, false, true, false, true]);
+}
+
+/// A branch has no single place in the frame's sequence.
+#[test]
+fn a_branch_around_an_exchange_is_refused() {
+    let msg = refusal("if ready\n    swap(out a, out b)\n").expect("a branch is no step");
+    assert!(msg.contains("'swap(out a, out b)'"), "{msg}");
 }
 
 #[test]
@@ -56,7 +97,7 @@ fn a_repeat_expands_to_one_copy_of_its_passes_per_iteration() {
         "        a[i] = b[i]\n",
     ));
     let passes =
-        flatten_frame_passes(&program.body, &literal_value).expect("the repeat is well formed");
+        flatten_frame_steps(&program.body, &literal_value).expect("the repeat is well formed");
     assert_eq!(passes.len(), 6);
 }
 
@@ -87,7 +128,7 @@ fn a_repeat_runs_once_per_value_of_its_range_in_either_direction() {
         let program = parse(&format!(
             "{header}\n    gpu forall i in 0..4\n        a[i] = 1\n"
         ));
-        flatten_frame_passes(&program.body, &literal_value)
+        flatten_frame_steps(&program.body, &literal_value)
             .expect("the repeat is well formed")
             .len()
     };

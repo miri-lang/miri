@@ -30,6 +30,7 @@ pub mod emptying_methods;
 pub mod enum_payload_takes;
 pub mod enums;
 pub mod escape_analysis;
+pub mod exchanges;
 pub mod field_index_write;
 pub mod field_projections;
 pub mod field_read_temporaries;

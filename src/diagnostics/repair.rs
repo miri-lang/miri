@@ -67,6 +67,8 @@ pub enum RepairId {
     LetToConst,
     /// Launch only the threads a guard leaves working.
     NarrowIdleLaunch,
+    /// End a frame with the exchange of the two buffers it alternates.
+    SwapFrameBuffers,
     /// Spell `out` before an argument the callee writes.
     SpellOutArgument,
     /// Drop `out` from an argument the callee does not write.
@@ -100,6 +102,7 @@ impl RepairId {
             Self::MoveIntoMain => "move-into-main",
             Self::LetToConst => "let-to-const",
             Self::NarrowIdleLaunch => "narrow-idle-launch",
+            Self::SwapFrameBuffers => "swap-frame-buffers",
             Self::SpellOutArgument => "spell-out-argument",
             Self::DropOutArgument => "drop-out-argument",
             Self::DeclareOutParameter => "declare-out-parameter",
@@ -151,6 +154,7 @@ impl RepairId {
             Self::MoveIntoMain => &[DiagnosticCode::TypTopLevelStatementBesideMain],
             Self::LetToConst => &[DiagnosticCode::TypScriptBindingReadByFunction],
             Self::NarrowIdleLaunch => &[DiagnosticCode::TarIdleThreads],
+            Self::SwapFrameBuffers => &[DiagnosticCode::TarUnswappedFrameBuffers],
             Self::SpellOutArgument => &[DiagnosticCode::TypOutNotSpelledAtCall],
             Self::DropOutArgument => &[DiagnosticCode::TypOutNotDeclaredByCallee],
             Self::DeclareOutParameter => &[DiagnosticCode::TypImmutabilityViolation],
@@ -207,6 +211,9 @@ impl RepairId {
             Self::NarrowIdleLaunch => {
                 "Narrow a `gpu forall` range or a launch's `Dim3` to the threads a guard leaves working, where the result is the same."
             }
+            Self::SwapFrameBuffers => {
+                "End a `gpu frame` with `swap(out x_a, out x_b)`, so the next frame reads what this one wrote."
+            }
             Self::SpellOutArgument => {
                 "Write `out` before an argument whose parameter is declared `out`."
             }
@@ -243,6 +250,7 @@ impl RepairId {
             Self::MoveIntoMain,
             Self::LetToConst,
             Self::NarrowIdleLaunch,
+            Self::SwapFrameBuffers,
             Self::SpellOutArgument,
             Self::DropOutArgument,
             Self::DeclareOutParameter,
@@ -495,6 +503,16 @@ pub enum RepairRequest {
     /// value lies inside its range, and the kernel reads nothing the
     /// narrowing changes.
     NarrowIdleLaunch { edits: Vec<LaunchEdit> },
+    /// Write `swap(out first, out second)` for each of `pairs` on lines of
+    /// their own after the frame's last step, which covers
+    /// `step_start..step_end`, at that step's indentation, and import `swap`
+    /// when `add_import` says nothing in scope is it.
+    SwapFrameBuffers {
+        step_start: usize,
+        step_end: usize,
+        add_import: bool,
+        pairs: Vec<[String; 2]>,
+    },
 }
 
 /// One launch dimension a [`RepairRequest::NarrowIdleLaunch`] rewrites.
@@ -607,6 +625,7 @@ impl RepairRequest {
             Self::MoveIntoMain { .. } => RepairId::MoveIntoMain,
             Self::LetToConst { .. } => RepairId::LetToConst,
             Self::NarrowIdleLaunch { .. } => RepairId::NarrowIdleLaunch,
+            Self::SwapFrameBuffers { .. } => RepairId::SwapFrameBuffers,
             Self::SpellOutArgument { .. } => RepairId::SpellOutArgument,
             Self::DropOutArgument { .. } => RepairId::DropOutArgument,
             Self::DeclareOutParameter { .. } => RepairId::DeclareOutParameter,
@@ -725,6 +744,18 @@ impl RepairRequest {
             Self::NarrowIdleLaunch { edits } => {
                 Self::project_narrow_idle_launch(path, source, edits)
             }
+            Self::SwapFrameBuffers {
+                step_start,
+                step_end,
+                add_import,
+                pairs,
+            } => Self::project_swap_frame_buffers(
+                path,
+                source,
+                (*step_start, *step_end),
+                *add_import,
+                pairs,
+            ),
             Self::SpellOutArgument {
                 gap_start,
                 start,
@@ -948,6 +979,49 @@ impl RepairRequest {
                 end: insert_at,
                 replacement: format!("use {}.{{{}}}\n", module, name),
             }],
+        })
+    }
+
+    /// Write each pair's `swap` under the last line of the frame's last step,
+    /// indented as the step is, and import `swap` when it is not in scope.
+    fn project_swap_frame_buffers(
+        path: &str,
+        source: &str,
+        (step_start, step_end): (usize, usize),
+        add_import: bool,
+        pairs: &[[String; 2]],
+    ) -> Option<JsonRepair> {
+        let line = line_start(source, step_start)?;
+        let indent = source.get(line..step_start)?;
+        let is_indent = !indent.is_empty() && indent.chars().all(|c| c == ' ' || c == '\t');
+        if pairs.is_empty() || !is_indent || step_end <= step_start {
+            return None;
+        }
+        source.get(step_start..step_end)?;
+        let insert_at = next_line(source, step_end - 1);
+        let mut swaps = String::new();
+        if !source[..insert_at].ends_with('\n') {
+            swaps.push('\n');
+        }
+        for [first, second] in pairs {
+            swaps.push_str(&format!("{indent}swap(out {first}, out {second})\n"));
+        }
+        let edit = |at: usize, replacement: String| JsonEdit {
+            path: path.to_string(),
+            start: at,
+            end: at,
+            replacement,
+        };
+        let mut edits = Vec::new();
+        if add_import {
+            let import = "use system.memory.{swap}\n".to_string();
+            edits.push(edit(import_insertion_offset(source), import));
+        }
+        edits.push(edit(insert_at, swaps));
+        Some(JsonRepair {
+            id: RepairId::SwapFrameBuffers.as_str().to_string(),
+            summary: "End the frame with the exchange of its two buffers.".to_string(),
+            edits,
         })
     }
 
