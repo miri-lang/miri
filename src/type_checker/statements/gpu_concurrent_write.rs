@@ -116,6 +116,7 @@ use crate::ast::place_path::{binding_name, named_place, PathLink};
 use crate::ast::statement::{IfStatementType, Statement, StatementKind, VariableDeclaration};
 use crate::ast::types::{Type, TypeKind, ATOMIC_TYPE_NAME};
 use crate::error::syntax::Span;
+use crate::type_checker::body_writes::unlabelled;
 use crate::type_checker::context::Context;
 use crate::type_checker::escape_analysis::collect_pattern_bindings;
 use crate::type_checker::field_bindings::with_field_bindings;
@@ -1147,14 +1148,9 @@ fn names_handed_whole<'e>(
     let ExpressionKind::Call(_, args) = &node.node else {
         return Vec::new();
     };
-    (args.iter().enumerate())
-        .filter(|(_, arg)| !outs.binds_out(node, arg))
-        .filter_map(|(written, arg)| {
-            let value = if let ExpressionKind::NamedArgument(_, value) = &arg.node {
-                value.as_ref()
-            } else {
-                arg
-            };
+    (args.iter().map(unlabelled).enumerate())
+        .filter(|(_, value)| !outs.binds_out(node, value))
+        .filter_map(|(written, value)| {
             let name = binding_name(value, &|member| outs.names_field_binding(member))?;
             Some((node, (written, name, value)))
         })

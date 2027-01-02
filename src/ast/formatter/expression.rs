@@ -390,8 +390,7 @@ fn index_access(sink: &mut Sink, object: &Expression, index: &Expression, indent
 /// `callee(arguments)`
 fn call(sink: &mut Sink, callee: &Expression, arguments: &CallArguments, indent: usize) {
     render(sink, callee, indent, precedence::POSTFIX);
-    let is_out = |position| arguments.out_mark(position).is_some();
-    argument_list(sink, arguments, is_out, indent);
+    argument_list(sink, arguments.spelled_values(), indent);
 }
 
 /// `Name<Argument>`
@@ -441,7 +440,8 @@ fn bound_list(sink: &mut Sink, bounds: &[Expression], indent: usize) {
 fn enum_value(sink: &mut Sink, path: &Expression, payload: &[Expression], indent: usize) {
     render(sink, path, indent, precedence::POSTFIX);
     if !payload.is_empty() {
-        argument_list(sink, payload, |_| false, indent);
+        let values = payload.iter().map(|value| (String::new(), value));
+        argument_list(sink, values, indent);
     }
 }
 
@@ -675,24 +675,21 @@ fn function_modifiers_suffix(sink: &mut Sink, data: &LambdaData) {
     sink.emit(modifiers.text().trim_end());
 }
 
-/// A parenthesised argument list, each argument at a position `is_out` names
-/// written after `out`.
-fn argument_list(
+/// A parenthesised argument list: each value, with what the call writes
+/// before it.
+fn argument_list<'e>(
     sink: &mut Sink,
-    arguments: &[Expression],
-    is_out: impl Fn(usize) -> bool,
+    arguments: impl Iterator<Item = (String, &'e Expression)>,
     indent: usize,
 ) {
     sink.emit("(");
-    for (index, argument) in arguments.iter().enumerate() {
+    for (index, (before, value)) in arguments.enumerate() {
         if index > 0 {
             close_open_block(sink, indent);
             sink.emit(", ");
         }
-        if is_out(index) {
-            sink.emit("out ");
-        }
-        expression(sink, argument, indent);
+        sink.emit(&before);
+        expression(sink, value, indent);
     }
     close_open_block(sink, indent);
     sink.emit(")");

@@ -211,8 +211,8 @@ pub(crate) fn rebuilt(expr: &Expression) -> Option<String> {
     match &expr.node {
         ExpressionKind::Identifier(name, _) => Some(name.clone()),
         ExpressionKind::Call(func, args) => {
-            let written: Option<Vec<String>> = (args.iter().enumerate())
-                .map(|(position, arg)| Some(args.spelled(position, rebuilt(arg)?)))
+            let written: Option<Vec<String>> = (args.spelled_values())
+                .map(|(before, value)| Some(format!("{before}{}", rebuilt(value)?)))
                 .collect();
             Some(format!("{}({})", rebuilt(func)?, written?.join(", ")))
         }
@@ -449,8 +449,8 @@ impl crate::type_checker::TypeChecker {
         let Some(kernel) = called_kernel(func, context) else {
             return;
         };
-        let written: Vec<String> = (args.iter().enumerate())
-            .map(|(position, arg)| args.spelled(position, expression_text(arg)))
+        let written: Vec<String> = (args.spelled_values())
+            .map(|(before, value)| format!("{before}{}", expression_text(value)))
             .collect();
         let call = format!("{kernel}({})", written.join(", "));
         self.report_launch_refusal(unlaunched_kernel_refusal(kernel, &call, span));

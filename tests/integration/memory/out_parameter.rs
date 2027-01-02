@@ -77,7 +77,7 @@ fn bump(xs out [int], ys [int])
 
 fn main()
     var a = List([1, 2, 3])
-    bump(ys: a, xs: a)
+    bump(ys: a, xs: out a)
 "#,
         "and the call also lends 'a', the same place",
     );
@@ -254,9 +254,9 @@ fn bump(xs out [int], ys [int])
 fn main()
     var a = List([1, 2, 3])
     let first = a
-    bump(ys: first, xs: a)
+    bump(ys: first, xs: out a)
     let second = a
-    bump(xs: a, ys: second)
+    bump(xs: out a, ys: second)
     println(f"a is {a.length()}")
 "#,
         "ys sees 3\nys sees 4\na is 5",

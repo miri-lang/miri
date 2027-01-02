@@ -1,0 +1,9 @@
+// expect: MER_TYP_109
+// summary: A named argument spells out for a parameter its callee only reads.
+fn show(count int)
+    println(f"{count}")
+
+fn main()
+    var visits = 1
+    visits += 1
+    show(count: out visits)

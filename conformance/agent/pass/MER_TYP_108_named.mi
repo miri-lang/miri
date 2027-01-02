@@ -1,0 +1,10 @@
+// summary: Accepted counterpart of MER_TYP_108_named: named arguments spell out after the name, in any order.
+// expect-stdout: 8
+fn bump(count out int, step int)
+    count += step
+
+fn main()
+    var visits = 1
+    bump(step: 2, count: out visits)
+    bump(count: out visits, step: 5)
+    println(f"{visits}")

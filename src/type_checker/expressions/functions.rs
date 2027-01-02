@@ -151,6 +151,7 @@ impl TypeChecker {
         params
             .iter()
             .map(|param| {
+                self.refuse_out_default(param);
                 let param_type = self.resolve_type_expression(&param.typ, context);
                 let info = SymbolInfo::new(
                     param_type.clone(),

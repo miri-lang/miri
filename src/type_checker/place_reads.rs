@@ -489,8 +489,8 @@ pub(crate) fn value_spelling(expr: &Expression) -> String {
     let ExpressionKind::Identifier(method, _) = &method.node else {
         return "value".to_string();
     };
-    let args: Vec<String> = (args.iter().enumerate())
-        .map(|(position, arg)| args.spelled(position, index_spelling(arg)))
+    let args: Vec<String> = (args.spelled_values())
+        .map(|(before, value)| format!("{before}{}", index_spelling(value)))
         .collect();
     format!("{}.{method}({})", value_spelling(receiver), args.join(", "))
 }

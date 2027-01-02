@@ -5,46 +5,53 @@
 //! before no others.
 //!
 //! The callee's declaration says which parameters are `out`, and the call
-//! repeats it at each argument, so a reader of either end sees the write. A
+//! repeats it at each argument, before the value and after the name of a named
+//! one (`bump(count: out k)`), so a reader of either end sees the write. A
 //! call that leaves the word out is refused, as is one that writes it for a
 //! parameter that is not `out`; each refusal carries the edit that makes the
 //! call agree with the declaration.
 
 use super::out_arguments::spelled_argument;
-use super::{OutArgument, OutSite};
+use super::OutSite;
 use crate::ast::call_arguments::CallArguments;
 use crate::ast::common::Parameter;
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::formatter::expression_text;
-use crate::ast::types::TypeKind;
+use crate::ast::types::{FunctionTypeData, TypeKind};
 use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::error::syntax::Span;
-use crate::type_checker::body_writes::argument_value;
+use crate::type_checker::body_writes::{argument_value, binds_out_parameter, unlabelled};
 use crate::type_checker::diagnostics::spelled_out_declaration;
 use crate::type_checker::TypeChecker;
 
 impl TypeChecker {
-    /// Refuses `argument`, handed to the `out` parameter `param_label`,
-    /// when the call at `site` does not spell `out` before it.
+    /// Refuses `value`, handed to the `out` parameter `param_label` by an
+    /// argument of the call at `site`, named or not, when the call does not
+    /// spell `out` before it.
     pub(super) fn require_out_mark(
         &mut self,
         param_label: &str,
-        argument: OutArgument<'_>,
+        value: &Expression,
         site: OutSite<'_>,
     ) {
-        // TODO: a named argument is accepted without the mark, since the
-        // grammar gives it no spelling for one; refuse it here once it has.
-        let Some(position) = argument.written_at else {
+        let mut written = site.written.iter().enumerate();
+        let Some((position, argument)) =
+            written.find(|(_, argument)| unlabelled(argument).id == value.id)
+        else {
             return;
         };
         if site.written.out_mark(position).is_some() {
             return;
         }
-        let value = argument.value;
         let place = spelled_argument(value);
         let called = match callee_name(site.callee) {
             Some(name) => format!("'{name}'"),
             None => "the function it calls".to_string(),
+        };
+        let help = if let ExpressionKind::NamedArgument(name, _) = &argument.node {
+            format!("spell 'out' after the argument's name: '{name}: out {place}'")
+        } else {
+            format!("spell 'out' before the argument: 'out {place}'")
         };
         // The text between the callee, or the argument before, and this one.
         let gap_start = match position.checked_sub(1).and_then(|at| site.written.get(at)) {
@@ -57,7 +64,7 @@ impl TypeChecker {
                 "this call writes '{place}' and does not say so: {called} declares the parameter {param_label} 'out'"
             ),
             value.span,
-            format!("spell 'out' before the argument: 'out {place}'"),
+            help,
             Some(RepairRequest::SpellOutArgument {
                 gap_start,
                 start: value.span.start,
@@ -78,32 +85,54 @@ impl TypeChecker {
             let Some(keyword) = args.out_mark(position) else {
                 continue;
             };
-            let binds_out = self.out_arguments.recorded_binding(call_id, arg.id);
-            if binds_out == Some(true) {
+            let value = unlabelled(arg);
+            // An `out` parameter given two arguments takes the first, and the
+            // other is refused as the second.
+            let binds_out = self.out_arguments.recorded_binding(call_id, value.id) == Some(true)
+                || binds_out_parameter(self, func, args, position);
+            if binds_out {
                 continue;
             }
             let param = match self.get_type(func.id).map(|ty| &ty.kind) {
-                // An argument past the last parameter is refused as one.
-                Some(TypeKind::Function(data)) if position >= data.params.len() => continue,
-                Some(TypeKind::Function(data)) => data.params.get(position).cloned(),
+                Some(TypeKind::Function(data)) => match bound_parameter(arg, position, data) {
+                    Some((position, param)) => Some((position, param.clone())),
+                    // One past the last parameter, or naming none, is
+                    // refused as one.
+                    None => continue,
+                },
                 Some(_) | None => None,
             };
             let place = spelled_argument(argument_value(arg).0);
-            let param = param.as_ref().map(|param| (position, param));
+            let param = param.as_ref().map(|(position, param)| (*position, param));
             let (what, help) = undeclared_mark(func, param);
             self.report_error_with_help_and_optional_repair(
                 DiagnosticCode::TypOutNotDeclaredByCallee,
                 format!(
                     "this call marks '{place}' 'out', but {what}, so the call does not write it"
                 ),
-                Span::new(keyword.start, arg.span.end),
+                Span::new(keyword.start, value.span.end),
                 help,
                 Some(RepairRequest::DropOutArgument {
                     keyword_start: keyword.start,
-                    argument_start: arg.span.start,
+                    argument_start: value.span.start,
                 }),
             );
         }
+    }
+}
+
+/// The parameter of `signature` that `arg`, written at `position` of a call,
+/// is given to, with its own position; `None` where there is none.
+fn bound_parameter<'s>(
+    arg: &Expression,
+    position: usize,
+    signature: &'s FunctionTypeData,
+) -> Option<(usize, &'s Parameter)> {
+    let mut params = signature.params.iter().enumerate();
+    if let ExpressionKind::NamedArgument(name, _) = &arg.node {
+        params.find(|(_, param)| param.name == *name)
+    } else {
+        params.nth(position)
     }
 }
 

@@ -1,0 +1,9 @@
+// expect: MER_PAR_001
+// summary: The word out written before the name of a named argument instead of after it.
+fn bump(count out int)
+    count += 1
+
+fn main()
+    var visits = 1
+    bump(out count: visits)
+    println(f"{visits}")

@@ -57,7 +57,7 @@ use crate::type_checker::context::{
     class_ancestry, trait_lineage, Context, FunctionSite, OutInsertion, ParameterSlot, SymbolInfo,
     TypeDefinition,
 };
-use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::diagnostics::{spelled, spelled_out_declaration};
 use crate::type_checker::escape_analysis::FunctionId;
 use crate::type_checker::function_analysis::NestedCapture;
 use crate::type_checker::statements::entry_point::EntryPointCandidate;
@@ -565,7 +565,8 @@ impl TypeChecker {
     /// Checks the default of `param` at its type, `param_type`: a default is
     /// the argument a call leaves out, so it is built at the parameter's type
     /// as an argument written there is. One of a `gpu fn` (`is_kernel`) is
-    /// also held to the lane a launch passes it in.
+    /// also held to the lane a launch passes it in. One of an `out` parameter
+    /// is refused before its type is read: no type would make it a place.
     fn check_parameter_default(
         &mut self,
         param: &Parameter,
@@ -576,6 +577,9 @@ impl TypeChecker {
         let Some(default) = &param.default_value else {
             return;
         };
+        if self.refuse_out_default(param) {
+            return;
+        }
         let inferred = self.infer_expression_at(default, Some(param_type.clone()), context);
         let default_type = self
             .build_at_declared(default, &inferred, param_type, context)
@@ -597,6 +601,36 @@ impl TypeChecker {
         if is_kernel {
             self.refuse_kernel_default_outside_lane(param, param_type, context);
         }
+    }
+
+    /// Refuses each default the `out` parameters of a method without a body
+    /// declare; one with a body is refused them as its parameters are defined.
+    pub(super) fn refuse_out_defaults(&mut self, params: &[Parameter]) {
+        for param in params {
+            self.refuse_out_default(param);
+        }
+    }
+
+    /// Refuses the default value of `param` when it is declared `out`: a call
+    /// writes the place it hands to one, and a default value is no place.
+    /// Answers whether it refused.
+    pub(crate) fn refuse_out_default(&mut self, param: &Parameter) -> bool {
+        let Some(default) = param.default_value.as_ref().filter(|_| param.is_out) else {
+            return false;
+        };
+        self.report_error_with_help(
+            DiagnosticCode::TypFunctionSignature,
+            format!(
+                "the 'out' parameter '{}' has a default value: a call writes the place it hands to an 'out' parameter, and a default value is no place",
+                param.name
+            ),
+            default.span,
+            format!(
+                "drop the default, so every call hands over a place ('{}'), or drop 'out' and return the new value",
+                spelled_out_declaration(param)
+            ),
+        );
+        true
     }
 
     fn check_parameter_guard(

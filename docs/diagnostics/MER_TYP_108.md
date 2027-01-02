@@ -4,6 +4,8 @@ A call hands an argument to a parameter its callee declares `out`, and does not 
 
 The rule holds for every callee with an `out` parameter: a function, a method, a constructor whose `init` declares one, a function value, whose type says which parameters it writes (`step fn(out int)`, called `step(out k)`), and a `gpu fn` being launched (`fill(out dst).launch(grid, block)`). A parameter a function type leaves unnamed is given by its place in the list: `#1` is the first. A method that writes the value it is called on carries no mark, because that value already stands before the method's name.
 
+A named argument carries the word after its name, on the place it marks: `partition(items: out arr, from: lo)`. The order the arguments are written in does not matter. Written before the name, `partition(out items: arr)`, it is a syntax error (`MER_PAR_001`).
+
 What may follow `out` is the same as before: a `var`, an `out` parameter, a method's own `self`, or a path of fields and elements from one. `miri fix` writes the word for you.
 
 An argument written in parentheses of its own, `bump((k))`, gets the message and no automatic repair, since `out (k)` reads as a call to a function named `out`. Drop the parentheses first.
@@ -16,6 +18,7 @@ An argument written in parentheses of its own, `bump((k))`, gets the message and
 ## Help
 
 - `spell 'out' before the argument: 'out {place}'`
+- `spell 'out' after the argument's name: '{param}: out {place}'`
 
 ## Before
 

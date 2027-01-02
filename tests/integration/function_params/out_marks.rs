@@ -116,3 +116,131 @@ fn main()
         "Maths.double(21, out answer)",
     );
 }
+
+#[test]
+fn a_named_argument_is_written_by_every_kind_of_callee() {
+    assert_runs_with_output(
+        r#"
+trait Steps
+    fn step(by int, n out int)
+
+class ByTwo implements Steps
+    var at int
+    fn init(taken out int, at int)
+        self.at = at
+        taken += 1
+    public fn step(by int, n out int)
+        n += self.at * by
+    public static fn reset(to int, n out int)
+        n = to
+
+fn through(s Steps, n out int)
+    s.step(n: out n, by: 1)
+
+fn bump(n out int, step int = 1, times int = 1)
+    n += step * times
+
+fn keep<T>(slot out T, v T) T
+    let old = slot
+    slot = v
+    return old
+
+fn main()
+    var k = 1
+    bump(n: out k)
+    bump(n: out k, times: 3)
+    bump(times: 2, n: out k, step: 5)
+    println(f"{k}")
+    let two = ByTwo(at: 2, taken: out k)
+    two.step(3, n: out k)
+    through(n: out k, s: two)
+    println(f"{k}")
+    println(f"{keep(v: 40, slot: out k)} {k}")
+    ByTwo.reset(n: out k, to: 7)
+    println(f"{k}")
+    let add = fn(n out int, by int): n += by
+    add(by: 3, n: out k)
+    println(f"{k}")
+"#,
+        "15\n24\n24 40\n7\n10",
+    );
+}
+
+/// The places a named argument marks are the ones a positional one does: a
+/// field, an element, a counted value, and a binding named `out`.
+#[test]
+fn a_named_argument_hands_over_any_place() {
+    assert_heap_guard_output(
+        r#"
+use system.collections.list
+
+struct World
+    grid List<int>
+    name String
+
+fn resize(grid out List<int>, by int)
+    grid.push(by)
+
+fn rename(name out String, tail String)
+    name = name + tail
+
+fn bump(count out int, step int)
+    count += step
+
+fn main()
+    var world = World(grid: List([1]), name: "a" + "b")
+    let before = world
+    resize(grid: out world.grid, by: 4)
+    rename(tail: "c", name: out world.name)
+    bump(step: world.grid[1], count: out world.grid[0])
+    println(f"{world.grid[0]} {world.grid[1]} {world.name}")
+    println(f"{before.grid.length()} {before.grid[0]} {before.name}")
+    var out = 1
+    bump(count: out out, step: 2)
+    bump(step: 3, count: out out)
+    println(f"{out}")
+"#,
+        "5 4 abc\n1 1 ab\n6",
+    );
+}
+
+/// Arguments are evaluated in the order the call writes them, whatever order
+/// the parameters are declared in, the index of a place handed `out` included.
+#[test]
+fn named_arguments_are_evaluated_in_the_order_they_are_written() {
+    assert_runs_with_output(
+        r#"
+use system.collections.list
+
+fn seen(n int) int
+    println(f"{n}")
+    return n
+
+fn add(count out int, step int, times int)
+    count += step * times
+
+fn main()
+    var xs = List([10, 20])
+    add(times: seen(3), count: out xs[seen(1)], step: seen(2))
+    add(out xs[seen(0)], times: seen(5), step: seen(4))
+    println(f"{xs[0]} {xs[1]}")
+"#,
+        "3\n1\n2\n0\n5\n4\n30 26",
+    );
+}
+
+#[test]
+fn a_swap_by_name_exchanges_its_two_values() {
+    assert_heap_guard_output(
+        r#"
+use system.memory
+
+fn main()
+    var x = "a" + "b"
+    var y = "c" + "d"
+    swap(b: out y, a: out x)
+    println(f"{x} {y}")
+"#,
+        "cd ab",
+    );
+}

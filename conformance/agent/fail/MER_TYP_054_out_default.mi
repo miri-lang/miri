@@ -1,0 +1,9 @@
+// expect: MER_TYP_054
+// summary: An out parameter is declared with a default value, which is no place a call can write.
+fn bump(count out int = 1)
+    count += 1
+
+fn main()
+    var visits = 1
+    bump(out visits)
+    println(f"{visits}")

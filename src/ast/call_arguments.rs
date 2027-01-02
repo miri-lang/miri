@@ -7,15 +7,17 @@
 //! hands `k` to the call, and the value handed is `k` whether or not the mark
 //! is there. Keeping the marks beside the values lets every pass that reads an
 //! argument read the value as written, while the parser, the formatter and the
-//! type checker, which ask about the spelling, read the marks.
+//! type checker, which ask about the spelling, read the marks. A named
+//! argument is marked after its name, `count: out k`, and the mark is the
+//! call's there too: the argument is `count: k` either way.
 
 use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
 
-use crate::ast::expression::Expression;
+use crate::ast::expression::{Expression, ExpressionKind};
 use crate::error::syntax::Span;
 
-/// An `out` written before one of a call's arguments.
+/// An `out` written before the value of one of a call's arguments.
 #[derive(Debug, Clone, Copy)]
 struct OutMark {
     /// The position, among the arguments as written, of the one it marks.
@@ -33,8 +35,8 @@ pub struct CallArguments {
 }
 
 impl CallArguments {
-    /// Appends `value`, written after an `out` standing at `keyword` when the
-    /// call marks it.
+    /// Appends the argument `value`, marked by an `out` standing at `keyword`
+    /// when the call marks it: before it, or after its name when it is named.
     pub fn push(&mut self, value: Expression, keyword: Option<Span>) {
         if let Some(keyword) = keyword {
             self.out_marks.push(OutMark {
@@ -50,7 +52,7 @@ impl CallArguments {
         &self.values
     }
 
-    /// Where the `out` before the argument written at `position` stands, or
+    /// Where the `out` marking the argument written at `position` stands, or
     /// `None` when the call does not mark that argument.
     pub fn out_mark(&self, position: usize) -> Option<Span> {
         (self.out_marks.iter())
@@ -58,13 +60,18 @@ impl CallArguments {
             .map(|mark| mark.keyword)
     }
 
-    /// The argument written at `position` as the call spells it: `value`, the
-    /// text of its value, after an `out` when the call marks it.
-    pub fn spelled(&self, position: usize, value: String) -> String {
-        match self.out_mark(position) {
-            Some(_) => format!("out {value}"),
-            None => value,
-        }
+    /// The value each argument hands over, in the order they are written, with
+    /// what the call spells before it: nothing, `out `, `count: ` or
+    /// `count: out `.
+    pub fn spelled_values(&self) -> impl Iterator<Item = (String, &Expression)> {
+        self.values.iter().enumerate().map(|(position, argument)| {
+            let out = self.out_mark(position).map_or("", |_| "out ");
+            if let ExpressionKind::NamedArgument(name, value) = &argument.node {
+                (format!("{name}: {out}"), value.as_ref())
+            } else {
+                (out.to_string(), argument)
+            }
+        })
     }
 }
 

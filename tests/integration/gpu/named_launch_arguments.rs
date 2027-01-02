@@ -113,29 +113,37 @@ fn shift_bindings() -> (Vec<(String, bool)>, Vec<String>) {
 #[test]
 fn a_launch_binds_named_arguments_written_out_of_order_by_parameter() {
     let positional = mir_lower_main(&scale_program("src, out dst"));
-    let reversed = mir_lower_main(&scale_program("dst: dst, src: src"));
+    let reversed = mir_lower_main(&scale_program("dst: out dst, src: src"));
     assert_eq!(launch_bindings(&positional.body), scale_bindings());
     assert_eq!(launch_bindings(&reversed.body), scale_bindings());
 }
 
 #[test]
 fn a_launch_binds_named_arguments_in_declared_order_as_positional_ones() {
-    let named = mir_lower_main(&scale_program("src: src, dst: dst"));
+    let named = mir_lower_main(&scale_program("src: src, dst: out dst"));
     assert_eq!(launch_bindings(&named.body), scale_bindings());
 }
 
 #[test]
 fn a_launch_binds_a_positional_argument_then_named_ones_by_parameter() {
     let positional = mir_lower_main(&shift_program("2.0, out dst, offset"));
-    let mixed = mir_lower_main(&shift_program("2.0, offset: offset, dst: dst"));
+    let mixed = mir_lower_main(&shift_program("2.0, offset: offset, dst: out dst"));
     assert_eq!(launch_bindings(&positional.body), shift_bindings());
     assert_eq!(launch_bindings(&mixed.body), shift_bindings());
 }
 
 #[test]
 fn a_launch_packs_named_scalar_arguments_in_parameter_order() {
-    let reversed = mir_lower_main(&shift_program("offset: offset, dst: dst, factor: 2.0"));
+    let reversed = mir_lower_main(&shift_program("offset: offset, dst: out dst, factor: 2.0"));
     assert_eq!(launch_bindings(&reversed.body), shift_bindings());
+}
+
+#[test]
+fn a_launch_naming_an_unmarked_buffer_the_kernel_writes_is_refused() {
+    assert_compiler_error(
+        &scale_program("dst: dst, src: src"),
+        "spell 'out' after the argument's name: 'dst: out dst'",
+    );
 }
 
 #[test]
@@ -166,7 +174,7 @@ gpu fn k(a Array<f32,4>, c out Array<f32,4>)
 
 fn main()
     gpu var g = [1.0, 2.0, 3.0, 4.0]
-    k(c: g, a: g).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    k(c: out g, a: g).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
 ",
         "'out' parameter 'c' is handed 'g', and the call also lends 'g', the same place: \
          a call may not lend a value containing a place it writes",
@@ -187,7 +195,7 @@ gpu fn scale(src Array<f32, 4>, dst out Array<f32, 4>)
 fn main()
     gpu let input Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
     gpu var output = Array<f32, 4>()
-    scale(dst: output, src: input).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
+    scale(dst: out output, src: input).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))
     let host = output
     println(f'{host[0]} {host[3]}')
 ";
@@ -209,7 +217,7 @@ fn main()
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
 fn a_launch_with_named_arguments_out_of_order_runs() {
-    assert_gpu_runs_with_output(&scale_program("dst: dst, src: src"), "2.0 4.0 6.0 8.0");
+    assert_gpu_runs_with_output(&scale_program("dst: out dst, src: src"), "2.0 4.0 6.0 8.0");
 }
 
 #[test]
@@ -218,7 +226,7 @@ fn a_launch_with_named_arguments_out_of_order_runs() {
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
 fn a_launch_with_named_arguments_in_declared_order_runs() {
-    assert_gpu_runs_with_output(&scale_program("src: src, dst: dst"), "2.0 4.0 6.0 8.0");
+    assert_gpu_runs_with_output(&scale_program("src: src, dst: out dst"), "2.0 4.0 6.0 8.0");
 }
 
 #[test]
@@ -227,7 +235,10 @@ fn a_launch_with_named_arguments_in_declared_order_runs() {
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
 fn a_launch_with_a_positional_argument_then_named_ones_runs() {
-    assert_gpu_runs_with_output(&shift_program("2.0, offset: offset, dst: dst"), "20.0 26.0");
+    assert_gpu_runs_with_output(
+        &shift_program("2.0, offset: offset, dst: out dst"),
+        "20.0 26.0",
+    );
 }
 
 #[test]
@@ -236,6 +247,6 @@ fn a_launch_with_a_positional_argument_then_named_ones_runs() {
     ignore = "requires a real GPU; runs on the macos-14 hardware job"
 )]
 fn a_launch_with_named_scalar_arguments_out_of_order_keeps_each_lane() {
-    let call = "offset: offset, dst: dst, factor: 2.0";
+    let call = "offset: offset, dst: out dst, factor: 2.0";
     assert_gpu_runs_with_output(&shift_program(call), "20.0 26.0");
 }

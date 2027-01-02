@@ -410,9 +410,29 @@ fn main()
         ),
         ("        swap(out a, out a)", "same variable"),
         ("        swap(a, out b)", "MER_TYP_108"),
+        ("        swap(a: out a, b: b)", "MER_TYP_108"),
     ] {
         assert_compiler_error(&frame(step), expected);
     }
+}
+
+/// A swap naming its parameters is the same step of the frame: the manifest
+/// is the one of the swap written by position.
+#[test]
+fn a_swap_by_name_exchanges_the_same_two_buffers() {
+    let manifest = |swap: &str| {
+        let steps = ONE_STEP.replace("swap(out grid, out next)", swap);
+        let bundle = build_bundle(&life(&steps));
+        let text = fs::read_to_string(manifest_path(&bundle)).expect("the bundle has a manifest");
+        // The first member is the program's file name, which each build makes up.
+        let contents = text
+            .split_once("\"canvas\"")
+            .map(|(_, rest)| rest.to_string());
+        contents.expect("the manifest describes its canvas")
+    };
+    let positional = manifest("swap(out grid, out next)");
+    assert_eq!(manifest("swap(a: out grid, b: out next)"), positional);
+    assert_eq!(manifest("swap(b: out next, a: out grid)"), positional);
 }
 
 #[test]
