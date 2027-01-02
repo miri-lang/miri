@@ -109,6 +109,13 @@ pub struct SymbolInfo {
     /// a parameter or a pattern's binding may hold a function value, and
     /// declares no function whatever its name is.
     pub declares_function: Option<FunctionSite>,
+    /// The id of the lambda literal a `let` of a body binds
+    /// ([`VariableDeclaration::let_bound_lambda`]), the one function the
+    /// binding ever holds. Device code calls it as it calls a function a body
+    /// declares. `None` for every other symbol.
+    ///
+    /// [`VariableDeclaration::let_bound_lambda`]: crate::ast::statement::VariableDeclaration::let_bound_lambda
+    pub bound_lambda: Option<usize>,
     /// Where this parameter is declared `out`, when that is an edit of its
     /// own ([`OutInsertion`]). `None` for a parameter already `out`, and for
     /// every other symbol.
@@ -285,6 +292,7 @@ impl SymbolInfo {
             slot_root: None,
             declared_at: None,
             declares_function: None,
+            bound_lambda: None,
             out_insertion: None,
             parameter_slot: None,
         }
@@ -1137,6 +1145,10 @@ pub struct Context {
     /// nested in it is built at the type declared for its position and an
     /// optional declared there lifts the bare values written there.
     pub declared_literal: Option<Type>,
+    /// The lambda literal about to be checked that a `let` of a body binds,
+    /// by its id, with the name it is bound to: the function device code
+    /// calling that name runs.
+    pub let_bound_lambda: Option<(usize, String)>,
     /// Whether we are currently inside any function.
     pub in_function: bool,
     /// Whether we are currently inside an async function.
@@ -1224,6 +1236,7 @@ impl Context {
             in_gpu_function: false,
             in_gpu_resident_initializer: false,
             declared_literal: None,
+            let_bound_lambda: None,
             in_function: false,
             in_async_function: false,
             current_class: None,

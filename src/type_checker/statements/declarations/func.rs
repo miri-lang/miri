@@ -59,7 +59,7 @@ use crate::type_checker::context::{
 };
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::escape_analysis::FunctionId;
-use crate::type_checker::function_analysis::NestedCapture;
+use crate::type_checker::function_analysis::{FunctionValueHolder, NestedCapture};
 use crate::type_checker::statements::entry_point::EntryPointCandidate;
 use crate::type_checker::statements::returns::collect_tail_expression_spans;
 use crate::type_checker::statements::ReturnStatus;
@@ -326,15 +326,31 @@ impl TypeChecker {
         context.returns_written_self = outer_returns_self;
     }
 
+    /// Records the lambda a `let` binds as the function `declared`, which
+    /// device code calls through the binding's name: its `body`, and what it
+    /// reads ([`Self::record_body_reads`]). Run while the lambda's scope is
+    /// still open.
+    pub(crate) fn record_bound_lambda(
+        &mut self,
+        declared: DeclaredFunction,
+        params: &[Parameter],
+        body: &Statement,
+        context: &Context,
+    ) {
+        (self.fn_analysis.function_bodies).insert(declared.clone(), std::rc::Rc::new(body.clone()));
+        self.record_body_reads(declared, params, body, context);
+    }
+
     /// Records what the function `declared`, top-level or declared in a
     /// body, reads beside its own `params`: the other functions its `body`
     /// reads, those of the module, those the bodies around it declare and
-    /// those its body declares, each as the read resolved where it is
-    /// written, which it reaches without capturing them; and the first
-    /// binding, by name, of the bodies around it, which it captures. Device
-    /// code calls only a function whose group of such functions captures
-    /// nothing. Run while the body's own scope is still open, so a name
-    /// resolves as the body reads it.
+    /// those its body declares, a lambda bound by `let` included, each as the
+    /// read resolved where it is written, which it reaches without capturing
+    /// them; and the first binding, by name, of the bodies around it, which it
+    /// captures. A `const` is the value it stands for wherever it is read, so
+    /// reading one captures nothing. Device code calls only a function whose
+    /// group of such functions captures nothing. Run while the body's own
+    /// scope is still open, so a name resolves as the body reads it.
     fn record_body_reads(
         &mut self,
         declared: DeclaredFunction,
@@ -346,11 +362,13 @@ impl TypeChecker {
         let mut functions = Vec::new();
         let mut bindings = Vec::new();
         for (name, read) in collect_free_identifier_reads_excluding(body, &own_params) {
-            if let Some(function) = self.fn_analysis.declared_callees.get(&read.id) {
+            if let Some(function) = self.fn_analysis.device_callee(read.id) {
                 if *function != declared {
                     functions.push(function.clone());
                 }
-            } else if is_body_binding_captured(name, context) {
+            } else if !self.fn_analysis.kernel_constants.contains_key(&read.id)
+                && is_body_binding_captured(name, context)
+            {
                 bindings.push(name);
             }
         }
@@ -362,10 +380,10 @@ impl TypeChecker {
         let Some(name) = bindings.into_iter().min() else {
             return;
         };
-        let is_function = (context.resolve_info(name))
-            .is_some_and(|info| matches!(info.ty.kind, TypeKind::Function(_)));
-        let name = name.to_string();
-        let capture = NestedCapture { name, is_function };
+        let capture = NestedCapture {
+            name: name.to_string(),
+            function_value: (context.resolve_info(name)).and_then(FunctionValueHolder::of),
+        };
         self.fn_analysis.nested_captures.insert(declared, capture);
     }
 

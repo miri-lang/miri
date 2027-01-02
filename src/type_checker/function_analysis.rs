@@ -14,6 +14,7 @@ use super::module_loader::PROGRAM_MODULE;
 use super::place_key::ConstantIndexes;
 use super::FnResidency;
 use crate::ast::Statement;
+use crate::diagnostics::DiagnosticCode;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -102,7 +103,8 @@ pub struct DeclaredFunction {
     /// not change.
     pub name: String,
     /// The id of the statement declaring the function when a body declares
-    /// it; `None` for a top-level function.
+    /// it, or of the lambda literal a `let` of a body binds to the name;
+    /// `None` for a top-level function.
     pub nested: Option<usize>,
 }
 
@@ -195,10 +197,11 @@ pub(crate) struct FunctionAnalysis {
     /// never by looking the name up in the program's own scope, which holds
     /// none of what a module sees and may hold another binding of that name.
     pub(crate) module_bindings: HashMap<usize, DeclaredBinding>,
-    /// Every identifier expression in kernel code, by id, that resolved to a
-    /// `const` a function declares, with that declaration. The kernel reads
+    /// Every identifier expression, by id, in kernel code or in a closure or
+    /// a function a body declares, that resolved to a `const` a body around
+    /// it declares, with that declaration. Code running on the device reads
     /// the value it stands for, as it does a module-level one, rather than
-    /// being passed the launching function's local.
+    /// being passed the local of the body declaring it.
     pub(crate) kernel_constants: HashMap<usize, SymbolInfo>,
     /// The integer each range bound of a parallel loop or frame repeat folds to, by expression id.
     pub(crate) constant_bounds: HashMap<usize, i128>,
@@ -212,6 +215,13 @@ pub(crate) struct FunctionAnalysis {
     /// Every identifier expression, by id, that resolved in its scope to a
     /// [`CalleeKind::Program`] function, with the declaration it resolved to.
     pub(crate) declared_callees: HashMap<usize, DeclaredFunction>,
+    /// Every identifier expression, by id, that reads a `let` a lambda
+    /// literal is bound to ([`SymbolInfo::bound_lambda`]), with the function
+    /// that literal is: declared, as one a body declares is, in the module
+    /// writing it, under the name of the binding, by the literal. Host code
+    /// calls the closure the binding holds; device code calls the function
+    /// ([`FunctionAnalysis::device_callee`]).
+    pub(crate) lambda_callees: HashMap<usize, DeclaredFunction>,
     /// The name each identifier expression that resolved to an `intrinsic`
     /// declaration was declared under, by id. It differs from the written
     /// name when the intrinsic was imported under an alias.
@@ -222,9 +232,10 @@ pub(crate) struct FunctionAnalysis {
     /// The module of every top-level function declaration, by statement id,
     /// that a module the program imports declares.
     pub(crate) declaring_modules: HashMap<usize, ModuleId>,
-    /// Each function a body declares that reads a binding of the bodies
-    /// around it, with the first such binding by name. Device code cannot
-    /// call one: it runs on the device, where those bindings are not.
+    /// Each function a body declares, a lambda bound by `let` included, that
+    /// reads a binding of the bodies around it, with the first such binding
+    /// by name. Device code cannot call one: it runs on the device, where
+    /// those bindings are not.
     pub(crate) nested_captures: HashMap<DeclaredFunction, NestedCapture>,
     /// Each function, top-level or declared in a body, that reads other
     /// functions: those of the module, those the bodies around it declare
@@ -233,9 +244,39 @@ pub(crate) struct FunctionAnalysis {
     /// none of which captures a binding runs on the device together.
     pub(crate) function_reads: HashMap<DeclaredFunction, Vec<DeclaredFunction>>,
     /// Each function a body declares that device code calls, by the id of
-    /// its declaring statement: lowering compiles it as a function of its
-    /// own, as a top-level one is, which every body calls directly.
+    /// its declaring statement, or of the literal for a lambda bound by
+    /// `let`: lowering compiles it as a function of its own, as a top-level
+    /// one is, which every body calls directly.
     pub(crate) device_nested_functions: HashMap<usize, DeclaredFunction>,
+    /// Why a kernel cannot call what the callee expression, by id, names,
+    /// for a call a `forall` of a function makes that runs on the host: the
+    /// loop is a kernel only in a copy of the function compiled for the
+    /// device buffers it is handed, and lowering that copy refuses the call.
+    pub(crate) launch_refusals: HashMap<usize, DeviceRefusal>,
+}
+
+/// Why device code cannot make a call.
+#[derive(Debug, Clone)]
+pub struct DeviceRefusal {
+    pub code: DiagnosticCode,
+    pub message: String,
+    pub help: Option<String>,
+}
+
+impl DeviceRefusal {
+    /// A call through the function value the binding `name` holds as
+    /// `holder` says.
+    pub(crate) fn of_function_value(name: &str, holder: FunctionValueHolder) -> Self {
+        Self {
+            code: DiagnosticCode::TarGpuCodeRestriction,
+            message: format!(
+                "a kernel cannot call through {}: the function it calls must be known at compile \
+                 time",
+                holder.spelled(name)
+            ),
+            help: Some(holder.repair(name)),
+        }
+    }
 }
 
 /// A binding of the bodies around a function a body declares that the
@@ -244,9 +285,69 @@ pub(crate) struct FunctionAnalysis {
 pub(crate) struct NestedCapture {
     /// The binding's name.
     pub(crate) name: String,
-    /// Whether the binding holds a function, which no parameter of a function
-    /// device code calls can take.
-    pub(crate) is_function: bool,
+    /// How the binding holds a function value, when it does: no parameter of
+    /// a function device code calls can take one.
+    pub(crate) function_value: Option<FunctionValueHolder>,
+}
+
+/// How a binding holds a function value no kernel can call through, because
+/// the value is not one function known before the program runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FunctionValueHolder {
+    /// A `var`, which another function may be assigned to.
+    Var,
+    /// A `let` holding a value other than a lambda literal.
+    Let,
+    /// A parameter, which each call passes its own function.
+    Parameter,
+    /// Any other binding: a loop's, a pattern's, or one of a module, whose
+    /// top-level statements never run.
+    Other,
+}
+
+impl FunctionValueHolder {
+    /// How `info`, a binding, holds a function value, when it holds one no
+    /// kernel can call through. A function's own declaration holds none, and
+    /// a lambda literal bound by `let` is one a kernel calls.
+    pub(crate) fn of(info: &SymbolInfo) -> Option<Self> {
+        if !info.holds_function_value() || info.bound_lambda.is_some() {
+            return None;
+        }
+        Some(if info.is_parameter {
+            Self::Parameter
+        } else if info.mutable {
+            Self::Var
+        } else if info.declaration_keyword_start.is_some() && !info.module_scope {
+            Self::Let
+        } else {
+            Self::Other
+        })
+    }
+
+    /// The binding `name`, as the code spells its declaration.
+    pub(crate) fn spelled(self, name: &str) -> String {
+        match self {
+            Self::Var => format!("'var {name}'"),
+            Self::Let => format!("'let {name}'"),
+            Self::Parameter => format!("the parameter '{name}'"),
+            Self::Other => format!("'{name}'"),
+        }
+    }
+
+    /// The repair for device code reaching the function value `name` holds.
+    pub(crate) fn repair(self, name: &str) -> String {
+        match self {
+            Self::Var => format!("declare '{name}' with `let`, or as a function"),
+            Self::Let => format!(
+                "bind '{name}' to a lambda written in the `let` itself, or declare it as a function"
+            ),
+            Self::Parameter => format!(
+                "call a function, or a lambda bound with `let`, by its own name instead of \
+                 through '{name}'"
+            ),
+            Self::Other => format!("declare '{name}' as a function"),
+        }
+    }
 }
 
 impl FunctionAnalysis {
@@ -265,6 +366,7 @@ impl FunctionAnalysis {
             callee_kinds: HashMap::new(),
             variant_callees: HashMap::new(),
             declared_callees: HashMap::new(),
+            lambda_callees: HashMap::new(),
             intrinsic_names: HashMap::new(),
             runtime_names: HashMap::new(),
             module_bindings: HashMap::new(),
@@ -275,6 +377,14 @@ impl FunctionAnalysis {
             nested_captures: HashMap::new(),
             function_reads: HashMap::new(),
             device_nested_functions: HashMap::new(),
+            launch_refusals: HashMap::new(),
         }
+    }
+
+    /// The function device code reading the identifier expression `expr_id`
+    /// calls: the one it resolved to, or the lambda literal the `let` it
+    /// reads is bound to.
+    pub(crate) fn device_callee(&self, expr_id: usize) -> Option<&DeclaredFunction> {
+        (self.declared_callees.get(&expr_id)).or_else(|| self.lambda_callees.get(&expr_id))
     }
 }

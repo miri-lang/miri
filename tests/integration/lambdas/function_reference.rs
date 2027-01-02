@@ -489,3 +489,28 @@ fn main()
         "MER_TYP_002",
     );
 }
+
+/// A function whose body is one literal is the function wherever its name is
+/// read: a lambda and a nested function call it and hand it on, and read a
+/// `const` of the body around them as its value.
+#[test]
+fn a_closure_reads_a_function_returning_a_literal_as_the_function() {
+    assert_runs_with_output(
+        r#"
+fn seven() int
+    7
+
+fn run(f fn() int) int
+    return f()
+
+fn main()
+    const STEP = 100
+    let called = fn() int: seven() + STEP
+    let passed = fn() int: run(seven) + STEP
+    fn nested() int
+        return seven() + run(seven) + STEP
+    println(f"{called()} {passed()} {nested()}")
+    "#,
+        "107 107 114",
+    );
+}

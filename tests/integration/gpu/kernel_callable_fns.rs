@@ -23,7 +23,7 @@ use super::helpers::{
     compile_kernel_to_spirv, compile_to_wgsl,
 };
 use super::utils::*;
-use crate::utils::miri_run;
+use crate::utils::{miri_check_json, miri_run};
 
 /// Simplest case: kernel calls a trivial user function.
 /// The function doubles its input.
@@ -2529,45 +2529,108 @@ fn main()
     )
 }
 
-const BOUND_DOWN: &str = "let down = fn(at int) f32: 2.0";
-
 /// NEGATIVE: a kernel calling a function value a binding holds is refused for
 /// that, whatever the free function its name shadows does: it neither runs
 /// the free function nor is judged by it.
 #[test]
 fn kernel_cannot_call_a_function_value_named_like_a_free_function() {
     for free in [HALF_DOWN, PRINTING_DOWN, RECURSIVE_DOWN] {
-        let source = kernel_calling_a_bound_down(free, BOUND_DOWN);
+        let source = kernel_calling_a_bound_down(free, "var down = fn(at int) f32: 2.0");
         let refusal = assert_refused_at(&source, "MER_TAR_002", "out[i] = down(i)");
         assert_eq!(
             refusal.message,
-            "'down' is a binding holding a function value, and device code calls only declared \
-             functions: the value is not on the device"
+            "a kernel cannot call through 'var down': the function it calls must be known at \
+             compile time"
         );
         assert_eq!(
             refusal.help.as_deref(),
-            Some(
-                "declare 'down' as a function at the top level of the module, where device code \
-                 can call it"
-            )
+            Some("declare 'down' with `let`, or as a function")
         );
     }
 }
 
-/// NEGATIVE: the same with no free function of the name, for a local and a
-/// parameter, rather than failing when the device compiles the kernel.
+/// A lambda bound by `let` is the function a kernel calls, whatever the free
+/// function its name shadows does.
 #[test]
-fn kernel_cannot_call_a_function_value_a_binding_holds() {
-    let local = "
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn kernel_runs_a_let_bound_lambda_beside_a_free_function_of_its_name() {
+    for free in [HALF_DOWN, PRINTING_DOWN, RECURSIVE_DOWN] {
+        let source = format!(
+            "{}    let h = out\n    println(f'{{h[0]}} {{h[3]}}')\n",
+            kernel_calling_a_bound_down(free, "let down = fn(_at int) f32: 2.0")
+        );
+        assert_gpu_runs_with_output(&source, "2.0 2.0");
+    }
+}
+
+/// A launch in `main` of a kernel calling `pick`, which the lines `before` the
+/// launch bind, after the top-level declarations `top_level`.
+fn kernel_calling_pick(top_level: &str, before: &str) -> String {
+    let before = before
+        .lines()
+        .map(|line| format!("    {line}\n"))
+        .collect::<String>();
+    format!(
+        "
 use system.collections.array
 
+{top_level}
 fn main()
-    let twice = fn(at int) f32: 2.0
-    gpu var out = Array<f32, 4>()
+{before}    gpu var out = Array<int, 4>()
     forall i in 0..4
-        out[i] = twice(i)
-";
-    let parameter = "
+        out[i] = pick(i)
+    let h = out
+    println(f'{{h[0]}} {{h[3]}}')
+"
+    )
+}
+
+/// NEGATIVE: the function a kernel calls must be known at compile time. Each
+/// binding that may hold another one is refused, naming how it is declared
+/// and what to write instead.
+#[test]
+fn kernel_cannot_call_through_a_binding_that_may_hold_another_function() {
+    let twice = "fn twice(at int) int: at * 2";
+    let make = "fn make() fn(at int) int\n    return fn(at int) int: at * 2";
+    let as_let = "bind 'pick' to a lambda written in the `let` itself, or declare it as a function";
+    for (top_level, before, spelled, help) in [
+        (
+            "",
+            "var pick = fn(at int) int: at * 2",
+            "'var pick'",
+            "declare 'pick' with `let`, or as a function",
+        ),
+        (twice, "let pick = twice", "'let pick'", as_let),
+        (make, "let pick = make()", "'let pick'", as_let),
+        (
+            twice,
+            "let pick = twice if h0 else fn(at int) int: at",
+            "'let pick'",
+            as_let,
+        ),
+    ] {
+        let before = before.replace("h0", "twice(1) == 2");
+        let source = kernel_calling_pick(top_level, &before);
+        let refusal = assert_refused_at(&source, "MER_TAR_002", "out[i] = pick(i)");
+        assert_eq!(
+            refusal.message,
+            format!(
+                "a kernel cannot call through {spelled}: the function it calls must be known at \
+                 compile time"
+            )
+        );
+        assert_eq!(refusal.help.as_deref(), Some(help));
+    }
+}
+
+/// NEGATIVE: a parameter of function type is refused under the same rule, in
+/// a `forall` and in a loop over several functions.
+#[test]
+fn kernel_cannot_call_through_a_function_typed_parameter() {
+    let source = "
 use system.collections.array
 
 fn run(twice fn(at int) f32)
@@ -2578,8 +2641,486 @@ fn run(twice fn(at int) f32)
 fn main()
     run(fn(at int) f32: 2.0)
 ";
-    for source in [local, parameter] {
-        assert_refused_at(source, "MER_TAR_002", "out[i] = twice(i)");
+    let refusal = assert_refused_at(source, "MER_TAR_002", "out[i] = twice(i)");
+    assert_eq!(
+        refusal.message,
+        "a kernel cannot call through the parameter 'twice': the function it calls must be known \
+         at compile time"
+    );
+    let looped = "
+use system.collections.array
+
+fn main()
+    for pick in [fn(at int) int: at]
+        gpu var out = Array<int, 4>()
+        forall i in 0..4
+            out[i] = pick(i)
+";
+    let refusal = assert_refused_at(looped, "MER_TAR_002", "out[i] = pick(i)");
+    assert!(
+        refusal.message.contains("through 'pick'"),
+        "{}",
+        refusal.message
+    );
+}
+
+/// NEGATIVE: a lambda reached any other way, a call's result, a struct's
+/// field, an element or one written at the call, is refused at the call.
+#[test]
+fn kernel_cannot_call_a_lambda_no_let_binds() {
+    for (top_level, before, callee, code) in [
+        (
+            "fn make() fn(at int) int\n    return fn(at int) int: at * 2\n",
+            "",
+            "make()(i)",
+            "MER_TAR_008",
+        ),
+        (
+            "struct Held\n    f fn(at int) int\n",
+            "let held = Held(f: fn(at int) int: at * 2)",
+            "held.f(i)",
+            "MER_TAR_008",
+        ),
+        (
+            "",
+            "let all = [fn(at int) int: at * 2]",
+            "all[0](i)",
+            "MER_TAR_006",
+        ),
+        ("", "", "(fn(at int) int: at * 2)(i)", "MER_TAR_008"),
+    ] {
+        let source = kernel_calling_pick(top_level, before).replace("pick(i)", callee);
+        assert_refused_at(&source, code, &format!("out[i] = {callee}"));
+    }
+}
+
+/// A lambda bound by `let` that captures nothing runs in a kernel: one
+/// declaring its return type or leaving it to its body, one with a block
+/// body, one at a written function type, one reading a `const`, and one
+/// declared in the kernel itself.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn kernel_runs_a_let_bound_lambda() {
+    for (top_level, before) in [
+        ("", "let pick = fn(at int) int: at * 2"),
+        ("", "let pick = fn(at int): at * 2"),
+        ("", "let pick fn(at int) int = fn(at int) int: at * 2"),
+        (
+            "",
+            "let pick = fn(at int) int\n    if at > 2\n        return 6\n    return at * 2",
+        ),
+        ("", "const BY = 2\nlet pick = fn(at int) int: at * BY"),
+        ("const BY = 2", "let pick = fn(at int) int: at * BY"),
+        (
+            "fn twice(x int) int: x * 2",
+            "let pick = fn(at int) int: twice(at)",
+        ),
+        (
+            "",
+            "let twice = fn(x int) int: x * 2\nlet pick = fn(at int) int: twice(at)",
+        ),
+        (
+            "",
+            "fn twice(x int) int\n    return x * 2\nlet pick = fn(at int) int: twice(at)",
+        ),
+        (
+            "",
+            "let twice = fn(x int) int: x * 2\nfn pick(at int) int\n    return twice(at)",
+        ),
+        (
+            "",
+            "let pick = fn(at int) int\n    let twice = fn(x int) int: x * 2\n    return twice(at)",
+        ),
+        (
+            "",
+            "fn pick(at int) int\n    let twice = fn(x int) int: x * 2\n    return twice(at)",
+        ),
+    ] {
+        let source = kernel_calling_pick(top_level, before);
+        assert_gpu_wgsl_valid(&source);
+        assert_gpu_runs_with_output(&source, "0 6");
+    }
+}
+
+/// A function or a lambda declared in the kernel's own body runs as one
+/// declared around it does, and one the kernel never calls adds nothing to it.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn kernel_runs_a_function_its_own_body_declares() {
+    for declared in [
+        "fn pick(at int) int\n            return at * 2",
+        "let pick = fn(at int) int: at * 2",
+        "let pick = fn(at int) int: at * 2\n        let _unused = fn(at int) int: at + i",
+        "fn twice(x int) int\n            return x * 2\n        let pick = fn(at int) int: twice(at)",
+    ] {
+        let source = format!(
+            "
+use system.collections.array
+
+fn main()
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        {declared}
+        out[i] = pick(i)
+    let h = out
+    println(f'{{h[0]}} {{h[3]}}')
+"
+        );
+        assert_gpu_wgsl_valid(&source);
+        assert_gpu_runs_with_output(&source, "0 6");
+    }
+}
+
+/// NEGATIVE: a lambda a kernel declares that reads the kernel's own binding
+/// captures it.
+#[test]
+fn kernel_cannot_call_a_lambda_capturing_its_loop_variable() {
+    let source = "
+use system.collections.array
+
+fn main()
+    gpu var out = Array<int, 4>()
+    forall i in 0..4
+        let pick = fn(at int) int: at + i
+        out[i] = pick(1)
+";
+    let refusal = assert_refused_at(source, "MER_TAR_002", "out[i] = pick(1)");
+    assert!(
+        refusal.message.contains("'pick' reads 'i'"),
+        "{}",
+        refusal.message
+    );
+}
+
+/// A `gpu fn` calls a lambda its own body binds.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn gpu_fn_runs_a_lambda_its_body_binds() {
+    let source = "
+use system.gpu
+use system.collections.array
+
+gpu fn doubled(src Array<f32, 4>, dst out Array<f32, 4>)
+    let twice = fn(x f32) f32: x * 2.0
+    let i = kernel.global_idx.x
+    dst[i] = twice(src[i])
+
+fn main()
+    gpu let a = [1.0, 2.0, 3.0, 4.0]
+    gpu var b = Array<f32, 4>()
+    doubled(a, out b).launch(Dim3(4, 1, 1), Dim3(1, 1, 1))
+    let h = b
+    println(f'{h[0]} {h[3]}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "2.0 8.0");
+}
+
+/// One lambda called from two kernels, from host code, and handed on as a
+/// value gives one answer everywhere; so does one a script's top-level code
+/// binds.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn kernels_and_the_host_run_one_lambda() {
+    let body = "let twice = fn(x int) int: x * 2
+gpu var first = Array<int, 4>()
+forall i in 0..4
+    first[i] = twice(i)
+gpu var second = Array<int, 4>()
+forall i in 0..4
+    second[i] = twice(i + 1)
+let a = first
+let b = second
+println(f'{a[3]} {b[3]} {twice(5)} {apply(twice, 7)}')";
+    let apply = "fn apply(f fn(x int) int, x int) int\n    return f(x)\n";
+    let in_main = body
+        .lines()
+        .map(|line| format!("    {line}\n"))
+        .collect::<String>();
+    let program = format!("use system.collections.array\n\n{apply}\nfn main()\n{in_main}");
+    let script = format!("use system.collections.array\n\n{apply}\n{body}\n");
+    assert_gpu_wgsl_valid(&program);
+    for source in [program, script] {
+        assert_gpu_runs_with_output(&source, "6 8 10 14");
+    }
+}
+
+/// The host runs a lambda a kernel also calls, and the lambdas its body
+/// binds, as it runs any other.
+#[test]
+fn host_runs_a_lambda_a_kernel_also_calls() {
+    let source = "
+use system.collections.array
+
+fn launch(go bool)
+    let twice = fn(x int) int
+        let add = fn(a int, b int) int: a + b
+        return add(x, x)
+    if go
+        gpu var out = Array<int, 4>()
+        forall i in 0..4
+            out[i] = twice(i)
+    var total = 0
+    for i in 0..4
+        total += twice(i)
+    println(f'{total} {twice(total)}')
+
+fn main()
+    launch(false)
+";
+    assert_runs_with_output(source, "12 24");
+}
+
+/// A lambda writing an `out` parameter, one returning nothing, one reading a
+/// buffer the kernel hands it whole, and one named in its call's arguments.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn kernel_runs_a_lambda_with_out_buffer_and_named_arguments() {
+    let source = "
+use system.collections.array
+
+fn main()
+    let bump = fn(x out int, by int)
+        x = x + by
+    let left = fn(xs Array<int, 4>, at int) int: xs[at] * 2
+    let less = fn(a int, b int) int: a - b
+    gpu let src = [1, 2, 3, 4]
+    gpu var dst = Array<int, 4>()
+    forall i in 0..4
+        var k = left(src, i)
+        bump(out k, 10)
+        dst[i] = less(b: 1, a: k)
+    let h = dst
+    println(f'{h[0]} {h[3]}')
+";
+    assert_gpu_wgsl_valid(source);
+    assert_gpu_runs_with_output(source, "11 17");
+}
+
+/// NEGATIVE: the reads a lambda makes of a buffer the kernel also writes are
+/// held to the race rule as a named function's are.
+#[test]
+fn kernel_reads_through_a_lambda_are_held_to_the_race_rule() {
+    let source = "
+use system.collections.array
+
+fn main()
+    let left = fn(xs Array<int, 4>, at int) int: xs[at - 1]
+    gpu var xs = [1, 2, 3, 4]
+    forall i in 1..4
+        xs[i] = left(xs, i)
+";
+    let named = source
+        .replace(
+            "    let left = fn(xs Array<int, 4>, at int) int: xs[at - 1]\n",
+            "",
+        )
+        .replace(
+            "fn main()",
+            "fn left(xs Array<int, 4>, at int) int: xs[at - 1]\n\nfn main()",
+        );
+    let refusal = |source: &str| {
+        let refused = miri_check_json(source).diagnostics;
+        refused
+            .into_iter()
+            .map(|d| (d.code, d.message))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(refusal(source), refusal(&named));
+    assert!(!refusal(source).is_empty(), "the race is refused");
+}
+
+/// NEGATIVE: a lambda reading a local of the body binding it is refused at
+/// the kernel's call, with the repair of passing the value as a parameter;
+/// so is one calling another that does, and one calling a `var`.
+#[test]
+fn kernel_cannot_call_a_lambda_capturing_a_local() {
+    for (before, reads, help) in [
+        (
+            "let by = 2\nlet pick = fn(at int) int: at * by",
+            "'pick' reads 'by'",
+            "pass 'by' to 'pick' as a parameter, and hand it the value at the call",
+        ),
+        (
+            "let by = 2\nlet grow = fn(x int) int: x * by\nlet pick = fn(at int) int: grow(at)",
+            "'pick' uses 'grow', which reads 'by'",
+            "pass 'by' to 'grow' as a parameter, and hand it the value at the call",
+        ),
+        (
+            "var grow = fn(x int) int: x * 2\nlet pick = fn(at int) int: grow(at)",
+            "'pick' reads 'grow'",
+            "declare 'grow' with `let`, or as a function",
+        ),
+    ] {
+        let source = kernel_calling_pick("", before);
+        let refusal = assert_refused_at(&source, "MER_TAR_002", "out[i] = pick(i)");
+        assert!(refusal.message.contains(reads), "{}", refusal.message);
+        assert_eq!(refusal.help.as_deref(), Some(help));
+    }
+}
+
+/// NEGATIVE: what a lambda's body does is judged as a named function's body
+/// is: one that prints, and one whose types no device holds.
+#[test]
+fn kernel_cannot_call_a_lambda_doing_what_no_kernel_can() {
+    let printing = kernel_calling_pick(
+        "",
+        "let pick = fn(at int) int\n    println('at')\n    return at",
+    );
+    assert_refused_at(&printing, "MER_TAR_008", "out[i] = pick(i)");
+    let text = kernel_calling_pick("", "let pick = fn(at int) String: 'a'");
+    assert_refused_at(&text, "MER_TAR_008", "out[i] = pick(i)");
+}
+
+/// A function a body declares reads a `const` of the body around it as the
+/// value it stands for, which captures nothing.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn kernel_runs_a_nested_function_reading_a_const_of_the_body_around_it() {
+    let source = kernel_calling_pick(
+        "",
+        "const BY = 2\nconst ADDED = [0, 1, 2, 3]\nfn pick(at int) int\n    return ADDED[at] + at * BY",
+    );
+    assert_gpu_wgsl_valid(&source);
+    assert_gpu_runs_with_output(&source, "0 9");
+}
+
+/// A function and a lambda declared in a body compiled once per instantiation
+/// each run at the value and the type that copy is compiled at, on the device
+/// and on the host.
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn kernel_runs_a_function_of_a_generic_body_at_each_instantiation() {
+    for declared in [
+        "let add = fn(at int) int: at + Size",
+        "fn add(at int) int\n            return at + Size",
+    ] {
+        let source = format!(
+            "
+use system.collections.array
+
+class Shift<Size>
+    fn go() int
+        {declared}
+        gpu var out = Array<int, 4>()
+        forall i in 0..4
+            out[i] = add(i)
+        let h = out
+        return h[1] * 100 + add(1)
+
+fn main()
+    let a = Shift<3>()
+    let b = Shift<7>()
+    println(f'{{a.go()}} {{b.go()}}')
+"
+        );
+        assert_gpu_runs_with_output(&source, "404 808");
+    }
+}
+
+/// The web bundle's kernel defines the lambda's helper, under a name of its
+/// own, beside the top-level function of its name, and validates.
+#[test]
+fn web_bundle_kernel_defines_the_lambda_it_calls() {
+    let source = kernel_calling_pick(
+        "fn pick(at int) int: at",
+        "let pick = fn(at int) int: at * 2",
+    );
+    let bundle = super::bundle_validation::build_bundle_to_tempdir(&source);
+    let manifest = super::bundle_validation::read_manifest(&bundle);
+    let kernels = manifest["seed"].as_array().expect("seed is an array");
+    assert!(!kernels.is_empty(), "the bundle seeds the kernel");
+    for kernel in kernels {
+        let wgsl = kernel["wgsl"].as_str().expect("wgsl is a string");
+        assert!(wgsl.contains("_pick("), "{wgsl}");
+        assert!(!wgsl.contains("fn pick("), "{wgsl}");
+        super::bundle_validation::validate_wgsl(wgsl);
+    }
+}
+
+/// A function whose `forall` runs on the host becomes a kernel once it is
+/// handed device buffers, and the functions and lambdas its body declares run
+/// in that kernel. `declared` binds `pick`, which the loop calls.
+fn launched_over_device_buffers(declared: &str, residency: &str) -> String {
+    format!(
+        "
+use system.collections.array
+
+fn run(src Array<int, 4>, dst out Array<int, 4>)
+    {declared}
+    forall i in 0..4
+        dst[i] = pick(src[i])
+
+fn main()
+    {residency}let a = [1, 2, 3, 4]
+    {residency}var b = Array<int, 4>()
+    run(a, out b)
+    let h = b
+    println(f'{{h[0]}} {{h[3]}}')
+"
+    )
+}
+
+#[test]
+#[cfg_attr(
+    not(feature = "gpu_hardware"),
+    ignore = "requires a real GPU; runs on the macos-14 hardware job"
+)]
+fn a_loop_handed_device_buffers_runs_the_functions_its_body_declares() {
+    for declared in [
+        "let pick = fn(x int) int: x * 2",
+        "fn pick(x int) int\n        return x * 2",
+    ] {
+        assert_gpu_runs_with_output(&launched_over_device_buffers(declared, "gpu "), "2 8");
+    }
+}
+
+/// A loop over host arrays may call any function value, and the same loop
+/// handed device buffers is refused as a kernel written so is.
+#[test]
+fn a_loop_handed_device_buffers_is_refused_what_no_kernel_can_call() {
+    for (declared, output, message) in [
+        (
+            "let by = 2\n    let pick = fn(x int) int: x * by",
+            "2 8",
+            "'pick' reads 'by' from the body declaring it",
+        ),
+        (
+            "var pick = fn(x int) int: x * 2",
+            "2 8",
+            "a kernel cannot call through 'var pick'",
+        ),
+        (
+            "fn pick(x int) int\n        if x < 2\n            return x\n        return pick(x - 1) + 1",
+            "1 4",
+            "recursion is not allowed in GPU code",
+        ),
+    ] {
+        let on_host = launched_over_device_buffers(declared, "");
+        assert_runs_with_output(&on_host, output);
+        let on_device = launched_over_device_buffers(declared, "gpu ");
+        assert_build_error(&on_device, message);
     }
 }
 
@@ -2594,7 +3135,7 @@ use system.collections.array
 
 {free}
 fn main()
-    let down = fn(at int) f32: 2.0
+    var down = fn(at int) f32: 2.0
     fn helper(at int) f32
         return down(at)
     gpu var out = Array<f32, 4>()

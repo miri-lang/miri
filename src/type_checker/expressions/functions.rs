@@ -66,6 +66,8 @@ impl TypeChecker {
             body,
             ..
         } = lambda;
+        let bound_to = (context.let_bound_lambda.take())
+            .and_then(|(literal, name)| (literal == expr_id).then_some(name));
         let body_scope = context.enter_capturing_body();
         self.closure_scopes.insert(expr_id, body_scope);
 
@@ -99,6 +101,10 @@ impl TypeChecker {
         context.returns_written_self = outer_returns_self;
         context.loop_depth = old_loop_depth;
         context.gpu_for_depth = old_gpu_for_depth;
+        if let Some(name) = bound_to {
+            let declared = self.declared_in_module(&name, Some(expr_id));
+            self.record_bound_lambda(declared, &lambda.params, body, context);
+        }
         context.exit_capturing_body();
 
         make_type(TypeKind::Function(Box::new(FunctionTypeData {

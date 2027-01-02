@@ -414,7 +414,7 @@ pub(crate) fn global_function_symbol(
         let exported = ctx.type_checker.runtime_name(expr.id).unwrap_or(name);
         return Ok(Symbol::runtime(ctx.declared_runtime(exported, expr.span)?));
     }
-    Ok(Symbol::declared(ctx.declared_callee(expr, name)?))
+    Ok(ctx.function_symbol(ctx.declared_callee(expr, name)?))
 }
 
 /// The refusal for reading a module-level binding that has no compile-time

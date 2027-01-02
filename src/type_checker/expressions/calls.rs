@@ -58,11 +58,13 @@ use crate::diagnostics::RepairRequest;
 use crate::error::syntax::Span;
 use crate::type_checker::binding_refinement::PlaceUse;
 use crate::type_checker::call_instantiation::{type_arguments_noun, GenericCall, ParameterBound};
-use crate::type_checker::context::{resolve_method_source, Context, MethodSource, TypeDefinition};
+use crate::type_checker::context::{
+    resolve_method_source, Context, MethodSource, PassBody, TypeDefinition,
+};
 use crate::type_checker::diagnostics::spelled;
 use crate::type_checker::expressions::collections::value_spelling;
 use crate::type_checker::field_bindings::group_fields;
-use crate::type_checker::function_analysis::NestedCapture;
+use crate::type_checker::function_analysis::{DeviceRefusal, FunctionValueHolder, NestedCapture};
 use crate::type_checker::instantiation_limits::instantiation_argument;
 use crate::type_checker::instantiation_requirements::{free_function_owner, GenericBodyId};
 use crate::type_checker::launch_rules::called_kernel;
@@ -247,6 +249,8 @@ impl TypeChecker {
 
         if context.in_gpu_function && callable {
             self.check_gpu_call_types(func, &positional_args, call_id, context);
+        } else if callable && context.enclosing_pass_body() == Some(PassBody::Forall) {
+            self.note_launched_callee(func, call_id, context);
         }
         self.record_elements_cloned(&result_type, span, context);
 
@@ -1536,8 +1540,8 @@ impl TypeChecker {
         call_id: usize,
         context: &Context,
     ) {
-        if let Some(held) = called_function_value(func, context) {
-            self.refuse_device_call_of_function_value(held, func.span);
+        if let Some((name, holder)) = uncallable_function_value(func, context) {
+            self.refuse_device_call_of_function_value(name, holder, func.span);
             return;
         }
         let Some((func_name, func_data)) = self.device_callee_signature(func, context) else {
@@ -1565,22 +1569,79 @@ impl TypeChecker {
 
         // The bodies the call runs (host-only calls, recursion) are judged
         // once every body is checked: the callee may be declared later.
-        let callee = DeviceCallee::new(func, self.current_source());
+        let callee = DeviceCallee::new(func, self.current_source(), None);
         self.device_callees.insert(call_id, callee);
     }
 
-    /// Refuses a call device code makes at `span` of the function value the
-    /// binding `held` holds: its code and what it captured are the host's.
-    fn refuse_device_call_of_function_value(&mut self, held: &str, span: Span) {
-        self.report_error_with_help(
-            DiagnosticCode::TarGpuCodeRestriction,
-            format!(
-                "'{held}' is a binding holding a function value, and device code calls only \
-                 declared functions: the value is not on the device"
-            ),
-            span,
-            declare_at_top_level_help(held),
-        );
+    /// Refuses a call device code makes at `span` through the function value
+    /// the binding `name` holds as `holder` says: the function it runs is
+    /// known only once the program runs, and a kernel is compiled with every
+    /// function it calls.
+    fn refuse_device_call_of_function_value(
+        &mut self,
+        name: &str,
+        holder: FunctionValueHolder,
+        span: Span,
+    ) {
+        let DeviceRefusal {
+            code,
+            message,
+            help,
+        } = DeviceRefusal::of_function_value(name, holder);
+        self.report_error_with_help(code, message, span, help.unwrap_or_default());
+    }
+
+    /// Notes the call `call_id` the `forall` body being checked, which runs
+    /// on the host, makes of `func`. Handed a device buffer, the function
+    /// holding the loop is compiled once more with the loop as a kernel, which
+    /// calls `func` on the device: what a kernel's call is refused for is kept
+    /// for that copy, where there is one
+    /// ([`FunctionAnalysis::launch_refusals`]).
+    ///
+    /// [`FunctionAnalysis::launch_refusals`]: crate::type_checker::function_analysis::FunctionAnalysis::launch_refusals
+    fn note_launched_callee(&mut self, func: &Expression, call_id: usize, context: &Context) {
+        let (None, Some(launcher)) = (&context.current_class, &context.current_function) else {
+            return;
+        };
+        if let Some((name, holder)) = uncallable_function_value(func, context) {
+            let refusal = DeviceRefusal::of_function_value(name, holder);
+            (self.fn_analysis.launch_refusals).insert(func.id, refusal);
+            return;
+        }
+        let Some((_, signature)) = self.device_callee_signature(func, context) else {
+            return;
+        };
+        if !self.crosses_device_call(&signature, context) {
+            return;
+        }
+        let launcher = self.declared_here(launcher);
+        let callee = DeviceCallee::new(func, self.current_source(), Some(launcher));
+        self.device_callees.insert(call_id, callee);
+    }
+
+    /// Whether every value a call of a function of the signature `signature`
+    /// passes and returns is one device code holds or a buffer it reads, and
+    /// the function declares no type parameter.
+    fn crosses_device_call(
+        &mut self,
+        signature: &crate::ast::types::FunctionTypeData,
+        context: &Context,
+    ) -> bool {
+        let is_generic = (signature.generics.as_ref()).is_some_and(|generics| !generics.is_empty());
+        let crosses_back = match &signature.return_type {
+            None => true,
+            Some(written) => {
+                let ty = self.gpu_callee_type(written, None, context);
+                matches!(ty.kind, TypeKind::Void) || self.is_gpu_call_value(&ty.kind)
+            }
+        };
+        !is_generic
+            && crosses_back
+            && signature.params.iter().all(|param| {
+                let ty = self.gpu_callee_type(&param.typ, None, context);
+                self.is_gpu_call_value(&ty.kind)
+                    || crate::type_checker::utils::is_gpu_buffer_type(&ty.kind)
+            })
     }
 
     /// How a refusal names the callee `func` device code calls, with the
@@ -4329,12 +4390,15 @@ fn called_function_value<'e>(func: &'e Expression, context: &Context) -> Option<
     (context.resolve_info(name)?.holds_function_value()).then_some(name.as_str())
 }
 
-/// The repair for device code reaching the function value the binding `held`
-/// holds.
-fn declare_at_top_level_help(held: &str) -> String {
-    format!(
-        "declare '{held}' as a function at the top level of the module, where device code can call it"
-    )
+/// The name of the binding the callee `func` calls a function value through
+/// and how it holds the value, when it is one no kernel can call through.
+fn uncallable_function_value<'e>(
+    func: &'e Expression,
+    context: &Context,
+) -> Option<(&'e str, FunctionValueHolder)> {
+    let name = called_function_value(func, context)?;
+    let holder = FunctionValueHolder::of(context.resolve_info(name)?)?;
+    Some((name, holder))
 }
 
 /// The message and the repair refusing device code's call to the callee
@@ -4357,10 +4421,11 @@ fn nested_capture_refusal(
         "{reader} '{read}' from the body declaring it, and device code cannot call a function \
          that captures a binding: the bindings of that body are not on the device"
     );
-    let help = if captured.is_function {
-        declare_at_top_level_help(read)
-    } else {
-        format!("pass '{read}' to '{holder}' as a parameter, and hand it the value at the call")
+    let help = match captured.function_value {
+        Some(value) => value.repair(read),
+        None => {
+            format!("pass '{read}' to '{holder}' as a parameter, and hand it the value at the call")
+        }
     };
     (message, help)
 }

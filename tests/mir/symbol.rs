@@ -111,11 +111,17 @@ fn a_nested_function_names_its_declaration() {
 /// The function `name` the statement `statement` declares in a body of
 /// `module`.
 fn declared_in_body(module: ModuleId, name: &str, statement: usize) -> Symbol {
-    Symbol::declared(&DeclaredFunction {
+    declared_in_body_at(module, name, statement, &[])
+}
+
+/// The same, where that body is lowered at the types `context`.
+fn declared_in_body_at(module: ModuleId, name: &str, statement: usize, context: &[Type]) -> Symbol {
+    let function = DeclaredFunction {
         module,
         name: name.to_string(),
         nested: Some(statement),
-    })
+    };
+    Symbol::declared(&function, context)
 }
 
 #[test]
@@ -128,13 +134,24 @@ fn a_function_a_body_declares_names_its_declaring_statement() {
     assert_eq!(imported.link_name(), "miri$local$shapes.$decl12.half");
 }
 
+/// A body lowered once per instantiation has a function it declares lowered
+/// with each, under a name of its own.
+#[test]
+fn a_function_a_body_declares_is_named_by_the_types_the_body_is_lowered_at() {
+    let at = |kind| declared_in_body_at(ModuleId::Program, "half", 12, &[ty(kind)]);
+    assert_eq!(at(TypeKind::Int).link_name(), "miri.$decl12.half$int");
+    assert_eq!(at(TypeKind::Int).wgsl_name(), "m__n12_half__int");
+    assert_ne!(at(TypeKind::Int), at(TypeKind::F32));
+}
+
 #[test]
 fn a_function_a_body_declares_is_not_the_top_level_function_of_its_name() {
-    let top_level = Symbol::declared(&DeclaredFunction {
+    let top_level = DeclaredFunction {
         module: ModuleId::Program,
         name: "half".to_string(),
         nested: None,
-    });
+    };
+    let top_level = Symbol::declared(&top_level, &[]);
     assert_eq!(
         top_level,
         Symbol::declared_function(&ModuleId::Program, "half")

@@ -20,7 +20,7 @@
 //! are kept as real captures. Unused ones are pruned.
 
 use crate::ast::common::{FunctionProperties, Parameter};
-use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::expression::{Expression, ExpressionKind, LambdaData};
 use crate::ast::statement::Statement;
 use crate::ast::types::{Type, TypeKind};
 use crate::error::lowering::LoweringError;
@@ -36,6 +36,7 @@ use crate::mir::{
 };
 
 use crate::mir::lowering::context::{LoweringContext, NameBinding};
+use crate::mir::lowering::expression::function_reference::lower_function_closure;
 use crate::mir::lowering::expression::identifier_expr::lower_self_reference_value;
 use crate::mir::lowering::expression::unshare::ElementPath;
 use crate::mir::lowering::helpers::lower_body_as_return;
@@ -43,8 +44,9 @@ use crate::mir::lowering::kept_parameters::{
     record_and_bind_value_parameters, value_convention_in, without_positions, KeptParameterBindings,
 };
 use crate::mir::lowering::requests::LoweringRequests;
-use crate::mir::lowering::resolve_execution_model;
 use crate::mir::lowering::written_parameters::copy_written_parameters;
+use crate::mir::lowering::{lower_nested_function, resolve_execution_model, FunctionSource};
+use crate::type_checker::DeclaredFunction;
 use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 
@@ -116,6 +118,11 @@ pub(crate) fn lower_lambda_expr(
     let ExpressionKind::Lambda(lambda) = &expr.node else {
         unreachable!()
     };
+    if let Some(function) = ctx.type_checker.device_nested_function(expr.id) {
+        lower_lambda_itself(ctx, function, (expr, lambda))?;
+        let ty = ctx.resolved_type(expr);
+        return lower_function_closure(ctx, expr, function, &ty, dest);
+    }
     let closure = ClosureSource {
         expr: Some(expr),
         symbol: ctx.closure_symbol(ClosureKind::Lambda, expr.id),
@@ -129,6 +136,29 @@ pub(crate) fn lower_lambda_expr(
         span: expr.span,
     };
     lower_closure(ctx, &closure, dest)
+}
+
+/// Lowers the lambda `literal`, which a `let` binds and device code calls
+/// through that binding, as `function`, a function of its own, as a function a
+/// body declares and device code calls is lowered
+/// ([`lower_nested_function`]). The type checker admitted it only because it
+/// captures nothing.
+pub(crate) fn lower_lambda_itself(
+    ctx: &mut LoweringContext,
+    function: &DeclaredFunction,
+    (literal, lambda): (&Expression, &LambdaData),
+) -> Result<(), LoweringError> {
+    let source = FunctionSource {
+        declaration: literal.id,
+        name: &function.name,
+        params: &lambda.params,
+        body: Some(&lambda.body),
+        properties: &lambda.properties,
+        span: literal.span,
+    };
+    let ty = ctx.resolved_type(literal);
+    let return_type = closure_return_type(ctx, lambda.return_type.as_deref(), &ty, literal.span);
+    lower_nested_function(ctx, function, source, return_type)
 }
 
 /// The argument positions every call reaching the lambda literal `literal`
@@ -253,6 +283,23 @@ fn inferred_return_type(ty: &Type, ctx: &LoweringContext) -> Option<Type> {
         .map(|return_type| ctx.declared_type(return_type))
 }
 
+/// The type a closure of type `ty`, whose declaration at `span` writes the
+/// return type `written`, returns. An unannotated lambda returns what the
+/// checker inferred from its body, which is the return type of the function
+/// type its value is recorded at: lowered as `void` instead, it would disagree
+/// with every call of it.
+fn closure_return_type(
+    ctx: &LoweringContext,
+    written: Option<&Expression>,
+    ty: &Type,
+    span: Span,
+) -> Type {
+    match written {
+        Some(written) => ctx.declared_type(written),
+        None => inferred_return_type(ty, ctx).unwrap_or_else(|| Type::new(TypeKind::Void, span)),
+    }
+}
+
 /// Lower the closure's body, returning it with the requests it makes and the
 /// captures it keeps.
 fn lower_closure_body(
@@ -260,14 +307,7 @@ fn lower_closure_body(
     closure: &ClosureSource,
 ) -> Result<(Body, LoweringRequests, Vec<CapturedVar>), LoweringError> {
     let span = closure.span;
-    // An unannotated lambda returns what the checker inferred from its body,
-    // which is the return type of the function type its value is recorded at:
-    // lowered as `void` instead, it would disagree with every call of it.
-    let ret_ty = match closure.return_type {
-        Some(ret_expr) => ctx.declared_type(ret_expr),
-        None => inferred_return_type(&closure.ty, ctx)
-            .unwrap_or_else(|| Type::new(TypeKind::Void, span)),
-    };
+    let ret_ty = closure_return_type(ctx, closure.return_type, &closure.ty, span);
     let mut lambda_ctx = closure_context(ctx, closure, &ret_ty);
 
     let tentative_captures = declare_tentative_captures(ctx, &mut lambda_ctx, closure);
@@ -359,17 +399,7 @@ fn closure_context<'a>(
     // A closure inside an instantiated generic body is part of that
     // instantiation: its types, and the symbols of closures nested in it, are
     // read at the enclosing body's type arguments.
-    lambda_ctx.generic_subs = ctx.generic_subs.clone();
-    // Inside a trait default it reads `Self` as the class the default is
-    // lowered for, as the enclosing body does.
-    lambda_ctx.inherit_self_type(ctx);
-    // It leaves open exactly what the enclosing body leaves open, and lays
-    // out a value of an open parameter as that body does: the signature the
-    // enclosing body declares the closure at, `fn() U?`, is read against the
-    // same parameters the lambda's own body is.
-    lambda_ctx.body.generics.type_params = ctx.body.generics.type_params.clone();
-    lambda_ctx.body.generics.open_params = ctx.body.generics.open_params.clone();
-    lambda_ctx.body.generics.bound_params = ctx.body.generics.bound_params.clone();
+    lambda_ctx.inherit_instantiation(ctx);
 
     // Local 1: env_ptr (implicit first parameter — pointer to the closure struct payload).
     // We use push_param so it does NOT emit StorageLive.

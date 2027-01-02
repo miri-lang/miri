@@ -796,6 +796,8 @@ fn build_kernel_body_nd(
         span,
     )?;
 
+    // The functions the kernel declares are lowered beside it.
+    parent.lambda_bodies.append(&mut ctx.lambda_bodies);
     let mut kernel = ctx.body;
     resolve_tuple_elements(&mut kernel, &tuples);
     refuse_buffer_copies(&kernel, &buffer_captures)?;

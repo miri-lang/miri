@@ -45,7 +45,7 @@ use crate::mir::lowering::kept_parameters::{
 use crate::mir::lowering::runtime_writes::{own_forwarded_argument, RuntimeCallee};
 use crate::mir::place_type::PlaceTypes;
 use crate::type_checker::escape_analysis::FunctionValue;
-use crate::type_checker::CalleeKind;
+use crate::type_checker::{CalleeKind, DeclaredFunction};
 
 /// Lower `name` as a function value when it names a global function, returning
 /// `None` when it names anything else so the caller falls back to its ordinary
@@ -178,6 +178,24 @@ pub(crate) fn try_lower_module_member_reference(
     let func_data = func_data.clone();
     let target = Symbol::declared_function(&declared.module, &declared.name);
     lower_function_reference(ctx, member, name, &target, &fn_ty, &func_data, dest).map(Some)
+}
+
+/// The closure of type `ty` the lambda `literal` is as a value, when device
+/// code calls it and it is lowered as `function`, a function of its own: a
+/// closure over a thunk forwarding to it, as the function's name read as a
+/// value is.
+pub(crate) fn lower_function_closure(
+    ctx: &mut LoweringContext,
+    literal: &Expression,
+    function: &DeclaredFunction,
+    ty: &Type,
+    dest: Option<Place>,
+) -> Result<Operand, LoweringError> {
+    let TypeKind::Function(func_data) = &ty.kind else {
+        return Err(LoweringError::type_not_found(literal.id, literal.span));
+    };
+    let target = ctx.function_symbol(function);
+    lower_function_reference(ctx, literal, literal, &target, ty, func_data, dest)
 }
 
 /// Build the closure value and register the thunk body it points at.

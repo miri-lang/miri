@@ -70,12 +70,14 @@ use crate::ast::type_arguments::TypeArgument;
 use crate::ast::types::{Type, TypeKind, SELF_TYPE_NAME, TUPLE_TYPE_NAME};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::lowering::LoweringError;
+use crate::error::syntax::Span;
+use crate::mir::lambda::LambdaInfo;
 use crate::mir::{
     BinOp, Body, Constant, Discriminant, ExecutionModel, LocalDecl, Operand, Place, Rvalue,
     StatementKind as MirStatementKind, StorageClass, Terminator, TerminatorKind,
 };
 use crate::type_checker::context::GenericDefinition;
-use crate::type_checker::TypeChecker;
+use crate::type_checker::{DeclaredFunction, TypeChecker};
 pub use requests::{Lowered, LoweringRequests};
 use std::collections::HashMap;
 
@@ -216,33 +218,70 @@ fn lower_function_body(
     let mut ctx = LoweringContext::new(body, tc, is_release);
     ctx.use_compilation_ids(compilation_ids);
     ctx.read_source_of(ast_func)?;
-    lower_declared_body(ctx, (ast_func, decl), ret_ty, inject_allocator)
+    // Populate generic type parameter names so that `Body::holds_counted` can
+    // distinguish unresolved generic placeholders from concrete user types.
+    ctx.body.generics.type_params = collect_type_params(decl, tc);
+    ctx.body.generics.open_params = ctx.body.generics.type_params.clone();
+    let source = FunctionSource::of(decl, ast_func);
+    lower_declared_body(ctx, source, ret_ty, inject_allocator)
 }
 
-/// Lower the function `ast_func` declares in the body `parent` is lowering
-/// as a function of its own, exactly as a top-level function is lowered: the
-/// body device code reaches, which every body calls directly, with no
-/// closure over it. It returns the type it states, or nothing; no top-level
-/// function of its name says otherwise. The functions its body declares and
-/// reads are lowered the same way in turn
-/// ([`LoweringContext::lowers_nested_function_itself`]).
+/// A function as its body is lowered from: the one a statement declares, or
+/// the lambda literal a `let` binds to a name.
+#[derive(Clone, Copy)]
+pub(crate) struct FunctionSource<'a> {
+    /// The id of the statement or the literal.
+    pub(crate) declaration: usize,
+    pub(crate) name: &'a str,
+    pub(crate) params: &'a [crate::ast::common::Parameter],
+    pub(crate) body: Option<&'a Statement>,
+    pub(crate) properties: &'a crate::ast::common::FunctionProperties,
+    pub(crate) span: Span,
+}
+
+impl<'a> FunctionSource<'a> {
+    /// The function `decl`, which `statement` declares.
+    pub(crate) fn of(decl: &'a FunctionDeclarationData, statement: &Statement) -> Self {
+        Self {
+            declaration: statement.id,
+            name: &decl.name,
+            params: &decl.params,
+            body: decl.body.as_deref(),
+            properties: &decl.properties,
+            span: statement.span,
+        }
+    }
+}
+
+/// Lower `function`, which the body `parent` is lowering declares as
+/// `source`, as a function of its own returning `return_type`, exactly as a
+/// top-level function is lowered, and keep it beside that body: the one body
+/// device code reaches, which every body calls directly. The type checker
+/// admitted it only because it captures nothing, so it takes exactly the
+/// parameters it declares. The functions its body declares and reads are
+/// lowered the same way in turn ([`LoweringContext::lowers_device_code`]).
 pub(crate) fn lower_nested_function(
-    parent: &LoweringContext,
-    ast_func: &Statement,
-) -> Result<Lowered, LoweringError> {
-    let decl = function_declaration(ast_func)?;
-    let tc = parent.type_checker;
-    let ret_ty = match decl.return_type.as_deref() {
-        Some(written) => resolve_declared_annotation(tc, written),
-        None => Type::new(TypeKind::Void, ast_func.span),
-    };
-    let execution_model = resolve_execution_model(&decl.properties);
-    let body = Body::new(decl.params.len(), ast_func.span, execution_model);
-    let mut ctx = LoweringContext::new(body, tc, parent.is_release);
+    parent: &mut LoweringContext,
+    function: &DeclaredFunction,
+    source: FunctionSource<'_>,
+    return_type: Type,
+) -> Result<(), LoweringError> {
+    let execution_model = resolve_execution_model(source.properties);
+    let body = Body::new(source.params.len(), source.span, execution_model);
+    let mut ctx = LoweringContext::new(body, parent.type_checker, parent.is_release);
     ctx.use_compilation_ids(parent.compilation_ids.clone());
     ctx.read_source_like(parent);
-    ctx.lowers_nested_function_itself = true;
-    lower_declared_body(ctx, (ast_func, decl), ret_ty, true)
+    ctx.inherit_instantiation(parent);
+    ctx.lowers_device_code = true;
+    let lowered = lower_declared_body(ctx, source, return_type, true)?;
+    parent.lambda_bodies.push(LambdaInfo {
+        symbol: parent.function_symbol(function),
+        body: lowered.body,
+        requests: lowered.requests,
+        captures: Vec::new(),
+    });
+    parent.lambda_bodies.extend(lowered.lambdas);
+    Ok(())
 }
 
 /// The declaration `ast_func` makes, which every caller here hands a
@@ -257,31 +296,31 @@ fn function_declaration(ast_func: &Statement) -> Result<&FunctionDeclarationData
     Ok(decl)
 }
 
-/// Lower `decl`, the declaration `ast_func` makes, into `ctx`, set up for
-/// it with its source: its parameters, the allocator when
+/// Lower `source` into `ctx`, set up for it with its source file and the
+/// type parameters it reads: its parameters, the allocator when
 /// `inject_allocator` asks for it, and its body returning `ret_ty`.
 fn lower_declared_body(
     mut ctx: LoweringContext,
-    (ast_func, decl): (&Statement, &FunctionDeclarationData),
+    source: FunctionSource<'_>,
     ret_ty: Type,
     inject_allocator: bool,
 ) -> Result<Lowered, LoweringError> {
-    let tc = ctx.type_checker;
-    let params = &decl.params;
-
-    // Populate generic type parameter names so that `Body::holds_counted` can
-    // distinguish unresolved generic placeholders from concrete user types.
-    ctx.body.generics.type_params = collect_type_params(decl, tc);
-    ctx.body.generics.open_params = ctx.body.generics.type_params.clone();
+    let FunctionSource {
+        declaration,
+        name,
+        params,
+        body,
+        span,
+        ..
+    } = source;
 
     // _0: Return value
-    ctx.body
-        .new_local(LocalDecl::new(ret_ty.clone(), ast_func.span));
+    ctx.body.new_local(LocalDecl::new(ret_ty.clone(), span));
 
     // Lower parameters and record out-param flags.
     ctx.body.signature.out_params = params.iter().map(|p| p.is_out).collect();
     for param in params.iter() {
-        let param_ty = resolve_declared_annotation(tc, &param.typ);
+        let param_ty = ctx.declared_type(&param.typ);
         ctx.push_param(param.name.clone(), param_ty, param.typ.span);
     }
     assign_gpu_param_storage_classes(&mut ctx, params.len());
@@ -290,28 +329,24 @@ fn lower_declared_body(
     // GPU kernels run device-side and have no CPU allocator, so they never carry
     // the implicit param (the WGSL backend would otherwise see an unmappable param).
     if inject_allocator && ctx.body.execution_model != ExecutionModel::GpuKernel {
-        inject_allocator_param(&mut ctx, &decl.name, ast_func.span);
+        inject_allocator_param(&mut ctx, name, span);
     }
 
-    let owned = kept_parameters::record_and_bind_kept_parameters(
-        &mut ctx,
-        ast_func.id,
-        params,
-        ast_func.span,
-    )?;
+    let owned =
+        kept_parameters::record_and_bind_kept_parameters(&mut ctx, declaration, params, span)?;
     let copies = copy_written_parameters(&mut ctx, params);
 
     // Emit guard checks for parameters with guards
-    emit_parameter_guards(&mut ctx, &decl.name, params)?;
+    emit_parameter_guards(&mut ctx, name, params)?;
 
     // Lower body with support for implicit return
-    if let Some(body_box) = &decl.body {
-        lower_body_as_return(&mut ctx, body_box, &ret_ty)?;
+    if let Some(body) = body {
+        lower_body_as_return(&mut ctx, body, &ret_ty)?;
     }
-    copies.close(&mut ctx, ast_func.span);
-    owned.close(&mut ctx, ast_func.span);
+    copies.close(&mut ctx, span);
+    owned.close(&mut ctx, span);
 
-    finalize_body(&mut ctx, ast_func.span)
+    finalize_body(&mut ctx, span)
 }
 
 /// The substitution that reads `Self` as `self_type`, the class a body is

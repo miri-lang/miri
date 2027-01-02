@@ -338,6 +338,25 @@ impl TypeChecker {
         (self.lent_mentions).record((expr_id, info), source, body);
     }
 
+    /// Records the constant `info` a body declares, which the mention `expr_id`
+    /// reads by `name` from a kernel, a closure or a nested function: that code
+    /// holds no local for it, so it reads the value it is declared with. A
+    /// function returning one literal is known by that value too, but its name
+    /// means the function.
+    fn note_outer_constant(
+        &mut self,
+        expr_id: usize,
+        name: &str,
+        info: &SymbolInfo,
+        context: &Context,
+    ) {
+        let is_outer = context.in_gpu_function || context.captured_binding(name).is_some();
+        let is_const = info.is_constant && info.declares_function.is_none();
+        if is_outer && is_const && !info.module_scope {
+            (self.fn_analysis.kernel_constants).insert(expr_id, info.clone());
+        }
+    }
+
     fn try_variable_lookup(
         &mut self,
         name: &str,
@@ -368,9 +387,7 @@ impl TypeChecker {
             }
             self.record_lent_mention(expr_id, &info, context);
             self.record_place_mention(expr_id, &info);
-            if context.in_gpu_function && info.is_constant && !info.module_scope {
-                (self.fn_analysis.kernel_constants).insert(expr_id, info.clone());
-            }
+            self.note_outer_constant(expr_id, name, &info, context);
             if !self.check_visibility(&info.visibility, &info.module) {
                 let names_a_type = matches!(info.ty.kind, TypeKind::Meta(_))
                     || self.type_table.global_type_definitions.contains_key(name);

@@ -417,16 +417,20 @@ impl Symbol {
     /// The non-generic function `function` names: one a module declares at
     /// its top level, as [`Self::declared_function`] names it, or one a body
     /// declares, told apart from every other function of its name by the
-    /// statement declaring it. The latter is the function itself, called
+    /// statement declaring it and by `context_args`, the types the body
+    /// declaring it is lowered at. The latter is the function itself, called
     /// directly, not the closure its body builds over it.
-    pub fn declared(function: &DeclaredFunction) -> Self {
+    pub fn declared<'t>(
+        function: &DeclaredFunction,
+        context_args: impl IntoIterator<Item = &'t Type>,
+    ) -> Self {
         let Some(statement) = function.nested else {
             return Self::declared_function(&function.module, &function.name);
         };
         Self::of(SymbolKind::Function {
             module: function.module.clone(),
             name: function.name.clone(),
-            args: Vec::new(),
+            args: tokens(context_args),
             nested: Some(statement),
         })
     }
