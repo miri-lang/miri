@@ -1,7 +1,6 @@
 // The same copy after a retain of the field it reads: the string is held
 // once more, by the local, until the local releases it.
 // run: verify
-// aggregates: inline
 // expect: clean
 // declare {
 // struct Record

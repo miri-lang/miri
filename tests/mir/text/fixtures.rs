@@ -38,9 +38,7 @@
 //! // }
 //! ```
 //!
-//! A fixture declaring nothing answers from empty tables. One whose header
-//! says `// aggregates: inline` answers as a program holding its structs,
-//! tuples and optionals with counted members as their own bytes.
+//! A fixture declaring nothing answers from empty tables.
 
 use std::path::{Path, PathBuf};
 
@@ -53,10 +51,10 @@ use miri::mir::optimization::insert_rc;
 use miri::mir::rc::RcClassifier;
 use miri::mir::text::{parse_program, print_literal, ProgramTables};
 use miri::mir::verify::{
-    verify_body, verify_in_bounds, verify_kernel_fitting, verify_retained_copies,
+    verify_body, verify_in_bounds, verify_kernel_fitting, verify_lent_entries,
+    verify_member_stores, verify_resource_retains, verify_retained_copies,
 };
 use miri::mir::Body;
-use miri::type_checker::value_class::CountedAggregates;
 use std::rc::Rc;
 
 /// What a fixture runs and expects.
@@ -101,15 +99,9 @@ fn declarations(text: &str) -> Option<String> {
 
 /// The tables the type checker builds for the types `text` declares.
 fn tables_of(text: &str) -> ProgramTables {
-    let is_inline = text.lines().any(|line| line == "// aggregates: inline");
-    let aggregates = if is_inline {
-        CountedAggregates::Inline
-    } else {
-        CountedAggregates::SHIPPED
-    };
     let Some(declared) = declarations(text) else {
         return ProgramTables {
-            rc_classifier: RcClassifier::new(Default::default(), aggregates),
+            rc_classifier: RcClassifier::new(Default::default()),
             resource_types: Default::default(),
         };
     };
@@ -119,10 +111,7 @@ fn tables_of(text: &str) -> ProgramTables {
         .next()
         .expect("the declarations lower");
     ProgramTables {
-        rc_classifier: RcClassifier::new(
-            Rc::new(body.rc_classifier.definitions().clone()),
-            aggregates,
-        ),
+        rc_classifier: RcClassifier::new(Rc::new(body.rc_classifier.definitions().clone())),
         resource_types: body.resource_types,
     }
 }
@@ -133,6 +122,9 @@ fn findings(bodies: &[(String, Body)]) -> Vec<String> {
         .flat_map(|(_, body)| {
             let mut found = verify_body(body, &OwnershipFacts::default());
             found.extend(verify_retained_copies(body));
+            found.extend(verify_resource_retains(body));
+            found.extend(verify_member_stores(body));
+            found.extend(verify_lent_entries(body));
             found
         })
         .map(|violation| format!("finding: {}", violation.message))
@@ -276,7 +268,7 @@ fn every_fixture_gives_what_it_expects() {
 #[test]
 fn a_malformed_fixture_is_an_error_at_its_line_and_column() {
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
+        rc_classifier: RcClassifier::new(Default::default()),
         resource_types: Default::default(),
     };
     let text = "// header\nbody \"f\" cpu args 0 {\n  let _0: int\n  bb0: {\n    return\n  }\n";

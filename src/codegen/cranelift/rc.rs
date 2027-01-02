@@ -12,12 +12,11 @@ use crate::codegen::cranelift::collection_header::{
     closure_payload_offset, count_offset, emit_count_is_immortal, header_offset, immortal_count,
 };
 use crate::codegen::cranelift::statics::StaticData;
-use crate::codegen::cranelift::structural_elements::StructuralElement;
 use crate::codegen::cranelift::translator::{
-    empty_module_ctx, CallSite, ElementShape, FunctionTranslator, LayoutCtx, ModuleCtx,
+    array_slot_size, empty_module_ctx, CallSite, ElementShape, FunctionTranslator, LayoutCtx,
+    ModuleCtx,
 };
 use crate::codegen::cranelift::value_abi::{miri_signature, Passing, Returning};
-use crate::codegen::cranelift::value_locals::uncompiled_counted_member;
 use crate::error::CodegenError;
 use crate::mir::option_layout::resolve_alias;
 use crate::mir::symbol::{Symbol, ThunkKind};
@@ -106,7 +105,8 @@ impl<'a> FunctionTranslator<'a> {
     /// MiriMap states array: 1 byte per slot — 0 empty, 2 tombstone, and an
     /// occupied slot with its high bit (0x80) set over seven bits of its key's
     /// hash.
-    /// Values are stored as pointer-sized entries (managed types are always pointers).
+    /// A value held as its bytes is released member by member where its slot
+    /// holds it, and any other one is the pointer its slot holds.
     fn emit_map_managed_values_drop_loop(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
@@ -117,7 +117,7 @@ impl<'a> FunctionTranslator<'a> {
         layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
         let ptr_type = layout_ctx.ptr_type;
-        let ptr_size = ptr_type.bytes() as i64;
+        let stride = array_slot_size(val_kind, layout_ctx);
 
         let loop_header = builder.create_block();
         builder.append_block_param(loop_header, ptr_type);
@@ -164,7 +164,7 @@ impl<'a> FunctionTranslator<'a> {
         // DecRef the value in this slot
         builder.switch_to_block(decref_block);
         builder.seal_block(decref_block);
-        let byte_offset = builder.ins().imul_imm_s(i, ptr_size);
+        let byte_offset = builder.ins().imul_imm_s(i, stride);
         let val_addr = builder.ins().iadd(values, byte_offset);
         Self::emit_slot_release(builder, ctx, (val_addr, 0), val_kind, layout_ctx)?;
         builder.ins().jump(increment_block, &[]);
@@ -182,12 +182,13 @@ impl<'a> FunctionTranslator<'a> {
         Ok(())
     }
 
-    /// Emits a loop that DecRefs each managed element in a contiguous pointer array.
+    /// Emits a loop that releases each element of a contiguous buffer: the
+    /// pointer its slot holds, or the counted members of the bytes it holds.
     ///
     /// Used when freeing a List or Array whose inner type is managed, so that the
     /// RC of each stored element is properly decremented before the container is freed.
     ///
-    /// `data` — pointer to the element buffer (pointer-sized elements assumed).
+    /// `data` — pointer to the element buffer.
     /// `len`  — number of elements.
     fn emit_managed_elements_drop_loop(
         builder: &mut FunctionBuilder,
@@ -198,7 +199,7 @@ impl<'a> FunctionTranslator<'a> {
         layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
         let ptr_type = layout_ctx.ptr_type;
-        let ptr_size = ptr_type.bytes() as i64;
+        let stride = array_slot_size(inner_kind, layout_ctx);
 
         let loop_header = builder.create_block();
         builder.append_block_param(loop_header, ptr_type);
@@ -225,7 +226,7 @@ impl<'a> FunctionTranslator<'a> {
         builder.switch_to_block(loop_body);
         builder.seal_block(loop_body); // only predecessor: loop_header
 
-        let byte_offset = builder.ins().imul_imm_s(i, ptr_size);
+        let byte_offset = builder.ins().imul_imm_s(i, stride);
         let elem_addr = builder.ins().iadd(data, byte_offset);
         Self::emit_slot_release(builder, ctx, (elem_addr, 0), inner_kind, layout_ctx)?;
 
@@ -309,8 +310,7 @@ impl<'a> FunctionTranslator<'a> {
                 let counted_payload = payload_counted.then_some(&payload);
                 Self::emit_drop_option(builder, ctx, counted_payload, ptr, header_ptr, layout_ctx)
             }
-            // miri_rt_string_free takes the payload pointer (not header) — it
-            // calls free_with_rc internally.
+            // Takes the payload pointer, not the header.
             ReleasePlan::String => Self::call_rt_string_free(builder, ctx, ptr),
             ReleasePlan::Named { name, args } => Self::emit_drop_custom(
                 builder,
@@ -324,7 +324,9 @@ impl<'a> FunctionTranslator<'a> {
             ReleasePlan::Closure => {
                 Self::emit_drop_closure(builder, ctx, ptr, header_ptr, layout_ctx)
             }
-            ReleasePlan::Inline { .. } => Err(uncompiled_counted_member()),
+            ReleasePlan::Inline { .. } => Err(CodegenError::Internal(format!(
+                "`{kind}` is freed as a block, but is held as its bytes"
+            ))),
             ReleasePlan::Block => Self::call_rt_block_free(builder, ctx, header_ptr),
         }
     }
@@ -745,7 +747,8 @@ impl<'a> FunctionTranslator<'a> {
     /// Called by `translate_collection_index_write` before the new value is stored
     /// so that overwriting an existing slot does not leak the old value.
     ///
-    /// Routing: a string, a built-in collection and a class are released
+    /// Routing: an element held as its bytes releases its counted members in
+    /// place. A string, a built-in collection and a class are released
     /// through the function the element plan names for an element of their
     /// type, the one their container's release callback holds; Tuple, Option
     /// and function values (the only `ElementShape::Other` variants that MIR
@@ -760,6 +763,13 @@ impl<'a> FunctionTranslator<'a> {
         ptr_type: cl_types::Type,
         layout_ctx: LayoutCtx,
     ) -> Result<(), CodegenError> {
+        match slot_release(elem_type_kind, layout_ctx.layout_scope()) {
+            SlotRelease::Members => {
+                let at = (elem_addr, 0);
+                return Self::emit_members_release(builder, ctx, at, elem_type_kind, layout_ctx);
+            }
+            SlotRelease::Word | SlotRelease::Nothing => {}
+        }
         let is_named_release = match Self::classify_element_shape(elem_type_kind) {
             ElementShape::String | ElementShape::Builtin(_) | ElementShape::UserClass(_) => true,
             ElementShape::Other => false,
@@ -798,8 +808,9 @@ impl<'a> FunctionTranslator<'a> {
     }
 
     /// Run `release` with the release depth raised, or, past
-    /// [`RELEASE_DEPTH_LIMIT`], queue `ptr` for the runtime's worklist under
-    /// the function `deferred` names and skip `release`.
+    /// [`RELEASE_DEPTH_LIMIT`], queue for the runtime's worklist the payload
+    /// `deferred` answers, under the function it answers with it, and skip
+    /// `release`.
     ///
     /// This is what bounds the stack a release takes. The outermost release
     /// drains the worklist once it is done, so everything queued is dropped
@@ -807,9 +818,11 @@ impl<'a> FunctionTranslator<'a> {
     fn emit_bounded_release(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
-        ptr: Value,
         ptr_type: cl_types::Type,
-        deferred: impl FnOnce(&mut FunctionBuilder, &mut ModuleCtx) -> Result<Value, CodegenError>,
+        deferred: impl FnOnce(
+            &mut FunctionBuilder,
+            &mut ModuleCtx,
+        ) -> Result<(Value, Value), CodegenError>,
         release: impl FnOnce(&mut FunctionBuilder, &mut ModuleCtx) -> Result<(), CodegenError>,
     ) -> Result<(), CodegenError> {
         let depth_addr = Self::runtime_word_addr(builder, ctx, rt::RELEASE_DEPTH, ptr_type)?;
@@ -830,7 +843,7 @@ impl<'a> FunctionTranslator<'a> {
 
         builder.switch_to_block(defer_block);
         builder.seal_block(defer_block);
-        let deferred_fn = deferred(builder, ctx)?;
+        let (payload, deferred_fn) = deferred(builder, ctx)?;
         Self::call_cached_func(
             builder,
             ctx.module,
@@ -839,7 +852,7 @@ impl<'a> FunctionTranslator<'a> {
                 name: rt::RELEASE_DEFER,
                 param_types: &[ptr_type, ptr_type],
                 return_types: &[],
-                args: &[ptr, deferred_fn],
+                args: &[payload, deferred_fn],
             },
         )?;
         builder.ins().jump(done_block, &[]);
@@ -944,7 +957,9 @@ impl<'a> FunctionTranslator<'a> {
                         .load(layout_ctx.ptr_type, MemFlagsData::new(), base, offset);
                 Self::emit_decref_value(builder, ctx, kind, word, layout_ctx)
             }
-            SlotRelease::Members => Err(uncompiled_counted_member()),
+            SlotRelease::Members => {
+                Self::emit_members_release(builder, ctx, (base, offset), kind, layout_ctx)
+            }
         }
     }
 
@@ -1034,11 +1049,7 @@ impl<'a> FunctionTranslator<'a> {
     /// when user code later references them via Import declarations.
     /// `type_args = None` generates the bare `miri.TypeName.$drop`; `Some(args)`
     /// generates a per-instantiation thunk (`miri.Box$String.$drop`) whose body
-    /// resolves each bare-generic field against `args`. This function emits only
-    /// the bare thunk's matching `miri.TypeName.$decref` wrapper; the caller emits
-    /// the per-instantiation `miri.Box$String.$decref` wrapper separately (via
-    /// `generate_decref_function`) so a `List<Box<String>>` element's runtime
-    /// decref helper routes through the per-instantiation drop.
+    /// resolves each bare-generic field against `args`.
     pub(crate) fn generate_drop_function(
         module: &mut ObjectModule,
         ctx: &mut cranelift_codegen::Context,
@@ -1066,16 +1077,7 @@ impl<'a> FunctionTranslator<'a> {
             open_params: &open_params,
             bound_params: &no_bound_params,
         };
-        Self::define_drop_thunk(module, ctx, isa, &spec, facts)?;
-
-        if type_args.is_some() {
-            // The per-instantiation `miri.Box$String.$decref` wrapper is emitted by
-            // the caller after this thunk is defined, keyed by the mangled name.
-            return Ok(());
-        }
-        // Generate miri.TypeName.$decref: the RC-decrement wrapper used as
-        // elem_drop_fn for collections holding custom-type elements.
-        Self::generate_decref_function(module, ctx, isa, type_name, &[], facts.release(type_name))
+        Self::define_drop_thunk(module, ctx, isa, &spec, facts)
     }
 
     /// Generates the drop thunk of the environment of `closure`, which its
@@ -1177,9 +1179,11 @@ impl<'a> FunctionTranslator<'a> {
             Self::emit_bounded_release(
                 &mut builder,
                 &mut module_ctx,
-                ptr,
                 ptr_type,
-                |builder, ctx| Self::drop_thunk_addr(builder, ctx, &spec.thunk, ptr_type),
+                |builder, ctx| {
+                    let drop_fn = Self::drop_thunk_addr(builder, ctx, &spec.thunk, ptr_type)?;
+                    Ok((ptr, drop_fn))
+                },
                 emit_body,
             )?;
         } else {
@@ -1282,21 +1286,19 @@ impl<'a> FunctionTranslator<'a> {
                     capture.index
                 ))
             })?;
-            if slot.held != CaptureHeld::Word {
-                return Err(CodegenError::Internal(format!(
-                    "capture {} of a closure is released, but its slot holds {:?}, not a \
-                     counted word",
-                    capture.index, slot.held
-                )));
+            match slot.held {
+                CaptureHeld::Word | CaptureHeld::Bytes(_) => {}
+                CaptureHeld::Scalar(_) => {
+                    return Err(CodegenError::Internal(format!(
+                        "capture {} of a closure is released, but its slot holds {:?}, which \
+                         holds no reference",
+                        capture.index, slot.held
+                    )))
+                }
             }
             let offset = closure_payload_offset(slot.offset, word)?;
-            let value = builder.ins().load(
-                layout_ctx.ptr_type,
-                MemFlagsData::new(),
-                payload_ptr,
-                offset,
-            );
-            Self::emit_decref_value(builder, ctx, &capture.ty.kind, value, layout_ctx)?;
+            let at = (payload_ptr, offset);
+            Self::emit_slot_release(builder, ctx, at, &capture.ty.kind, layout_ctx)?;
         }
         Ok(())
     }
@@ -1388,87 +1390,6 @@ impl<'a> FunctionTranslator<'a> {
         crate::codegen::cranelift::define_function(module, func_id, ctx)
             .map_err(|e| CodegenError::define_function(decref_name, e.to_string()))?;
         ctx.clear();
-        Ok(())
-    }
-
-    /// Generates the decref thunk of a structural type — a tuple, an option or
-    /// a function value, which carries managed payload but has no declaration
-    /// whose name could be mangled into a symbol. `encoding` comes from
-    /// [`crate::mir::symbol::structural_thunk_encoding`], which encodes the
-    /// type's structure so distinct types get distinct thunks.
-    ///
-    /// The body is the same inline decref-and-drop sequence a direct release
-    /// emits, so the structural payload is released exactly as it would be at a
-    /// binding's scope exit. Used as a map's `key_drop_fn`.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn generate_structural_decref_function(
-        module: &mut ObjectModule,
-        ctx: &mut cranelift_codegen::Context,
-        isa: &Arc<dyn TargetIsa>,
-        element: &StructuralElement,
-        facts: &TypeFacts,
-    ) -> Result<(), CodegenError> {
-        let ptr_type = isa.pointer_type();
-        let decref_name = Symbol::structural_thunk(ThunkKind::Decref, &element.symbol).link_name();
-        let mut sig = Signature::new(isa.default_call_conv());
-        sig.params.push(AbiParam::new(ptr_type));
-        let func_id = module
-            .declare_function(&decref_name, Linkage::Export, &sig)
-            .map_err(|e| CodegenError::declare_function(decref_name.clone(), e.to_string()))?;
-
-        ctx.func = cranelift_codegen::ir::Function::with_name_signature(
-            cranelift_codegen::ir::UserFuncName::user(0, func_id.as_u32()),
-            sig,
-        );
-        let mut builder_ctx = FunctionBuilderContext::new();
-        Self::emit_structural_decref_body(module, ctx, &mut builder_ctx, element, facts, ptr_type)?;
-
-        crate::codegen::cranelift::define_function(module, func_id, ctx)
-            .map_err(|e| CodegenError::define_function(decref_name, e.to_string()))?;
-        ctx.clear();
-        Ok(())
-    }
-
-    /// Emit the body of a structural decref thunk: release the value the slot
-    /// it is handed refers to, which drops and frees it when its count reaches
-    /// zero, then return. A null one is released by doing nothing.
-    fn emit_structural_decref_body(
-        module: &mut ObjectModule,
-        ctx: &mut cranelift_codegen::Context,
-        builder_ctx: &mut FunctionBuilderContext,
-        element: &StructuralElement,
-        facts: &TypeFacts,
-        ptr_type: cl_types::Type,
-    ) -> Result<(), CodegenError> {
-        let mut builder = FunctionBuilder::new(&mut ctx.func, builder_ctx);
-        let entry_block = builder.create_block();
-        builder.append_block_params_for_function_params(entry_block);
-        builder.switch_to_block(entry_block);
-        builder.seal_block(entry_block);
-        let slot = builder.block_params(entry_block)[0];
-        let ptr = builder.ins().load(ptr_type, MemFlagsData::new(), slot, 0);
-
-        let mut statics = StaticData::default();
-        let empty_kernel_registry = HashMap::new();
-        let mut module_ctx = empty_module_ctx(module, &mut statics, &empty_kernel_registry);
-        let layout_ctx = LayoutCtx {
-            facts,
-            ptr_type,
-            open_params: &element.open_params,
-            bound_params: &element.bound_params,
-            body: None,
-        };
-
-        Self::emit_decref_value(
-            &mut builder,
-            &mut module_ctx,
-            &element.kind,
-            ptr,
-            layout_ctx,
-        )?;
-        builder.ins().return_(&[]);
-        builder.seal_all_blocks();
-        builder.finalize(module.isa().frontend_config());
         Ok(())
     }
 
@@ -1727,9 +1648,11 @@ impl<'a> FunctionTranslator<'a> {
 }
 
 mod element_callbacks;
+mod inline_members;
 
 pub(crate) use crate::mir::type_facts::ElementCallbacks;
 pub(crate) use element_callbacks::declare_callback;
+pub(crate) use inline_members::{MemberThunk, MembersAt, ThunkType};
 
 #[cfg(test)]
 mod tests;

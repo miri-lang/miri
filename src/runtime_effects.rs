@@ -75,6 +75,11 @@ pub enum ParamUse {
     /// An element the collection's contents are matched against: read, never
     /// kept, and travelling by address like a stored one.
     LooksUp(ElementRole),
+    /// An element's own value, lent by the container's lookup and changed
+    /// since, written back over it by address. The references among its bytes
+    /// were the element's while they were away and are again after the call,
+    /// so the container takes none and releases none.
+    PutsBack(ElementRole),
     /// The caller's place, passed `out` and typed by a type parameter the
     /// declaration itself declares ([`ElementRole::Parameter`]): the entry
     /// point reads its bytes out and writes others over them. The reference
@@ -254,7 +259,7 @@ impl RuntimeEffect {
     pub fn only_reads(&self, position: usize) -> bool {
         matches!(
             self.param(position),
-            ParamUse::Scalar | ParamUse::Reads | ParamUse::LooksUp(_)
+            ParamUse::Scalar | ParamUse::Reads | ParamUse::LooksUp(_) | ParamUse::PutsBack(_)
         )
     }
 
@@ -311,6 +316,12 @@ impl RuntimeEffect {
         at(ElementRole::Key).zip(at(ElementRole::Value))
     }
 
+    /// The position of the lent value the entry point writes back over the
+    /// element it was lent from ([`ParamUse::PutsBack`]), if it writes one.
+    pub fn put_back_position(&self) -> Option<usize> {
+        (self.params.iter()).position(|use_| matches!(use_, ParamUse::PutsBack(_)))
+    }
+
     /// Whether the entry point hands back a value nothing else holds: a
     /// block it has just allocated or copied, or what a copy-on-write hands
     /// back — its argument when its count was 1, a copy otherwise.
@@ -350,13 +361,15 @@ impl RuntimeEffect {
         self.preserves_length()
     }
 
-    /// Positions carrying an element the entry point stores, looks up or
-    /// overwrites, each with what it is to the container, or
+    /// Positions carrying an element the entry point stores, looks up, puts
+    /// back or overwrites, each with what it is to the container, or
     /// [`ElementRole::Parameter`] where no container types it.
     pub fn element_roles(&self) -> Vec<(usize, ElementRole)> {
         (self.params.iter().enumerate())
             .filter_map(|(position, use_)| match use_ {
-                ParamUse::Stores(role) | ParamUse::LooksUp(role) => Some((position, *role)),
+                ParamUse::Stores(role) | ParamUse::LooksUp(role) | ParamUse::PutsBack(role) => {
+                    Some((position, *role))
+                }
                 ParamUse::Overwrites => Some((position, ElementRole::Parameter)),
                 ParamUse::Scalar
                 | ParamUse::Reads
@@ -386,6 +399,7 @@ impl RuntimeEffect {
             | ParamUse::Writes
             | ParamUse::Stores(_)
             | ParamUse::LooksUp(_)
+            | ParamUse::PutsBack(_)
             | ParamUse::Overwrites
             | ParamUse::CopiesOnWrite
             | ParamUse::Appends

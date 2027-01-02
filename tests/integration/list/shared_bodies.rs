@@ -5,9 +5,9 @@
 //! type, and which reach one of their own.
 //!
 //! The shared body reads its element as one uncounted word. An element held
-//! that way at the call site — a list, a string, a tuple holding a string —
-//! shares a method the runtime settles; an element held as its bytes, such as
-//! a tuple of scalars, does not.
+//! that way at the call site — a list, a string, a class instance — shares a
+//! method the runtime settles; an element held in place, such as a tuple, does
+//! not, whether or not it holds a counted member.
 
 use super::utils::*;
 use miri::pipeline::Pipeline;
@@ -56,8 +56,10 @@ fn test_clear_on_a_list_of_int_lists_shares_the_body() {
 }
 
 #[test]
-fn test_clear_on_a_list_of_tuples_holding_a_string_shares_the_body() {
-    assert_eq!(clear_bodies(r#"(1, "x")"#), (true, Vec::<String>::new()));
+fn test_clear_on_a_list_of_tuples_holding_a_string_reaches_a_body_of_its_own() {
+    let (is_shared, own) = clear_bodies(r#"(1, "x")"#);
+    assert_eq!(own.len(), 1, "{own:?}");
+    assert!(!is_shared, "nothing names the shared clear");
 }
 
 /// The list's own body is the only one named, so the shared one, which

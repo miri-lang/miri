@@ -15,9 +15,9 @@ use miri::ast::types::{
 use miri::ast::StatementKind;
 use miri::type_checker::context::TypeDefinition;
 use miri::type_checker::value_class::{
-    class_reads_open_parameter, holding, slot_release, value_class, CountedAggregates, FieldRepr,
-    Holding, LayoutScope, LayoutShape, ScalarKind, SlotRelease, ValueClass, ValueField,
-    ValueLayout, WordRole,
+    class_reads_open_parameter, holding, slot_release, value_class, FieldRepr, Holding,
+    LayoutScope, LayoutShape, ScalarKind, SlotRelease, ValueClass, ValueField, ValueLayout,
+    WordRole,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -51,24 +51,13 @@ impl Probe {
         }
     }
 
-    /// The class of `parameter` in a program holding a counted aggregate as
-    /// its own bytes.
-    fn inline_class_of(&self, parameter: &str) -> ValueClass {
-        let kind = &self.parameters[parameter].kind;
-        let scope = LayoutScope::closed(&self.definitions, CountedAggregates::Inline);
-        value_class(kind, scope)
-    }
-
     fn class_of(&self, parameter: &str) -> ValueClass {
         self.class_in(parameter, &HashSet::new())
     }
 
     fn class_in(&self, parameter: &str, open: &HashSet<String>) -> ValueClass {
         let ty = &self.parameters[parameter];
-        value_class(
-            &ty.kind,
-            LayoutScope::new(&self.definitions, CountedAggregates::SHIPPED, open),
-        )
+        value_class(&ty.kind, LayoutScope::new(&self.definitions, open))
     }
 
     fn layout_of(&self, parameter: &str) -> ValueLayout {
@@ -197,8 +186,10 @@ fn value_class_generic_struct_is_decided_at_its_arguments() {
 }
 
 #[test]
-fn value_class_generic_struct_with_managed_argument_is_managed() {
-    assert_eq!(probe().class_of("named"), ValueClass::Managed);
+fn value_class_generic_struct_with_a_counted_argument_is_inline() {
+    let named = inline_layout(&probe(), "named");
+    assert_eq!(named.size, 16);
+    assert_eq!(named.fields, vec![counted_at(0), scalar_at(8, INT)]);
 }
 
 #[test]
@@ -218,8 +209,8 @@ fn probe<T, U>(open Pair<T, U>, bare T)
 }
 
 /// A class is decided by an open parameter exactly where its verdict reads
-/// one: the parameter itself, an optional of it, a struct holding it; never
-/// a collection of it or a struct a counted field already decides.
+/// one: the parameter itself, an optional of it, a struct holding it, beside
+/// a counted field or not; never a collection of it.
 #[test]
 fn class_reads_open_parameter_only_where_the_verdict_reads_one() {
     let probe = Probe::of(&format!(
@@ -231,15 +222,12 @@ fn probe<T>(bare T, maybe T?, open Pair<T, int>, counted Pair<String, T>, list [
     let open: HashSet<String> = ["T"].map(String::from).into();
     let reads = |parameter: &str| {
         let ty = &probe.parameters[parameter];
-        class_reads_open_parameter(
-            &ty.kind,
-            LayoutScope::new(&probe.definitions, CountedAggregates::SHIPPED, &open),
-        )
+        class_reads_open_parameter(&ty.kind, LayoutScope::new(&probe.definitions, &open))
     };
-    for parameter in ["bare", "maybe", "open"] {
+    for parameter in ["bare", "maybe", "open", "counted"] {
         assert!(reads(parameter), "{parameter}");
     }
-    for parameter in ["counted", "list", "fixed"] {
+    for parameter in ["list", "fixed"] {
         assert!(!reads(parameter), "{parameter}");
     }
 }
@@ -278,13 +266,16 @@ fn value_class_scalar_tuple_is_bitwise_16() {
 }
 
 #[test]
-fn value_class_tuple_with_string_is_managed() {
-    assert_eq!(probe().class_of("mixed_tuple"), ValueClass::Managed);
+fn value_class_tuple_with_string_is_inline() {
+    let layout = inline_layout(&probe(), "mixed_tuple");
+    assert_eq!(layout.size, 16);
+    assert_eq!(layout.fields, vec![scalar_at(0, INT), counted_at(8)]);
 }
 
 #[test]
-fn value_class_struct_with_function_field_is_managed() {
-    assert_eq!(probe().class_of("op"), ValueClass::Managed);
+fn value_class_struct_with_function_field_is_inline() {
+    let layout = inline_layout(&probe(), "op");
+    assert_eq!(layout.fields, vec![counted_at(0)]);
 }
 
 #[test]
@@ -398,7 +389,7 @@ fn value_class_unit_tuple_is_an_empty_value() {
     let definitions = HashMap::new();
     let class = value_class(
         &TypeKind::Tuple(Vec::new()),
-        LayoutScope::closed(&definitions, CountedAggregates::SHIPPED),
+        LayoutScope::closed(&definitions),
     );
     assert_eq!(
         class,
@@ -462,10 +453,7 @@ fn value_class_vector_is_held_as_its_components_at_the_wgsl_size_and_alignment()
             .map(|index| scalar_at(index * bytes, scalar))
             .collect();
         assert_eq!(
-            value_class(
-                &vector,
-                LayoutScope::closed(&definitions, CountedAggregates::SHIPPED)
-            ),
+            value_class(&vector, LayoutScope::closed(&definitions)),
             ValueClass::Bitwise(ValueLayout {
                 size,
                 align,
@@ -484,10 +472,7 @@ fn value_layout_stride_rounds_a_vector_up_to_its_alignment() {
     let definitions = HashMap::new();
     let stride_of = |name: &str, component: TypeKind| {
         let vector = written_with_component(name, component);
-        match value_class(
-            &vector,
-            LayoutScope::closed(&definitions, CountedAggregates::SHIPPED),
-        ) {
+        match value_class(&vector, LayoutScope::closed(&definitions)) {
             ValueClass::Bitwise(layout) => layout.stride(),
             other => panic!("`{vector}` should be bitwise, got {other:?}"),
         }
@@ -566,10 +551,7 @@ fn value_class_atomic_is_held_as_its_component() {
     let definitions = HashMap::new();
     let atomic = written_with_component(ATOMIC_TYPE_NAME, TypeKind::U32);
     assert_eq!(
-        value_class(
-            &atomic,
-            LayoutScope::closed(&definitions, CountedAggregates::SHIPPED)
-        ),
+        value_class(&atomic, LayoutScope::closed(&definitions)),
         ValueClass::Scalar(ScalarKind::Unsigned(4))
     );
 }
@@ -601,10 +583,7 @@ fn held_value_layout_holds_a_struct_up_to_the_size_limit() {
     ));
     let held = |parameter: &str| {
         let ty = &probe.parameters[parameter];
-        held_value_layout(
-            &ty.kind,
-            LayoutScope::closed(&probe.definitions, CountedAggregates::SHIPPED),
-        )
+        held_value_layout(&ty.kind, LayoutScope::closed(&probe.definitions))
     };
     assert_eq!(held("fits").map(|layout| layout.size), Some(128));
     assert_eq!(held("over"), None);
@@ -813,8 +792,8 @@ enum Holder
 
 /// An enum writing its own `equals` decides alone what equal means, which a
 /// comparison of its bytes would bypass: it stays counted, and so does the
-/// struct, the tuple and the enum holding it, whose derived `==` reaches that
-/// `equals`.
+/// enum holding it. A struct and a tuple hold it as a counted word, which
+/// their derived `==` hands to that `equals`.
 #[test]
 fn value_class_enum_with_its_own_equals_is_managed() {
     let probe = Probe::of(&format!(
@@ -824,8 +803,11 @@ fn probe(cell Cell, row Row, pair (Cell, int), holder Holder)
 "
     ));
     assert_eq!(probe.class_of("cell"), ValueClass::Managed);
-    assert_eq!(probe.class_of("row"), ValueClass::Managed);
-    assert_eq!(probe.class_of("pair"), ValueClass::Managed);
+    assert_eq!(inline_layout(&probe, "row").fields, vec![counted_at(0)]);
+    assert_eq!(
+        inline_layout(&probe, "pair").fields,
+        vec![counted_at(0), scalar_at(8, INT)]
+    );
     assert_eq!(probe.class_of("holder"), ValueClass::Managed);
 }
 
@@ -844,10 +826,7 @@ fn held_value_layout_holds_an_enum_up_to_the_size_limit() {
     ));
     let held = |parameter: &str| {
         let ty = &probe.parameters[parameter];
-        held_value_layout(
-            &ty.kind,
-            LayoutScope::closed(&probe.definitions, CountedAggregates::SHIPPED),
-        )
+        held_value_layout(&ty.kind, LayoutScope::closed(&probe.definitions))
     };
     assert_eq!(
         held("fits").map(|layout| layout.size as usize),
@@ -908,14 +887,7 @@ fn value_class_bare_collection_name_is_counted() {
     for name in ["List", "Set", "Map", "Array"] {
         let bare = TypeKind::Custom(name.to_string(), None);
         assert_eq!(
-            value_class(
-                &bare,
-                LayoutScope::new(
-                    &probe.definitions,
-                    CountedAggregates::SHIPPED,
-                    &HashSet::new()
-                )
-            ),
+            value_class(&bare, LayoutScope::new(&probe.definitions, &HashSet::new())),
             ValueClass::Managed,
             "a bare `{name}`"
         );
@@ -997,54 +969,45 @@ fn held_as(holding: &Holding) -> Held {
 }
 
 /// Every representative type has the holding the value-class authority
-/// gives it, as every program is compiled today and in a program holding a
-/// counted aggregate as its own bytes: a scalar holds nothing; a value of
-/// scalars under the size bound, and an optional of one, is bitwise; a
-/// string, a collection, a class, an enum with a counted payload, an
-/// aggregate over the bound, a recursive struct, and an optional of any of
-/// them, is a counted block; and a generic struct is decided at its
-/// arguments. The two differ only in an aggregate with a counted member.
+/// gives it: a scalar holds nothing; a value of scalars under the size bound,
+/// and an optional of one, is bitwise; an aggregate with a counted member,
+/// and an optional of one, is its own bytes; a string, a collection, a class,
+/// an enum with a counted payload, an aggregate over the bound, a recursive
+/// struct, and an optional of any of them, is a counted block; and a generic
+/// struct is decided at its arguments.
 #[test]
 fn holding_of_each_representative_type() {
     let probe = Probe::of(HOLDINGS);
     let expected = [
-        ("count", Held::Nothing, Held::Nothing),
-        ("words", Held::Block, Held::Block),
-        ("p", Held::Bitwise, Held::Bitwise),
-        ("record", Held::Block, Held::Inline),
-        ("ints", Held::Bitwise, Held::Bitwise),
-        ("named", Held::Block, Held::Inline),
-        ("token", Held::Block, Held::Block),
-        ("flag", Held::Bitwise, Held::Bitwise),
-        ("account", Held::Block, Held::Block),
-        ("big", Held::Block, Held::Block),
-        ("node", Held::Block, Held::Block),
-        ("pair", Held::Bitwise, Held::Bitwise),
-        ("named_pair", Held::Block, Held::Inline),
-        ("maybe_p", Held::Bitwise, Held::Bitwise),
-        ("maybe_record", Held::Block, Held::Inline),
-        ("maybe_ints", Held::Bitwise, Held::Bitwise),
-        ("maybe_named", Held::Block, Held::Inline),
-        ("maybe_token", Held::Block, Held::Block),
-        ("maybe_flag", Held::Bitwise, Held::Bitwise),
-        ("maybe_account", Held::Block, Held::Block),
-        ("maybe_big", Held::Block, Held::Block),
-        ("maybe_node", Held::Block, Held::Block),
+        ("count", Held::Nothing),
+        ("words", Held::Block),
+        ("p", Held::Bitwise),
+        ("record", Held::Inline),
+        ("ints", Held::Bitwise),
+        ("named", Held::Inline),
+        ("token", Held::Block),
+        ("flag", Held::Bitwise),
+        ("account", Held::Block),
+        ("big", Held::Block),
+        ("node", Held::Block),
+        ("pair", Held::Bitwise),
+        ("named_pair", Held::Inline),
+        ("maybe_p", Held::Bitwise),
+        ("maybe_record", Held::Inline),
+        ("maybe_ints", Held::Bitwise),
+        ("maybe_named", Held::Inline),
+        ("maybe_token", Held::Block),
+        ("maybe_flag", Held::Bitwise),
+        ("maybe_account", Held::Block),
+        ("maybe_big", Held::Block),
+        ("maybe_node", Held::Block),
     ];
     assert_eq!(expected.len(), probe.parameters.len());
-    let held = |parameter: &str, aggregates| {
-        let scope = LayoutScope::closed(&probe.definitions, aggregates);
-        held_as(&holding(&probe.parameters[parameter].kind, scope))
-    };
-    let wrong: Vec<String> = expected
-        .iter()
-        .filter_map(|(parameter, shipped, inline)| {
-            let got = (
-                held(parameter, CountedAggregates::SHIPPED),
-                held(parameter, CountedAggregates::Inline),
-            );
-            (got != (*shipped, *inline))
-                .then(|| format!("`{parameter}`: {got:?}, expected {:?}", (shipped, inline)))
+    let scope = LayoutScope::closed(&probe.definitions);
+    let wrong: Vec<String> = (expected.iter())
+        .filter_map(|(parameter, want)| {
+            let got = held_as(&holding(&probe.parameters[*parameter].kind, scope));
+            (got != *want).then(|| format!("`{parameter}`: {got:?}, expected {want:?}"))
         })
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1055,7 +1018,7 @@ fn holding_of_each_representative_type() {
 #[test]
 fn a_bitwise_holding_carries_its_value_layout() {
     let probe = Probe::of(HOLDINGS);
-    let scope = LayoutScope::closed(&probe.definitions, CountedAggregates::SHIPPED);
+    let scope = LayoutScope::closed(&probe.definitions);
     for parameter in ["p", "ints", "flag", "pair", "maybe_p", "maybe_flag"] {
         let Holding::Bitwise(layout) = holding(&probe.parameters[parameter].kind, scope) else {
             panic!("`{parameter}` should be bitwise");
@@ -1071,16 +1034,13 @@ fn an_open_parameter_and_a_never_counted_kind_are_open() {
     let probe = Probe::of("fn probe<T>(bare T)\n    return\n\nfn main()\n    return\n");
     let open = HashSet::from(["T".to_string()]);
     let bare = &probe.parameters["bare"].kind;
-    for aggregates in [CountedAggregates::Blocks, CountedAggregates::Inline] {
-        let scope = LayoutScope::new(&probe.definitions, aggregates, &open);
-        let open_holding = holding(bare, scope);
-        assert_eq!(open_holding, Holding::Open);
-        assert!(!open_holding.holds_counted());
-        assert!(!open_holding.is_block());
-        assert!(!open_holding.holds_no_reference());
-        let closed = LayoutScope::closed(&probe.definitions, aggregates);
-        assert_eq!(holding(&TypeKind::Void, closed), Holding::Open);
-    }
+    let open_holding = holding(bare, LayoutScope::new(&probe.definitions, &open));
+    assert_eq!(open_holding, Holding::Open);
+    assert!(!open_holding.holds_counted());
+    assert!(!open_holding.is_block());
+    assert!(!open_holding.holds_no_reference());
+    let closed = LayoutScope::closed(&probe.definitions);
+    assert_eq!(holding(&TypeKind::Void, closed), Holding::Open);
 }
 
 /// A slot releases one word exactly when the value it holds is a counted
@@ -1090,24 +1050,22 @@ fn an_open_parameter_and_a_never_counted_kind_are_open() {
 fn a_slot_releases_what_its_value_holds() {
     let probe = Probe::of(HOLDINGS);
     let mut members = 0;
-    for aggregates in [CountedAggregates::Blocks, CountedAggregates::Inline] {
-        let scope = LayoutScope::closed(&probe.definitions, aggregates);
-        for (parameter, ty) in &probe.parameters {
-            let held = holding(&ty.kind, scope);
-            let want = match (held.is_block(), held.holds_counted()) {
-                (true, true) => SlotRelease::Word,
-                (false, true) => SlotRelease::Members,
-                (false, false) => SlotRelease::Nothing,
-                (true, false) => panic!("`{parameter}`: a block that is not counted"),
-            };
-            let release = slot_release(&ty.kind, scope);
-            assert_eq!(release, want, "`{parameter}`: {held:?}");
-            assert!(
-                !(held.holds_counted() && held.holds_no_reference()),
-                "`{parameter}`: {held:?}"
-            );
-            members += usize::from(release == SlotRelease::Members);
-        }
+    let scope = LayoutScope::closed(&probe.definitions);
+    for (parameter, ty) in &probe.parameters {
+        let held = holding(&ty.kind, scope);
+        let want = match (held.is_block(), held.holds_counted()) {
+            (true, true) => SlotRelease::Word,
+            (false, true) => SlotRelease::Members,
+            (false, false) => SlotRelease::Nothing,
+            (true, false) => panic!("`{parameter}`: a block that is not counted"),
+        };
+        let release = slot_release(&ty.kind, scope);
+        assert_eq!(release, want, "`{parameter}`: {held:?}");
+        assert!(
+            !(held.holds_counted() && held.holds_no_reference()),
+            "`{parameter}`: {held:?}"
+        );
+        members += usize::from(release == SlotRelease::Members);
     }
     assert_eq!(members, 5, "only the five counted aggregates, held inline");
 }
@@ -1152,7 +1110,7 @@ fn main()
 ";
 
 fn inline_layout(probe: &Probe, parameter: &str) -> ValueLayout {
-    match probe.inline_class_of(parameter) {
+    match probe.class_of(parameter) {
         ValueClass::Inline(layout) => layout,
         other => panic!("`{parameter}` should be inline, got {other:?}"),
     }
@@ -1204,7 +1162,7 @@ fn an_inline_aggregate_holds_each_counted_member_as_a_word() {
 fn a_struct_that_holds_itself_is_a_block_inside_an_inline_holder() {
     let probe = Probe::of(COUNTED_AGGREGATES);
     for parameter in ["node", "ping", "pong", "looped"] {
-        let class = probe.inline_class_of(parameter);
+        let class = probe.class_of(parameter);
         assert_eq!(class, ValueClass::Managed, "`{parameter}`");
     }
     let wrapper = inline_layout(&probe, "wrapper");
@@ -1224,19 +1182,4 @@ fn a_generic_struct_at_itself_is_inline() {
     assert!(
         matches!(&nested.fields[0].repr, FieldRepr::Value(inner) if inner.fields == [counted_at(0)])
     );
-}
-
-/// The rule is one a program is compiled under, never one a type asks for:
-/// each of these is a block as programs are compiled today.
-#[test]
-fn a_counted_aggregate_is_a_block_as_shipped() {
-    let probe = Probe::of(COUNTED_AGGREGATES);
-    for (parameter, ty) in &probe.parameters {
-        let scope = LayoutScope::closed(&probe.definitions, CountedAggregates::SHIPPED);
-        assert_eq!(
-            held_as(&holding(&ty.kind, scope)),
-            Held::Block,
-            "`{parameter}`"
-        );
-    }
 }

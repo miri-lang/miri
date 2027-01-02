@@ -146,7 +146,6 @@ mod tests {
     use super::*;
     use crate::mir::dispatch::VtableFills;
     use crate::mir::symbol::Symbol;
-    use crate::mir::type_facts::CountedAggregates;
     use cranelift_module::FuncOrDataId;
     use std::collections::{HashMap, HashSet};
 
@@ -169,13 +168,8 @@ mod tests {
     }
 
     fn facts_withholding(withheld: &[Symbol]) -> TypeFacts {
-        let Ok(facts) = TypeFacts::new(
-            HashMap::new(),
-            CountedAggregates::SHIPPED,
-            HashMap::new(),
-            VtableFills::default(),
-            [],
-        ) else {
+        let Ok(facts) = TypeFacts::new(HashMap::new(), HashMap::new(), VtableFills::default(), [])
+        else {
             panic!("empty facts settle");
         };
         facts.withholding(withheld.iter().cloned().collect::<HashSet<_>>())

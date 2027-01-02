@@ -22,7 +22,6 @@ use miri::mir::{
     BasicBlockData, Body, ExecutionModel, Local, LocalDecl, Place, Statement, StatementKind,
     Terminator, TerminatorKind,
 };
-use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 fn ty(kind: TypeKind) -> Type {
@@ -94,14 +93,7 @@ fn compile(facts: TypeFacts, body: &Body) -> Result<(), String> {
 fn a_release_no_drop_thunk_covers_is_reported() {
     let body = body_releasing_a_box_of_string();
     // Settled over no bodies, the facts emit no thunk for `Box<String>`.
-    let facts = TypeFacts::new(
-        definitions(),
-        CountedAggregates::SHIPPED,
-        HashMap::new(),
-        Default::default(),
-        [],
-    )
-    .unwrap();
+    let facts = TypeFacts::new(definitions(), HashMap::new(), Default::default(), []).unwrap();
 
     let error = compile(facts, &body).expect_err("the release has no thunk to call");
 
@@ -114,14 +106,7 @@ fn a_release_no_drop_thunk_covers_is_reported() {
 #[test]
 fn a_release_the_settled_facts_cover_compiles() {
     let body = body_releasing_a_box_of_string();
-    let facts = TypeFacts::new(
-        definitions(),
-        CountedAggregates::SHIPPED,
-        HashMap::new(),
-        Default::default(),
-        [&body],
-    )
-    .unwrap();
+    let facts = TypeFacts::new(definitions(), HashMap::new(), Default::default(), [&body]).unwrap();
 
     compile(facts, &body).expect("the facts settled over this body cover its release");
 }
@@ -168,14 +153,8 @@ fn a_release_whose_element_type_is_unresolved_is_refused() {
         TypeKind::Tuple(vec![string(), unresolved_argument()]),
     ] {
         let body = body_releasing(kind.clone());
-        let facts = TypeFacts::new(
-            definitions(),
-            CountedAggregates::SHIPPED,
-            HashMap::new(),
-            Default::default(),
-            [&body],
-        )
-        .unwrap();
+        let facts =
+            TypeFacts::new(definitions(), HashMap::new(), Default::default(), [&body]).unwrap();
 
         let error = compile(facts, &body).expect_err("the element type is unresolved");
 

@@ -32,7 +32,9 @@ use crate::codegen::cranelift::translator::{FunctionTranslator, ModuleCtx, TypeC
 use crate::codegen::cranelift::value_abi::HeldResult;
 use crate::error::CodegenError;
 use crate::mir::analysis::copies_read_in_place::copies_read_in_place;
-use crate::mir::type_facts::{FieldRepr, ScalarKind, ValueField, ValueLayout, WORD_BYTES};
+use crate::mir::type_facts::{
+    slot_release, FieldRepr, ScalarKind, SlotRelease, ValueField, ValueLayout, WORD_BYTES,
+};
 use crate::mir::{AggregateKind, Body, Local, Operand, Place, PlaceElem, Rvalue};
 use cranelift_codegen::ir::immediates::Ieee16;
 use cranelift_codegen::ir::{
@@ -115,7 +117,9 @@ impl<'a> FunctionTranslator<'a> {
                 match member_read_as(members, expected, type_ctx)? {
                     FieldRepr::Scalar(scalar) => *scalar,
                     FieldRepr::Value(_) => return Ok(address),
-                    FieldRepr::Counted => return Err(uncompiled_counted_member()),
+                    FieldRepr::Counted => {
+                        return Ok(load_at(builder, type_ctx.ptr_type, address, 0))
+                    }
                     FieldRepr::OptionTag | FieldRepr::Overlay(_) => {
                         return Err(CodegenError::Internal(
                             "an enum payload column holds a tag or a column".to_string(),
@@ -257,19 +261,25 @@ impl<'a> FunctionTranslator<'a> {
         })
     }
 
-    /// Refuse a count adjustment of a place rooted in a value local: a value
-    /// held as its bytes has no count.
-    pub(crate) fn refuse_count_of_value(
+    /// How `place`, whose count `operation` changes, holds what it counts: a
+    /// word naming a block, or the counted members of a value held as its
+    /// bytes. A value holding no reference has nothing to count, and is
+    /// refused.
+    pub(crate) fn counted_as(
         place: &Place,
         operation: &str,
         type_ctx: &TypeCtx,
-    ) -> Result<(), CodegenError> {
-        if type_ctx.values.spot(place)?.is_none() {
-            return Ok(());
+    ) -> Result<(TypeKind, SlotRelease), CodegenError> {
+        let kind = Self::resolve_projected_type_kind(place, type_ctx)?;
+        let counted = slot_release(&kind, type_ctx.layout_scope());
+        let is_value = type_ctx.values.spot(place)?.is_some();
+        match counted {
+            SlotRelease::Members => Ok((kind, counted)),
+            SlotRelease::Word | SlotRelease::Nothing if is_value => Err(CodegenError::Internal(
+                format!("{operation} of `{place}`, a value held as its bytes, which has no count"),
+            )),
+            SlotRelease::Word | SlotRelease::Nothing => Ok((kind, SlotRelease::Word)),
         }
-        Err(CodegenError::Internal(format!(
-            "{operation} of `{place}`, a value held as its bytes, which has no count"
-        )))
     }
 
     /// Refuse an assignment into a word that reads a whole value held as its
@@ -588,7 +598,14 @@ impl<'a> FunctionTranslator<'a> {
                 copy_value(builder, source, dest, inner);
                 Ok(())
             }
-            FieldRepr::Counted => Err(uncompiled_counted_member()),
+            FieldRepr::Counted => {
+                let word = Self::counted_word(builder, ctx, operand, locals, type_ctx)?;
+                let offset = i32::try_from(offset).map_err(|_| {
+                    CodegenError::Internal(format!("value member offset {offset} overflows"))
+                })?;
+                store_at(builder, word, address, offset);
+                Ok(())
+            }
             FieldRepr::OptionTag => Err(CodegenError::Internal(
                 "an aggregate stores into an optional's tag held as bytes".to_string(),
             )),
@@ -596,6 +613,30 @@ impl<'a> FunctionTranslator<'a> {
                 "an aggregate stores into an enum's payload column without its variant".to_string(),
             )),
         }
+    }
+
+    /// The word `operand` puts into a counted member: the block it names, or
+    /// null for the absent value.
+    fn counted_word(
+        builder: &mut FunctionBuilder,
+        ctx: &mut ModuleCtx,
+        operand: &Operand,
+        locals: &HashMap<Local, Variable>,
+        type_ctx: &TypeCtx,
+    ) -> Result<Value, CodegenError> {
+        if Self::operand_held_layout(operand, type_ctx)?.is_some() {
+            return Err(CodegenError::Internal(format!(
+                "`{operand}`, a value held as its bytes, is stored into a counted member"
+            )));
+        }
+        let word = Self::translate_operand(builder, ctx, operand, locals, type_ctx, None)?;
+        let held = builder.func.dfg.value_type(word);
+        if held != type_ctx.ptr_type {
+            return Err(CodegenError::Internal(format!(
+                "`{operand}`, a {held}, is stored into a counted member"
+            )));
+        }
+        Ok(word)
     }
 
     /// Store `value` as a scalar of `scalar` at `offset` from `address`,
@@ -696,11 +737,14 @@ impl<'b> ValueLocals<'b> {
     }
 
     /// Where `place` reaches inside a value local's bytes, or `None` when it
-    /// is not rooted in a value local.
+    /// is not rooted in a value local, or reaches a counted member of one or
+    /// through it: that is a word naming a block, read, written and followed
+    /// as the same member of any other holder is.
     pub fn spot(&self, place: &Place) -> Result<Option<ValueSpot<'_>>, CodegenError> {
-        self.layout(place.local)
-            .map(|layout| locate(layout, &place.projection))
-            .transpose()
+        match self.layout(place.local) {
+            Some(layout) => locate(layout, &place.projection),
+            None => Ok(None),
+        }
     }
 
     /// The layout of the whole value `operand` reads, when it reads one held
@@ -748,26 +792,31 @@ impl<'l> ValueSpot<'l> {
         }
     }
 
-    /// What `repr` at `offset` is reached as. An enum column whose variants
-    /// all store one member is that member.
-    fn of(offset: u32, repr: &'l FieldRepr, elem: &PlaceElem) -> Result<Self, CodegenError> {
+    /// What `repr` at `offset` is reached as, `None` for a counted member. An
+    /// enum column whose variants all store one member is that member.
+    fn of(
+        offset: u32,
+        repr: &'l FieldRepr,
+        elem: &PlaceElem,
+    ) -> Result<Option<Self>, CodegenError> {
         match repr {
-            FieldRepr::Scalar(scalar) => Ok(ValueSpot::Scalar {
+            FieldRepr::Scalar(scalar) => Ok(Some(ValueSpot::Scalar {
                 offset,
                 scalar: *scalar,
-            }),
-            FieldRepr::Value(layout) => Ok(ValueSpot::Value { offset, layout }),
-            FieldRepr::Counted => Err(uncompiled_counted_member()),
+            })),
+            FieldRepr::Value(layout) => Ok(Some(ValueSpot::Value { offset, layout })),
+            FieldRepr::Counted => Ok(None),
             FieldRepr::OptionTag => Err(projection_error(elem, "an optional's bytes")),
             FieldRepr::Overlay(members) => match members.as_slice() {
                 [sole] => Self::of(offset, sole, elem),
-                members => Ok(ValueSpot::Column { offset, members }),
+                members => Ok(Some(ValueSpot::Column { offset, members })),
             },
         }
     }
 }
 
-/// Where `projection` reaches inside a value laid out as `layout`.
+/// Where `projection` reaches inside a value laid out as `layout`, `None`
+/// when it reaches or passes a counted member.
 ///
 /// Field projections move inside a value, and an index picks an element of a
 /// tuple whose elements are laid out alike; a value holds no pointer to
@@ -775,7 +824,7 @@ impl<'l> ValueSpot<'l> {
 fn locate<'l>(
     layout: &'l ValueLayout,
     projection: &[PlaceElem],
-) -> Result<ValueSpot<'l>, CodegenError> {
+) -> Result<Option<ValueSpot<'l>>, CodegenError> {
     let mut spot = ValueSpot::Value { offset: 0, layout };
     for elem in projection {
         let (offset, outer) = match spot {
@@ -798,9 +847,12 @@ fn locate<'l>(
             PlaceElem::Index(_, _) => (0, uniform_element(outer)?.1),
             PlaceElem::Deref => return Err(projection_error(elem, "a value held as its bytes")),
         };
-        spot = ValueSpot::of(offset + field_offset, repr, elem)?;
+        spot = match ValueSpot::of(offset + field_offset, repr, elem)? {
+            Some(reached) => reached,
+            None => return Ok(None),
+        };
     }
-    Ok(spot)
+    Ok(Some(spot))
 }
 
 /// What a projection inside a value held as its bytes has reached.
@@ -813,9 +865,10 @@ enum ReachedRepr<'l> {
 impl<'l> ReachedRepr<'l> {
     fn of(repr: &'l FieldRepr, elem: &PlaceElem) -> Result<Self, CodegenError> {
         match ValueSpot::of(0, repr, elem)? {
-            ValueSpot::Scalar { scalar, .. } => Ok(Self::Scalar(scalar)),
-            ValueSpot::Value { layout, .. } => Ok(Self::Value(layout)),
-            ValueSpot::Column { .. } => Err(projection_error(
+            Some(ValueSpot::Scalar { scalar, .. }) => Ok(Self::Scalar(scalar)),
+            Some(ValueSpot::Value { layout, .. }) => Ok(Self::Value(layout)),
+            None => Err(projection_error(elem, "a value without a counted member")),
+            Some(ValueSpot::Column { .. }) => Err(projection_error(
                 elem,
                 "an enum payload column reached through an element picked by a value",
             )),
@@ -1001,17 +1054,6 @@ pub fn clear_value(builder: &mut FunctionBuilder, dest: Value, layout: &ValueLay
         let zero = zero_scalar(builder, scalar);
         store_at(builder, zero, dest, offset as i32);
     }
-}
-
-/// The refusal of a value held as its bytes with a counted word among them.
-///
-/// TODO: compiled code retains, releases and reads no such member yet, so a
-/// program holding one is run by the interpreter alone and refused here. This
-/// goes once a count of an inline value is compiled from its release plan.
-pub(crate) fn uncompiled_counted_member() -> CodegenError {
-    CodegenError::Internal(
-        "compiled code does not hold a value's counted members inline yet".to_string(),
-    )
 }
 
 /// Each scalar member of a value laid out as `layout`, with its byte offset

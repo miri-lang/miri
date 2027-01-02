@@ -44,9 +44,9 @@ use crate::codegen::backend::{
 use crate::error::CodegenError;
 use crate::mir::option_layout::{LayoutScope, OptionalLayers};
 use crate::mir::symbol::{structural_thunk_encoding, StringLiteralPart, Symbol};
-use crate::mir::type_facts::CountedAggregates;
 use crate::mir::type_facts::TypeDefinition;
 use crate::mir::type_facts::TypeFacts;
+use crate::mir::type_facts::{slot_release, SlotRelease};
 use crate::mir::Body;
 use cranelift_codegen::ir::AbiParam;
 use cranelift_codegen::ir::Signature;
@@ -370,7 +370,7 @@ impl CraneliftBackend {
 
         Ok(Self {
             isa,
-            facts: TypeFacts::empty(CountedAggregates::SHIPPED),
+            facts: TypeFacts::empty(),
             runtime_imports: Vec::new(),
             device_helpers: HashSet::new(),
         })
@@ -1185,14 +1185,7 @@ impl CraneliftBackend {
             // Bare `miri.TypeName.$drop` (+ its `miri.TypeName.$decref` wrapper). For a
             // generic class this thunk backs the collection-element decref path;
             // direct drops route through the per-instantiation thunks below.
-            FunctionTranslator::generate_drop_function(
-                module,
-                ctx,
-                isa,
-                type_name,
-                None,
-                &self.facts,
-            )?;
+            self.generate_release_thunks(module, ctx, isa, type_name, None)?;
             FunctionTranslator::generate_clone_function(
                 module,
                 ctx,
@@ -1341,14 +1334,8 @@ impl CraneliftBackend {
     ) -> Result<(), CodegenError> {
         let mut matched_by_fields = std::collections::BTreeMap::new();
         for element in structural_elements::structural_element_types(bodies) {
-            FunctionTranslator::generate_structural_decref_function(
-                module,
-                ctx,
-                isa,
-                &element,
-                &self.facts,
-            )?;
             let scope = self.facts.layout_scope().opening(&element.open_params);
+            self.generate_structural_member_thunks(module, ctx, isa, &element, scope)?;
             let layers = OptionalLayers::of(&element.kind, scope);
             let matched = layers.matched_kind(&element.kind);
             if let Some((encoding, layout)) =
@@ -1387,26 +1374,87 @@ impl CraneliftBackend {
         // The drop set holds each thunk symbol once, and refuses two
         // instantiations meeting in one symbol when it is settled.
         for args in self.facts.drop_instantiations_of(type_name) {
-            FunctionTranslator::generate_drop_function(
+            self.generate_release_thunks(module, ctx, isa, type_name, Some(args))?;
+        }
+        Ok(())
+    }
+
+    /// Generate what releases a value of the declared type `type_name` at
+    /// `args`, or of its shared instance: the `$drop` thunk its last
+    /// reference runs and the `$decref` thunk a container holding it names.
+    ///
+    /// A `List<Box<String>>` releases its elements through
+    /// `miri.Box$String.$decref`, which routes to that instantiation's drop
+    /// thunk so the concrete counted field is released; the shared one would
+    /// skip the field it reads at an open parameter.
+    ///
+    /// A value held as its bytes has no reference of its own, so its
+    /// `$decref` releases its counted members in the slot it is handed, and a
+    /// `$clone` retains them. It is in a block only where its release waits
+    /// on the runtime's worklist, which a type whose release cannot nest
+    /// never does.
+    fn generate_release_thunks(
+        &self,
+        module: &mut ObjectModule,
+        ctx: &mut Context,
+        isa: &Arc<dyn TargetIsa>,
+        type_name: &str,
+        args: Option<&[crate::ast::types::Type]>,
+    ) -> Result<(), CodegenError> {
+        let facts = &self.facts;
+        let has_members = FunctionTranslator::generate_declared_member_thunks(
+            module,
+            ctx,
+            isa,
+            (type_name, args),
+            facts,
+        )?;
+        let may_recurse = (facts.drop_plan(type_name, args)).is_some_and(|plan| plan.may_recurse);
+        if !has_members || may_recurse {
+            FunctionTranslator::generate_drop_function(module, ctx, isa, type_name, args, facts)?;
+        }
+        if has_members {
+            return Ok(());
+        }
+        FunctionTranslator::generate_decref_function(
+            module,
+            ctx,
+            isa,
+            type_name,
+            args.unwrap_or_default(),
+            facts.release(type_name),
+        )
+    }
+
+    /// Generate the thunks a container of the structural entry type `element`
+    /// names: the one releasing what a slot holds of it, and, where the slot
+    /// holds its bytes with counted members, the one retaining them.
+    fn generate_structural_member_thunks(
+        &self,
+        module: &mut ObjectModule,
+        ctx: &mut Context,
+        isa: &Arc<dyn TargetIsa>,
+        element: &structural_elements::StructuralElement,
+        scope: LayoutScope<'_>,
+    ) -> Result<(), CodegenError> {
+        let of = rc::ThunkType {
+            kind: &element.kind,
+            open_params: &element.open_params,
+            bound_params: &element.bound_params,
+        };
+        let retains = match slot_release(&element.kind, scope) {
+            SlotRelease::Members => Some(rc::MemberThunk::Retain),
+            SlotRelease::Word | SlotRelease::Nothing => None,
+        };
+        for thunk in std::iter::once(rc::MemberThunk::Release).chain(retains) {
+            let symbol = Symbol::structural_thunk(thunk.kind(), &element.symbol);
+            FunctionTranslator::generate_member_thunk(
                 module,
                 ctx,
                 isa,
-                type_name,
-                Some(args),
+                (thunk, &symbol),
+                of,
                 &self.facts,
-            )?;
-            // Per-instantiation `miri.Box$String.$decref` wrapper: the collection
-            // element decref helper for a `List<Box<String>>` must route to the
-            // per-instantiation drop thunk so the concrete managed field is
-            // released. The bare `miri.Box.$decref` would reach only `miri.Box.$drop`,
-            // which skips the unresolved generic field.
-            FunctionTranslator::generate_decref_function(
-                module,
-                ctx,
-                isa,
-                type_name,
-                args,
-                self.facts.release(type_name),
             )?;
         }
         Ok(())

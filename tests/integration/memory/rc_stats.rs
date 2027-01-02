@@ -66,21 +66,36 @@ println(f"{a.length()} {b.length()}")
     assert!(line.contains("cow_copy=1"), "{line}");
 }
 
-/// A write through `b.items` finds both the struct `b` and its list shared
-/// with `a`, and copies each — two copies, counted although no copy-on-write
-/// entry point made them. A second write, through what is now `b`'s own,
-/// copies nothing more.
+/// Sixteen ints: a struct holding them beside a counted member is too large
+/// to hold in place, so it is one counted block.
+const SIXTEEN_INTS: &str =
+    "(int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int)";
+const SIXTEEN_VALUES: &str = "(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)";
+
+/// A write through `b.items` finds the list shared with `a`, and copies it —
+/// one copy, counted although no copy-on-write entry point made it: the
+/// struct is held in place, so `b` is its own already. A struct too large for
+/// that is a block `b` shares with `a`, and is copied as well. A second write,
+/// through what is now `b`'s own, copies nothing more.
 #[test]
 fn test_rc_stats_counts_the_copies_a_write_through_a_path_makes() {
-    let program = |writes: &str| {
+    let program = |field: &str, value: &str, writes: &str| {
         format!(
-            "use system.io\nuse system.collections.list\n\nstruct Bag\n    items [int]\n\nvar a = Bag(items: List([1, 2]))\nvar b = a\n{writes}println(f\"{{a.items[0]}} {{b.items[0]}}\")\n"
+            "use system.io\nuse system.collections.list\n\nstruct Bag\n    items [int]\n{field}\nvar a = Bag(items: List([1, 2]){value})\nvar b = a\n{writes}println(f\"{{a.items[0]}} {{b.items[0]}}\")\n"
         )
     };
-    let once = rc_stats(&program("b.items[0] = 5\n"), &[]);
-    let twice = rc_stats(&program("b.items[0] = 5\nb.items[1] = 6\n"), &[]);
-    assert!(once.contains("cow_copy=2"), "{once}");
-    assert!(twice.contains("cow_copy=2"), "{twice}");
+    let wide_field = format!("    wide {SIXTEEN_INTS}\n");
+    let wide_value = format!(", wide: {SIXTEEN_VALUES}");
+    for (field, value, copies) in [
+        ("", "", "cow_copy=1"),
+        (wide_field.as_str(), wide_value.as_str(), "cow_copy=2"),
+    ] {
+        let once = rc_stats(&program(field, value, "b.items[0] = 5\n"), &[]);
+        let writes = "b.items[0] = 5\nb.items[1] = 6\n";
+        let twice = rc_stats(&program(field, value, writes), &[]);
+        assert!(once.contains(copies), "{once}");
+        assert!(twice.contains(copies), "{twice}");
+    }
 }
 
 /// A write into a list nothing else holds copies nothing.
@@ -103,28 +118,38 @@ println(f"{a[0].x}")
     assert!(line.contains("cow_copy=0"), "{line}");
 }
 
-/// A struct rebuilt because the list holding it was shared counts as a copy
-/// as well: the write copies the shared list, the two lists then share the
-/// element, and the write rebuilds it — two copies.
+/// A write into an element of a shared list copies the list, and the struct
+/// with it, which the list holds in place — one copy. A struct too large for
+/// that is a block the two lists then share, and rebuilding it counts as a
+/// copy as well.
 #[test]
 fn test_rc_stats_counts_a_struct_copied_by_a_write_through_a_path() {
-    let line = rc_stats(
-        r#"
+    let wide_field = format!("    wide {SIXTEEN_INTS}\n");
+    let wide_value = format!(", wide: {SIXTEEN_VALUES}");
+    for (field, value, copies) in [
+        ("", "", "cow_copy=1"),
+        (wide_field.as_str(), wide_value.as_str(), "cow_copy=2"),
+    ] {
+        let line = rc_stats(
+            &format!(
+                r#"
 use system.io
 use system.collections.list
 
 struct Cell
     x int
     name String
-
-var a = List([Cell(x: 1, name: "n")])
+{field}
+var a = List([Cell(x: 1, name: "n"{value})])
 var b = a
 b[0].x = 2
-println(f"{a[0].x} {b[0].x}")
-"#,
-        &[],
-    );
-    assert!(line.contains("cow_copy=2"), "{line}");
+println(f"{{a[0].x}} {{b[0].x}}")
+"#
+            ),
+            &[],
+        );
+        assert!(line.contains(copies), "{line}");
+    }
 }
 
 #[test]

@@ -27,7 +27,7 @@ use crate::type_checker::context::TypeDefinition;
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::type_checker::value_class::held_value_layout;
+use crate::type_checker::value_class::{held_value_layout, holding, Holding};
 pub use crate::type_checker::value_class::{is_absent_placeholder, LayoutScope};
 
 impl LayoutScope<'_> {
@@ -191,26 +191,26 @@ pub fn is_nullable_pointer_optional(kind: &TypeKind, scope: LayoutScope<'_>) -> 
 /// what the take moves out: `place` is a payload of an optional `body`
 /// holds in a local of its own, reached through boxed layers only, so
 /// moving it out leaves a hole in a box the local still holds; or it is a
-/// payload field of an enum the local holds, the field an optional held as
-/// a pointer or a value held as one counted pointer, which the take moves out
-/// whole. The hole is the innermost
+/// payload field of an enum the local holds, which the take moves out whole:
+/// an optional held as a pointer, a value held as one counted pointer, or a
+/// value held as its bytes with counted members among them. The hole is the innermost
 /// optional the move crosses into: the box's content when the box holds
 /// another optional layer, the nullable pointer the payload is the payload
 /// of, or the enum's field itself. The take writes `None` there in the
 /// statement after the move, so the block keeps its one release and
-/// releases nothing the move handed on. An enum field holding a counted
-/// pointer that is no optional has no empty state of its own: the `None`
-/// written there is a null only the enum's release reads, as the take ends
-/// the enum consumed right after.
+/// releases nothing the move handed on. An enum field that is no optional has
+/// no empty state of its own: the `None` written there clears it to nulls only
+/// the enum's release reads, as the take ends the enum consumed right after.
 ///
-/// A field of an enum place names no variant, so the optional it holds is
-/// read off `moved`, the type of the local the take moves it into.
+/// A field of an enum place may name no variant (a payload held as its bytes
+/// always does, `PlaceElem::VariantField`), so what it holds is read off
+/// `moved`, the type of the local the take moves it into.
 ///
 /// `None` for every other place: one crossing no box (that payload holds
 /// every reference its optional does, and moving it moves the optional's own,
 /// [`is_whole_payload`]), one crossing a layer held as
 /// bytes, the value a box holds when no optional layer is left to empty, a
-/// place past an enum's field, and an enum payload held as bytes.
+/// place past an enum's field, and an enum payload holding nothing counted.
 pub fn taken_payload_hole(
     place: &crate::mir::Place,
     moved: &TypeKind,
@@ -219,6 +219,9 @@ pub fn taken_payload_hole(
     use crate::mir::place::PlaceElem;
     let scope = body.layout_scope();
     let kind = &body.local_decls.get(place.local.0)?.ty.kind;
+    if let [PlaceElem::VariantField { .. }] = place.projection.as_slice() {
+        return matches!(holding(moved, scope), Holding::Inline(_)).then(|| place.clone());
+    }
     if let [PlaceElem::Field(field)] = place.projection.as_slice() {
         if *field > 0 && is_payload_enum(kind, scope) {
             let outermost = OptionalLayers::of(moved, scope).reprs().into_iter().next();
@@ -272,9 +275,9 @@ pub fn is_payload_enum(kind: &TypeKind, scope: LayoutScope<'_>) -> bool {
 /// right after it, are a take: `take` moves a payload into a local of its
 /// own, out of a box or an enum a local holds, and `fill` writes `None`
 /// into the hole the move leaves ([`taken_payload_hole`]). The hole is a
-/// null pointer or a box's, never an optional held as bytes, so the
-/// absent value brings everything it needs, whether or not the hole's own
-/// type can be read off its place.
+/// null pointer, a box's, or a payload held as its bytes that names its
+/// variant, so the absent value brings everything it needs: a null, or the
+/// bytes to clear.
 pub fn filled_take<'s>(
     body: &crate::mir::Body,
     take: &'s crate::mir::StatementKind,

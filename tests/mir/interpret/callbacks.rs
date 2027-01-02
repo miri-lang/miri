@@ -24,7 +24,6 @@ use miri::mir::interpret::{CallbackEntry, CallbackShape, EntryPoint, Machine, Ru
 use miri::mir::rc::RcClassifier;
 use miri::mir::text::{parse_program, ProgramTables};
 use miri::mir::type_facts::TypeFacts;
-use miri::type_checker::value_class::CountedAggregates;
 
 /// A string handed to a list, which is then cleared: the list's release
 /// callback releases the string's one reference. With `clears` twice, the
@@ -189,14 +188,13 @@ fn run_handing(clears: usize, held: Option<u64>) -> (Result<(), Trap>, Vec<u64>,
     FREED.with_borrow_mut(Vec::clear);
     HELD.set(held);
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
+        rc_classifier: RcClassifier::new(Default::default()),
         resource_types: Default::default(),
     };
     let bodies = parse_program(&program(clears), &crate::mir::text::runtime, &tables)
         .expect("the body reads");
     let facts = TypeFacts::new(
         Default::default(),
-        CountedAggregates::SHIPPED,
         Default::default(),
         Default::default(),
         [],

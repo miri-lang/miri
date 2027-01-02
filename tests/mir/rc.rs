@@ -5,7 +5,7 @@ use miri::ast::expression::ExpressionKind;
 use miri::ast::type_arguments::{TypeArgKind, TypeArgument};
 use miri::ast::types::{Type, TypeKind};
 use miri::error::syntax::Span;
-use miri::type_checker::value_class::{slot_release, CountedAggregates, LayoutScope, SlotRelease};
+use miri::type_checker::value_class::{slot_release, LayoutScope, SlotRelease};
 use std::collections::HashMap;
 
 fn expr_ty(kind: TypeKind) -> TypeArgument {
@@ -19,7 +19,7 @@ fn expr_ty(kind: TypeKind) -> TypeArgument {
 #[test]
 fn a_slot_holding_a_heap_value_is_counted() {
     let definitions = HashMap::new();
-    let scope = LayoutScope::closed(&definitions, CountedAggregates::SHIPPED);
+    let scope = LayoutScope::closed(&definitions);
     let int_expr = Box::new(expr_ty(TypeKind::Int));
     let class = TypeKind::Custom("MyClass".to_string(), None);
     assert_eq!(slot_release(&TypeKind::String, scope), SlotRelease::Word);
@@ -46,7 +46,7 @@ fn a_slot_holding_a_function_value_is_counted() {
         return_type: None,
     }));
     let definitions = HashMap::new();
-    let scope = LayoutScope::closed(&definitions, CountedAggregates::SHIPPED);
+    let scope = LayoutScope::closed(&definitions);
     assert_eq!(slot_release(&fn_kind, scope), SlotRelease::Word);
 }
 
@@ -56,7 +56,7 @@ fn a_slot_holding_a_function_value_is_counted() {
 #[test]
 fn a_vector_held_as_its_bytes_is_no_counted_element_or_slot() {
     let definitions = HashMap::new();
-    let scope = LayoutScope::closed(&definitions, CountedAggregates::SHIPPED);
+    let scope = LayoutScope::closed(&definitions);
     let vec3 = TypeKind::Custom("Vec3".to_string(), Some(vec![expr_ty(TypeKind::F32)]));
     assert_eq!(slot_release(&vec3, scope), SlotRelease::Nothing);
 }
@@ -137,10 +137,7 @@ fn classify(
             _ => None,
         })
         .expect("`probe` declares the parameter");
-    let classifier = RcClassifier::new(
-        Rc::new(result.type_checker.type_definitions().clone()),
-        CountedAggregates::SHIPPED,
-    );
+    let classifier = RcClassifier::new(Rc::new(result.type_checker.type_definitions().clone()));
     let open: HashSet<String> = open.iter().map(|name| name.to_string()).collect();
     question(&classifier, &declared.kind, &open)
 }
@@ -205,7 +202,7 @@ fn rc_classifier_never_counts_scalars_or_open_parameters() {
 fn rc_classifier_never_counts_void() {
     use miri::mir::rc::RcClassifier;
     use std::collections::HashSet;
-    let classifier = RcClassifier::new(Default::default(), CountedAggregates::SHIPPED);
+    let classifier = RcClassifier::new(Default::default());
     let open = HashSet::new();
     assert!(!classifier.holds_counted(&TypeKind::Void, &open));
 }
@@ -290,18 +287,8 @@ fn a_slot_is_counted_exactly_when_its_value_is() {
     let definitions = result.type_checker.type_definitions().clone();
     let open: HashSet<String> = HashSet::from(["T".to_string()]);
     let scopes = [
-        (
-            "closed",
-            LayoutScope::closed(&definitions, CountedAggregates::SHIPPED),
-        ),
-        (
-            "open T",
-            LayoutScope::new(&definitions, CountedAggregates::SHIPPED, &open),
-        ),
-        (
-            "inline",
-            LayoutScope::closed(&definitions, CountedAggregates::Inline),
-        ),
+        ("closed", LayoutScope::closed(&definitions)),
+        ("open T", LayoutScope::new(&definitions, &open)),
     ];
     let disagreements: Vec<String> = every_kind()
         .iter()

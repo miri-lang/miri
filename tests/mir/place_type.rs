@@ -9,7 +9,6 @@ use miri::error::syntax::Span;
 use miri::mir::place::PlaceElem;
 use miri::mir::place_type::PlaceTypes;
 use miri::mir::{Body, ExecutionModel, Local, LocalDecl, Place};
-use miri::type_checker::value_class::CountedAggregates;
 
 fn ty(kind: TypeKind) -> Type {
     Type::new(kind, Span::default())
@@ -122,10 +121,7 @@ fn slot_definitions(
 fn slot_body() -> Body {
     use miri::mir::rc::RcClassifier;
     let mut body = Body::new(0, Span::default(), ExecutionModel::Cpu);
-    body.rc_classifier = RcClassifier::new(
-        std::rc::Rc::new(slot_definitions()),
-        CountedAggregates::SHIPPED,
-    );
+    body.rc_classifier = RcClassifier::new(std::rc::Rc::new(slot_definitions()));
     let slot = TypeKind::Custom("Slot".to_string(), Some(vec![written(TypeKind::String)]));
     for kind in [TypeKind::Void, slot] {
         body.new_local(LocalDecl::new(ty(kind), Span::default()));

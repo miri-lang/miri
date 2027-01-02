@@ -108,6 +108,22 @@ pub static MAP_GET_CHECKED: Intrinsic = Intrinsic {
         ..PLAIN
     },
 };
+/// Writes the value [`MAP_GET_CHECKED`] lent for a key back over that
+/// entry: the references among its bytes are the entry's own, so the map takes
+/// none and releases none.
+pub static MAP_PUT_BACK: Intrinsic = Intrinsic {
+    name: rt::MAP_PUT_BACK,
+    params: &[
+        W,
+        ParamUse::LooksUp(ElementRole::Key),
+        ParamUse::PutsBack(ElementRole::Value),
+    ],
+    result: OWNED,
+    flags: Flags {
+        matches_receiver: true,
+        ..PLAIN
+    },
+};
 pub static LIST_NEW_FROM_RAW: Intrinsic = entry(rt::LIST_NEW_FROM_RAW, &[R, S, S]);
 pub static LIST_NEW_FROM_MANAGED_ARRAY: Intrinsic =
     entry(rt::LIST_NEW_FROM_MANAGED_ARRAY, &[R, S, S]);
@@ -181,6 +197,7 @@ const INTRINSICS: &[&Intrinsic] = &[
     &STRING_APPEND_INT,
     &STRING_APPEND_UINT,
     &MAP_GET_CHECKED,
+    &MAP_PUT_BACK,
     &LIST_NEW_FROM_RAW,
     &LIST_NEW_FROM_MANAGED_ARRAY,
     &ARRAY_SLICE,

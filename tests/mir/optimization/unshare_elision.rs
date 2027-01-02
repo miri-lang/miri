@@ -28,6 +28,8 @@ use miri::pipeline::Pipeline;
 use crate::integration::memory::nbody_programs::nbody_owned;
 use miri::runtime_fns::rt;
 
+/// A `Cell` is too large to hold in place, so a list of them holds counted
+/// blocks and a write through an element asks whether the element is shared.
 const CELL: &str = r#"
 use system.io
 use system.collections.list
@@ -35,6 +37,10 @@ use system.collections.list
 struct Cell
     x int
     name String
+    wide (int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int)
+
+fn sixteen() (int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int)
+    (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
 "#;
 
 /// The bodies `source` compiles to, after reference counting and elision.
@@ -702,7 +708,7 @@ fn touch(start [Cell], i int) [Cell]
     l
 
 fn main()
-    var c = List([Cell(x: 0, name: "a")])
+    var c = List([Cell(x: 0, name: "a", wide: sixteen())])
     c = touch(c, 0)
     println(f"{c[0].x}")
 "#
@@ -774,6 +780,34 @@ fn touch(start [Cell], i int) [Cell]
     // Each removed check jumps to its "not shared" path, so only the copy
     // paths of the two checks kept are still reached.
     assert_eq!(reachable_copies(&body), 2);
+}
+
+/// A struct small enough to hold in place is part of the list's own buffer:
+/// once the list is its own, so is every element, and a write through one
+/// asks about the list alone.
+#[test]
+fn test_writes_to_an_element_held_in_place_ask_about_the_list_alone() {
+    let source = r#"
+use system.io
+use system.collections.list
+
+struct Cell
+    x int
+    name String
+
+fn touch(start [Cell], i int) [Cell]
+    var l = start
+    l[i].x = 1
+    l[i].x = 2
+    l[i].name = "y"
+    l
+
+fn main()
+    println("ok")
+"#;
+    let body = body_named(source, ".touch");
+    assert_eq!(reachable_checks(&body), 1);
+    assert_eq!(reachable_copies(&body), 1);
 }
 
 #[test]

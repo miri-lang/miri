@@ -27,7 +27,6 @@ use miri::mir::{
 };
 use miri::type_checker::context::{FieldInfo, StructDefinition};
 use miri::type_checker::utils::{Instantiations, ResourceTypes};
-use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -475,8 +474,7 @@ fn storing_method(statements: Vec<Statement>) -> Body {
         vec![block(statements, TerminatorKind::Return)],
     );
     body.signature.receiver = Some(Local(1));
-    body.rc_classifier =
-        RcClassifier::new(Rc::new(holder_definitions()), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(holder_definitions()));
     body
 }
 
@@ -571,7 +569,7 @@ fn a_stored_value_read_again_stays_borrowed() {
 #[test]
 fn a_store_into_a_field_of_unknown_type_stays_borrowed() {
     let mut program = holder_program(storing_statements());
-    program[0].1.rc_classifier = RcClassifier::new(Default::default(), CountedAggregates::SHIPPED);
+    program[0].1.rc_classifier = RcClassifier::new(Default::default());
     let facts = decide_with(&mut program, &holder_definitions());
     assert!(!owned(&facts, 0).contains(&true));
 }

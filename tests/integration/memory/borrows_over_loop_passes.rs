@@ -348,7 +348,8 @@ for c in self.items
     );
 }
 
-/// A struct holding a resource, and an optional one, are resources too.
+/// A struct or a tuple holding a resource, and an optional of either or of
+/// the resource itself, are resources too.
 #[test]
 fn a_list_of_values_holding_a_resource_lends_them_the_same_way() {
     let program = |elements: &str, held: &str, passed: &str| {
@@ -389,7 +390,12 @@ fn main()
 "#
         )
     };
-    for (elements, held) in [("Seat", "Seat(Conn(7), 1)"), ("Conn?", "Conn(7)")] {
+    for (elements, held) in [
+        ("Seat", "Seat(Conn(7), 1)"),
+        ("(Conn, int)", "(Conn(7), 1)"),
+        ("Seat?", "Seat(Conn(7), 1)"),
+        ("Conn?", "Conn(7)"),
+    ] {
         let keeping = format!("fn(row {elements}) bool: racks.keep(row)");
         assert_refused_at(
             &program(elements, held, &keeping),

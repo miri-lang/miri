@@ -1,0 +1,46 @@
+// A struct read out of an enum's payload is retained member by member, read
+// off the variant the place names.
+// run: verify
+// expect: clean
+// declare {
+// struct Record
+//     name String
+//     last String
+// enum Slot
+//     Empty
+//     Full(Record)
+// }
+body "main" cpu args 0 source 0 {
+  signature {
+    allocator _1
+  }
+  let _0: int
+  let _1: int name "allocator" user
+  let _2: string name "s" user
+  let _3: Record
+  let _4: Slot name "a" user
+  let _5: Record name "b" user
+  bb0: {
+    live _1;
+    _1 = use const i32 0: int;
+    live _2;
+    call _2 = func (method "String"<> . "concat"<>): identifier(const str "a": string, const str "b": string, copy _1) flags [quiet] -> bb1
+  }
+  bb1: {
+    _3 = aggregate struct<Record>(move _2, const str "c": string);
+    dead _2 moved;
+    live _4;
+    _4 = aggregate enum "Slot" "Full"(const i8 1: int, move _3);
+    dead _3 moved;
+    live _5;
+    incref _4.<1>0;
+    _5 = use copy _4.<1>0;
+    decref _5;
+    dead _5 scope;
+    decref _4;
+    dead _4 scope;
+    _0 = use const i8 0: int;
+    dead _1 scope;
+    return
+  }
+}

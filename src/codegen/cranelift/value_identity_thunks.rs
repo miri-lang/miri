@@ -15,7 +15,8 @@
 //!
 //! A tuple that is the element itself, rather than an optional's payload, is
 //! matched through the equality and hash the pipeline lowers from its `==`,
-//! as a struct is.
+//! as a struct is, and so is an optional with a counted member among its
+//! bytes.
 //!
 //! [`emit_identity_walk`] is the one emitter of both walks: the thunks a
 //! compiled program links are built through it, and so is the walk the
@@ -23,7 +24,7 @@
 
 use crate::codegen::cranelift::held_enums::{column_member, load_tag};
 use crate::codegen::cranelift::translator::FunctionTranslator;
-use crate::codegen::cranelift::value_locals::{scalar_type, uncompiled_counted_member};
+use crate::codegen::cranelift::value_locals::scalar_type;
 use crate::error::CodegenError;
 use crate::mir::symbol::{Symbol, ThunkKind};
 use crate::mir::type_facts::{CallbackRole, FieldRepr, LayoutShape, ScalarKind, ValueLayout};
@@ -194,7 +195,11 @@ fn mix_member(
             Ok(mix_word(builder, hash, word))
         }
         FieldRepr::Value(inner) => mix_members(builder, address, inner, at, hash),
-        FieldRepr::Counted => Err(uncompiled_counted_member()),
+        FieldRepr::Counted => Err(CodegenError::Internal(
+            "a value with a counted member is hashed by its bytes, which hold an address and not \
+             the value there"
+                .to_string(),
+        )),
         FieldRepr::OptionTag => Ok(hash),
         FieldRepr::Overlay(_) => Err(CodegenError::Internal(
             "an enum's payload column is hashed apart from its tag".to_string(),

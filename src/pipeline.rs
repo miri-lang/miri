@@ -51,7 +51,6 @@ use crate::mir::lowering::instance_demand::{
 };
 use crate::type_checker::context::TypeDefinition;
 use crate::type_checker::instantiation_requirements::pins_of;
-use crate::type_checker::value_class::CountedAggregates;
 use crate::type_checker::{CompiledInstance, DeclaredFunction, ModuleId, TypeChecker};
 
 /// Result of running and capturing a program's output and exit status.
@@ -823,8 +822,6 @@ pub struct Pipeline {
     verify_mir: bool,
     /// How `run` generates the code of the program it executes.
     run_codegen: CodegenMode,
-    /// How the programs compiled hold an aggregate with a counted member.
-    counted_aggregates: CountedAggregates,
 }
 
 impl Default for Pipeline {
@@ -855,7 +852,6 @@ impl Pipeline {
             source_path: None,
             verify_mir: false,
             run_codegen: CodegenMode::default(),
-            counted_aggregates: CountedAggregates::SHIPPED,
         }
     }
 
@@ -885,13 +881,6 @@ impl Pipeline {
         self
     }
 
-    /// Configure how the programs compiled hold an aggregate with a counted
-    /// member.
-    pub fn with_counted_aggregates(mut self, aggregates: CountedAggregates) -> Self {
-        self.counted_aggregates = aggregates;
-        self
-    }
-
     /// Returns the entry-point source path, if configured.
     pub fn source_path(&self) -> Option<&str> {
         self.source_path.as_deref()
@@ -899,26 +888,9 @@ impl Pipeline {
 
     /// Build a `TypeChecker` configured with this pipeline's source directory.
     fn make_type_checker(&self) -> TypeChecker {
-        let type_checker = match &self.source_dir {
+        match &self.source_dir {
             Some(dir) => TypeChecker::with_source_dir(dir.clone()),
             None => TypeChecker::new(),
-        };
-        type_checker.with_counted_aggregates(self.aggregates())
-    }
-
-    /// How the programs compiled hold an aggregate with a counted member:
-    /// what the pipeline was configured with, or its own bytes when the
-    /// environment sets `MIRI_INLINE_AGGREGATES`.
-    ///
-    /// TODO: the variable lets the whole suite run under the representation no
-    /// program ships with yet; it goes with [`CountedAggregates`].
-    fn aggregates(&self) -> CountedAggregates {
-        let is_asked =
-            std::env::var_os("MIRI_INLINE_AGGREGATES").is_some_and(|set| !set.is_empty());
-        if is_asked {
-            CountedAggregates::Inline
-        } else {
-            self.counted_aggregates
         }
     }
 

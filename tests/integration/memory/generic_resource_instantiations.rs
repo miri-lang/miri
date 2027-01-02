@@ -189,7 +189,7 @@ fn main()
     println("after keep")
 "#,
         )),
-        "kept\nleaving keep\nafter keep\nclosed 3",
+        "kept\nclosed 3\nleaving keep\nafter keep",
     );
     let program = with_handle(&format!(
         "{PAIR}\n{}",

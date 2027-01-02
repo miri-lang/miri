@@ -1,7 +1,6 @@
 // The same body with the retain of the copy left out: both holders release
 // the one reference to the string.
 // run: verify
-// aggregates: inline
 // expect: finding: holds a copy of `_3`, made in bb1 with no retain of the counted members among its bytes, and releases them, so each is released twice
 // declare {
 // struct Record

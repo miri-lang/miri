@@ -31,9 +31,10 @@
 //! value a lookup of `m` under `k` hands back, and that lookup runs again
 //! wherever the entry is read: it names the entry anew and changes nothing.
 //! The walked place then lies in the map, so a call writing the map in place
-//! inside the loop is a change, but for the store under `k` of a copy of
-//! the entry looked up under it — the copy a write makes of a shared entry
-//! first.
+//! inside the loop is a change, but for two that leave the entry looked up
+//! under `k` where it was: the store under `k` of a copy of it — the copy a
+//! write makes of a shared entry first — and the call putting it back after a
+//! write into the bytes the lookup lent.
 
 use super::{local_display_name, VerificationViolation};
 use crate::mir::analysis::dominators::DominatorTree;
@@ -310,7 +311,12 @@ impl<'b> WalkedLoop<'b> {
         (args.iter().enumerate()).filter_map(move |(position, arg)| {
             let place = arg.place().filter(|place| self.holds_walked(place))?;
             let how = match callee.runtime {
-                Some(effect) if self.stores_entry_copy_back(effect, args) => None,
+                Some(effect)
+                    if self.stores_entry_copy_back(effect, args)
+                        || self.puts_lent_entry_back(effect, args) =>
+                {
+                    None
+                }
                 Some(effect) => runtime_change(effect, position),
                 None => {
                     let writes_receiver = position == 0 && callee.writes_receiver;
@@ -355,6 +361,23 @@ impl<'b> WalkedLoop<'b> {
         let entry = copied
             .filter(|copied| copied.projection.is_empty())
             .and_then(|copied| self.lookups.get(&copied.local));
+        entry.is_some_and(|entry| entry.map == *map && entry.key == *key)
+    }
+
+    /// Whether a call to the entry point `effect` with `args` puts back,
+    /// under the key of an entry the loop looks up, the value that lookup
+    /// lent: the entry's own bytes, whose every write is judged where it is
+    /// made.
+    fn puts_lent_entry_back(&self, effect: &RuntimeEffect, args: &[Operand]) -> bool {
+        let Some(value_at) = effect.put_back_position() else {
+            return false;
+        };
+        let place_at = |position: usize| args.get(position).and_then(Operand::place);
+        let (Some(map), Some(key), Some(value)) = (place_at(0), place_at(1), place_at(value_at))
+        else {
+            return false;
+        };
+        let entry = (self.lookups.get(&value.local)).filter(|_| value.projection.is_empty());
         entry.is_some_and(|entry| entry.map == *map && entry.key == *key)
     }
 

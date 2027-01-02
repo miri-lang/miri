@@ -98,15 +98,21 @@ fn main()
 }
 
 #[test]
-fn test_trap_1_inline_aggregate_counting() {
+fn test_trap_1_instances_are_counted_with_every_checker_off() {
     let code = r#"
+class Point
+    var x int
+    var name String
+
 fn main()
     let tuple = (42, "test")
-    println("tuple created")
+    let point = Point(x: tuple.0, name: tuple.1)
+    println(point.name)
 "#;
-    // Inline aggregates like tuples should be counted even with MIRI_LEAK_CHECK=0
-    // and MIRI_HEAP_GUARD=0 (the "trap" being that they're only counted if
+    // The block of a class instance is counted even with MIRI_LEAK_CHECK=0
+    // and MIRI_HEAP_GUARD=0 (the "trap" being that it's only counted if
     // ensure_exit_handler_registered is called, which now happens at startup).
+    // The tuple beside it is held in place and has no block.
     let breakdown = parse_alloc_count_breakdown_with_env(
         code,
         &[
@@ -116,12 +122,7 @@ fn main()
         ],
     );
 
-    // Verify inline count is at least 1
-    assert!(
-        breakdown.inline >= 1,
-        "Expected at least 1 inline allocation for tuple, but got inline={}",
-        breakdown.inline
-    );
+    assert_eq!(breakdown.inline, 1);
 }
 
 /// The leak is a cycle of two nodes, each holding a list: reference counting
@@ -222,4 +223,40 @@ fn main():
         "Total allocation count {} does not equal sum of parts: rc={} + inline={} + buffers={} + raw={}",
         reported_total, breakdown.rc, breakdown.inline, breakdown.buffers, breakdown.raw
     );
+}
+
+/// A list holds its structs in its own buffer: a record costs the string it
+/// names and nothing for itself, and reading or writing its members costs
+/// nothing more.
+#[test]
+fn a_struct_in_a_list_costs_only_the_strings_it_holds() {
+    let program = |records: usize| {
+        format!(
+            r#"
+use system.collections.list
+
+struct Record
+    name String
+    count int
+
+fn main()
+    var records = List<Record>()
+    records.reserve({records})
+    for i in 0..{records}
+        records.push(Record(name: f"n{{i}}", count: i))
+    var total = 0
+    for i in 0..{records}
+        records[i].count += 1
+        total += records[i].count
+    println(f"{{total > 0}}")
+"#
+        )
+    };
+    let counted = |records: usize| {
+        let found = parse_alloc_count_breakdown(&program(records));
+        found.rc + found.inline + found.buffers + found.raw
+    };
+    // The two programs differ in the number of records alone, and a name this
+    // short is one allocation.
+    assert_eq!(counted(110) - counted(10), 100);
 }

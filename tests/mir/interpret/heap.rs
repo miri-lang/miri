@@ -25,7 +25,6 @@ use miri::ast::types::Type;
 use miri::mir::interpret::{EntryPoint, Machine, RuntimeCalls, Trap, Value};
 use miri::mir::rc::RcClassifier;
 use miri::mir::text::{parse_program, ProgramTables};
-use miri::type_checker::value_class::CountedAggregates;
 
 /// A string the caller hands in, retained once.
 const RETAINED: &str = r#"
@@ -168,7 +167,7 @@ fn run(program: &str, payload: u64, guarded: bool, live: &[u64]) -> Result<Value
     LIVE.set(live.to_vec());
     ASKED.set(0);
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
+        rc_classifier: RcClassifier::new(Default::default()),
         resource_types: Default::default(),
     };
     let bodies =

@@ -136,7 +136,12 @@ impl Walk<'_, '_> {
             return;
         }
         match kind {
-            TypeKind::Option(inner) | TypeKind::Linear(inner) => self.visit(&inner.kind, depth + 1),
+            TypeKind::Option(inner) => {
+                if !self.record_synthesized_equality(kind) {
+                    self.visit(&inner.kind, depth + 1);
+                }
+            }
+            TypeKind::Linear(inner) => self.visit(&inner.kind, depth + 1),
             TypeKind::Tuple(parts) => {
                 if !self.record_synthesized_equality(kind) {
                     for part in parts {

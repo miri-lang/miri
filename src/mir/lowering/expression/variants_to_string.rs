@@ -15,6 +15,7 @@ use crate::error::lowering::LoweringError;
 use crate::error::syntax::Span;
 use crate::mir::lowering::context::LoweringContext;
 use crate::mir::lowering::expression::{emit_string_concat, ValueRenderer};
+use crate::mir::lowering::helpers::payload_elem;
 use crate::mir::terminator::Discriminant;
 use crate::mir::{
     BasicBlock, Constant, Operand, Place, PlaceElem, Rvalue, StatementKind as MirStatementKind,
@@ -128,7 +129,7 @@ pub(super) fn emit_option_to_string(
 /// variants with payloads (name + comma-separated payloads + closing paren).
 fn emit_enum_variant_string(
     ctx: &mut LoweringContext,
-    variant_name: &str,
+    (variant, variant_name): (usize, &str),
     payload_types: &[Type],
     concrete_payload_types: &[Type],
     enum_place: &Place,
@@ -152,9 +153,7 @@ fn emit_enum_variant_string(
 
             // Read the payload at Field(payload_idx + 1) and assign to the temp.
             let mut payload_place = enum_place.clone();
-            payload_place
-                .projection
-                .push(PlaceElem::Field(payload_idx + 1));
+            (payload_place.projection).push(payload_elem(ctx, variant, payload_idx, payload_ty));
             ctx.push_statement(crate::mir::Statement {
                 kind: MirStatementKind::Assign(
                     Place::new(payload_temp),
@@ -306,7 +305,7 @@ fn emit_enum_variant_blocks(
 
         let variant_str = emit_enum_variant_string(
             ctx,
-            variant_name,
+            (variant_idx, variant_name),
             payload_types,
             &concrete_payload_types,
             enum_place,

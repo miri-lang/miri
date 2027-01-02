@@ -533,10 +533,12 @@ pub mod ffi {
         }
         if list_ref.elem_size != std::mem::size_of::<usize>() {
             list_ref.elem_callbacks = (*array).element_callbacks();
-            for i in 0..list_ref.len {
-                let slot = list_ref.data.add(i * list_ref.elem_size);
-                list_ref.elem_callbacks.share_slot(slot, list_ref.elem_size);
-            }
+            crate::hooked_blocks::while_passing_on(|| {
+                for i in 0..list_ref.len {
+                    let slot = list_ref.data.add(i * list_ref.elem_size);
+                    list_ref.elem_callbacks.share_slot(slot, list_ref.elem_size);
+                }
+            });
             return list;
         }
         for i in 0..list_ref.len {

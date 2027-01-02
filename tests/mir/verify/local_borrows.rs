@@ -28,7 +28,6 @@ use miri::mir::{
 };
 use miri::runtime_fns::rt;
 use miri::type_checker::context::{ClassDefinition, TypeDefinition};
-use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
@@ -692,13 +691,10 @@ fn instance_borrowing_body(call: Terminator) -> Recorded {
     recorded.body.local_decls[1].ty = list.clone();
     recorded.body.local_decls[3].ty = instance;
     recorded.body.local_decls[4].ty = list;
-    recorded.body.rc_classifier = RcClassifier::new(
-        Rc::new(HashMap::from([(
-            "Gauge".to_string(),
-            TypeDefinition::Class(gauge_class()),
-        )])),
-        CountedAggregates::SHIPPED,
-    );
+    recorded.body.rc_classifier = RcClassifier::new(Rc::new(HashMap::from([(
+        "Gauge".to_string(),
+        TypeDefinition::Class(gauge_class()),
+    )])));
     recorded
 }
 
@@ -1454,8 +1450,7 @@ fn shelf_borrowing_body(held: Type, read: Vec<PlaceElem>, middle: Vec<Statement>
         0,
         vec![block(statements, ret())],
     );
-    body.rc_classifier =
-        RcClassifier::new(Rc::new(shelf_definitions(held)), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(shelf_definitions(held)));
     Recorded {
         body,
         ownership: OwnershipFacts {
@@ -1621,8 +1616,7 @@ fn hooked_shelf_running(beside: Type, middle: Vec<Statement>, knows_the_shelf: b
     }
     recorded.body.resource_types =
         Rc::new(ResourceTypes::of(&decided_over, &Instantiations::new()));
-    recorded.body.rc_classifier =
-        RcClassifier::new(Rc::new(definitions), CountedAggregates::SHIPPED);
+    recorded.body.rc_classifier = RcClassifier::new(Rc::new(definitions));
     recorded
 }
 
@@ -2063,10 +2057,7 @@ fn pair_written_after_a_check_at(
             block(tail, ret()),
         ],
     );
-    body.rc_classifier = RcClassifier::new(
-        Rc::new(shelf_definitions(string_ty())),
-        CountedAggregates::SHIPPED,
-    );
+    body.rc_classifier = RcClassifier::new(Rc::new(shelf_definitions(string_ty())));
     Recorded {
         body,
         ownership: OwnershipFacts {
@@ -2264,10 +2255,7 @@ fn a_borrow_across_a_copy_of_a_nested_struct_written_back_whole_into_its_owner_i
 fn parameter_borrow_beside_shelf(middle: Vec<Statement>) -> Recorded {
     let mut body = parameter_borrowing_body(goto(1), middle);
     body.local_decls[4].set_ty(named_ty("Shelf"));
-    body.rc_classifier = RcClassifier::new(
-        Rc::new(shelf_definitions(string_ty())),
-        CountedAggregates::SHIPPED,
-    );
+    body.rc_classifier = RcClassifier::new(Rc::new(shelf_definitions(string_ty())));
     body
 }
 
@@ -2318,8 +2306,7 @@ fn a_borrow_of_a_parameter_element_across_a_word_stored_into_a_held_element_is_r
     );
     body.local_decls[4].set_ty(named_ty("Shelf"));
     let held = super::collection_ty("List", &[TypeKind::Int]);
-    body.rc_classifier =
-        RcClassifier::new(Rc::new(shelf_definitions(held)), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(shelf_definitions(held)));
     assert_refused(&body, "a word stored into an element a class field holds");
 }
 

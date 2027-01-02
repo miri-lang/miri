@@ -21,6 +21,7 @@
 //! retaining it rather than moving it, and reads an element or field of a
 //! resource through a retained temporary.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -34,6 +35,21 @@ static HOOKED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
 /// How many blocks [`HOOKED`] holds, read without its lock so a program with
 /// none skips every lookup.
 static HOOKED_LIVE: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    /// Whether this thread is passing elements on ([`while_passing_on`]).
+    static PASSING_ON: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f`, whose increments count again elements on their way out of a
+/// container that is freed right after: each has a second holder
+/// only in between, so the check lets these increments through.
+pub(crate) fn while_passing_on<R>(f: impl FnOnce() -> R) -> R {
+    let outer = PASSING_ON.replace(true);
+    let result = f();
+    PASSING_ON.set(outer);
+    result
+}
 
 /// Who made an increment the check looks at, named in its report.
 #[derive(Clone, Copy)]
@@ -121,7 +137,19 @@ pub(crate) unsafe fn check_retain(payload: *mut u8, by: Increment) {
     if payload.is_null() || HOOKED_LIVE.load(Ordering::Relaxed) == 0 {
         return;
     }
-    if !with_hooked(|hooked| hooked.contains(&(payload as usize))) {
+    check_hooked_retain(payload, by);
+}
+
+/// [`check_retain`] where a hooked block is live. Kept out of line: every
+/// retain of a compiled program asks the question above, and a program with no
+/// hooked block pays nothing past it.
+///
+/// # Safety
+/// As [`check_retain`], and `payload` is not null.
+#[cold]
+#[inline(never)]
+unsafe fn check_hooked_retain(payload: *mut u8, by: Increment) {
+    if PASSING_ON.get() || !with_hooked(|hooked| hooked.contains(&(payload as usize))) {
         return;
     }
     let count = payload.sub(RC_HEADER_SIZE).cast::<usize>().read();

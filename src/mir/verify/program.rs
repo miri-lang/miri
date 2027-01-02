@@ -185,6 +185,9 @@ pub fn verify_program(
         violations.extend(super::verify_resource_transfers(body, ownership, &hooks));
         violations.extend(super::verify_owned_copies(body));
         violations.extend(super::verify_retained_copies(body));
+        violations.extend(super::verify_resource_retains(body));
+        violations.extend(super::verify_member_stores(body));
+        violations.extend(super::verify_lent_entries(body));
         // TODO: this check runs only under --verify-mir; a normal build does
         // not check that in-place writes land on unshared collections.
         violations.extend(super::verify_unshared_writes(body, ownership));

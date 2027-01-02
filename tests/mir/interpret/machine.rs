@@ -21,7 +21,6 @@ use miri::type_checker::context::{
     ClassDefinition, EnumDefinition, GenericDefinition, MethodInfo, TypeDefinition,
 };
 use miri::type_checker::resource_types::ResourceTypes;
-use miri::type_checker::value_class::CountedAggregates;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -44,7 +43,7 @@ body "main" cpu args 0 {
 #[test]
 fn a_constant_table_read_is_refused_as_a_form_the_interpreter_does_not_run() {
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
+        rc_classifier: RcClassifier::new(Default::default()),
         resource_types: Default::default(),
     };
     let bodies =
@@ -120,7 +119,7 @@ body "main" cpu args 0 {{
 "#
     );
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Rc::new(class_definitions()), CountedAggregates::SHIPPED),
+        rc_classifier: RcClassifier::new(Rc::new(class_definitions())),
         resource_types: Default::default(),
     };
     let bodies =
@@ -191,9 +190,8 @@ fn instances_of_a_class_carrying_no_class_word_are_not_compared() {
 }
 
 /// The blocks a run building an instance of `Plain`, and a tuple holding it
-/// beside an `int`, asks the runtime for and reports to it, each once, in a
-/// program holding such a tuple as `aggregates` says.
-fn blocks_of_a_tuple_with_an_instance(aggregates: CountedAggregates) -> usize {
+/// beside an `int`, asks the runtime for and reports to it, each once.
+fn blocks_of_a_tuple_with_an_instance() -> usize {
     let program = r#"
 body "main" cpu args 0 {
   let _0: int
@@ -208,7 +206,7 @@ body "main" cpu args 0 {
 }
 "#;
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Rc::new(class_definitions()), aggregates),
+        rc_classifier: RcClassifier::new(Rc::new(class_definitions())),
         resource_types: Default::default(),
     };
     let bodies =
@@ -222,14 +220,14 @@ body "main" cpu args 0 {
     handed.get()
 }
 
-/// A tuple held as its bytes lives where it is built and asks for no block;
-/// held as a block it asks for one beside its member's.
+/// A tuple held as its bytes lives where it is built and asks for no block.
 #[test]
 fn a_tuple_held_as_its_bytes_allocates_no_block() {
-    let inline = blocks_of_a_tuple_with_an_instance(CountedAggregates::Inline);
-    assert_eq!(inline, 1, "the instance alone");
-    let blocks = blocks_of_a_tuple_with_an_instance(CountedAggregates::Blocks);
-    assert_eq!(blocks, 2, "the instance and the tuple");
+    assert_eq!(
+        blocks_of_a_tuple_with_an_instance(),
+        1,
+        "the instance alone"
+    );
 }
 
 /// The enum `name`, its variants each with its payload types.
@@ -312,7 +310,7 @@ body "main" cpu args 0 {{
     );
     let definitions = Rc::new(enum_definitions());
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Rc::clone(&definitions), CountedAggregates::SHIPPED),
+        rc_classifier: RcClassifier::new(Rc::clone(&definitions)),
         resource_types: Rc::new(ResourceTypes::of(&definitions, &Default::default())),
     };
     let bodies =

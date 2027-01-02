@@ -89,8 +89,8 @@ pub enum ElementIdentity {
     /// The value is a float of this width, matched by the number it holds, so
     /// `-0.0` and `0.0` are one element and every NaN is one element.
     Float(FloatWidth),
-    /// The value is an optional held as its bytes, and its bytes are not its
-    /// value: it is matched field by field, through the structural `equals`
+    /// The value is an optional held as bytes none of which is a reference,
+    /// and its bytes are not its value: it is matched field by field, through the structural `equals`
     /// and `hash` thunks named here, which the backend emits from `layout`.
     FieldWise {
         thunks: Box<EqualityThunks>,
@@ -329,12 +329,13 @@ fn float_width(kind: &TypeKind) -> Option<FloatWidth> {
 }
 
 /// The layout of an element of `kind` matched through the field-wise thunks
-/// the backend emits from it: an optional held as its bytes, whose bytes are
-/// not its value. `None` for every other element; a tuple is matched through
-/// the equality synthesized from its `==` instead, wherever it is held.
+/// the backend emits from it: an optional held as bytes none of which is a
+/// reference, which are not its value. `None` for every other element; a
+/// tuple, wherever it is held, and an optional with a counted member among its
+/// bytes are matched through the equality synthesized from their `==` instead.
 ///
 /// TODO: this keeps a second authority for optional identity. A tuple's `==`
-/// and hash are lowered in MIR, but an optional held as its bytes is compared
+/// and hash are lowered in MIR, but an optional of bytes alone is compared
 /// and hashed by a walk codegen derives from its layout. The two agree today
 /// only by convention; optional equals/hash bodies should be lowered from the
 /// same structural walk and these thunks deleted.
@@ -342,7 +343,8 @@ pub fn field_wise_layout(kind: &TypeKind, scope: LayoutScope<'_>) -> Option<Valu
     if !matches!(kind, TypeKind::Option(_)) {
         return None;
     }
-    crate::mir::type_facts::held_value_layout(kind, scope)
+    crate::mir::type_facts::holding(kind, scope)
+        .into_bitwise_layout()
         .filter(|layout| !layout.is_compared_by_bytes())
 }
 

@@ -17,7 +17,6 @@ use miri::mir::{
     ArgMode, Body, ExecutionModel, Local, LocalDecl, Operand, Place, Rvalue, Statement,
     StatementKind, Terminator, TerminatorKind,
 };
-use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -49,9 +48,15 @@ pub fn holder() -> TypeKind {
     TypeKind::Tuple(vec![type_expr(pair()), type_expr(TypeKind::Int)])
 }
 
-/// A counted tuple holding a [`pair`] beside a string.
+/// A tuple holding a [`pair`] beside a string and sixteen ints: too large to
+/// hold in place, so it is one counted block.
 pub fn counted_holder() -> TypeKind {
-    TypeKind::Tuple(vec![type_expr(pair()), type_expr(TypeKind::String)])
+    let wide = TypeKind::Tuple(vec![type_expr(TypeKind::Int); 16]);
+    TypeKind::Tuple(vec![
+        type_expr(pair()),
+        type_expr(TypeKind::String),
+        type_expr(wide),
+    ])
 }
 
 /// A value holding two [`pair`]s, which a runtime index can pick between.
@@ -135,7 +140,7 @@ pub fn body_over(kinds: &[TypeKind], arg_count: usize, entry: BasicBlockData) ->
     body.basic_blocks.push(entry);
     body.basic_blocks
         .push(block(Vec::new(), TerminatorKind::Return));
-    body.rc_classifier = RcClassifier::new(Rc::new(HashMap::new()), CountedAggregates::SHIPPED);
+    body.rc_classifier = RcClassifier::new(Rc::new(HashMap::new()));
     body
 }
 

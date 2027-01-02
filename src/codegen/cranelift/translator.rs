@@ -800,11 +800,14 @@ impl<'a> FunctionTranslator<'a> {
         locals: &HashMap<Local, Variable>,
         type_ctx: &TypeCtx,
     ) -> Result<Option<Value>, CodegenError> {
+        if type_ctx.values.spot(place)?.is_none() {
+            return Ok(None);
+        }
         let is_indexed = place
             .projection
             .iter()
             .any(|elem| matches!(elem, PlaceElem::Index(_, _)));
-        if is_indexed && type_ctx.values.layout(place.local).is_some() {
+        if is_indexed {
             return Self::read_indexed_value_place(builder, ctx, place, locals, type_ctx).map(Some);
         }
         Self::value_place_address(builder, place, locals, type_ctx)?
@@ -2149,7 +2152,8 @@ impl<'a> FunctionTranslator<'a> {
             ),
             FieldRepr::Value(_) | FieldRepr::OptionTag => address,
             FieldRepr::Counted => {
-                return Err(crate::codegen::cranelift::value_locals::uncompiled_counted_member())
+                let word = builder.func.dfg.value_type(base);
+                builder.ins().load(word, MemFlagsData::new(), address, 0)
             }
             FieldRepr::Overlay(_) => {
                 return Err(CodegenError::Internal(
@@ -2239,8 +2243,7 @@ impl<'a> FunctionTranslator<'a> {
         // explicit at the call site rather than inside the resolver).
         let elem_type_kind = Self::resolve_collection_elem_type(base_type);
         // A value held as its bytes is written as raw bytes copied from
-        // `value` (the source element/aggregate address); it carries no
-        // managed pointer to DecRef.
+        // `value` (the source element/aggregate address).
         let inline = elem_type_kind.and_then(|k| inline_stride(k, type_ctx.layout()));
         let elem_size = elem_type_kind.map_or(i64::from(ptr_type.bytes()), |k| {
             array_slot_size(k, type_ctx.layout())
@@ -2252,17 +2255,16 @@ impl<'a> FunctionTranslator<'a> {
         match (inline, elem_type_kind) {
             (Some(_), Some(elem_kind)) => {
                 // Copy the element's bytes inline; `value` is the source
-                // element/aggregate address. Only bytes that hold no
-                // reference are overwritten with nothing released.
-                match crate::mir::type_facts::slot_release(elem_kind, type_ctx.layout_scope()) {
-                    crate::mir::type_facts::SlotRelease::Members => {
-                        return Err(
-                            crate::codegen::cranelift::value_locals::uncompiled_counted_member(),
-                        )
-                    }
-                    crate::mir::type_facts::SlotRelease::Word
-                    | crate::mir::type_facts::SlotRelease::Nothing => {}
-                }
+                // element/aggregate address. What the slot holds is released
+                // first.
+                Self::emit_managed_elem_decref(
+                    builder,
+                    ctx,
+                    elem_addr,
+                    elem_kind,
+                    ptr_type,
+                    type_ctx.layout(),
+                )?;
                 Self::copy_inline_element(builder, value, elem_addr, elem_kind, type_ctx)?;
             }
             (Some(_), None) | (None, None) => {

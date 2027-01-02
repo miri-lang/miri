@@ -310,8 +310,11 @@ impl<'a> FunctionTranslator<'a> {
     /// or a field of them, are ones its caller already guarantees no one
     /// writes during this call.
     ///
-    /// A runtime function takes no such value, and a value is never handed
-    /// over owned, since only a counted local is: either is refused.
+    /// An owned argument is passed the same way: the references among its
+    /// bytes are the callee's to release, and the caller reads the bytes no
+    /// more. A runtime function takes such a value only as an element, which is
+    /// lowered to an address first, and only an element is donated: either is
+    /// refused here.
     pub(crate) fn value_argument(
         address: Value,
         mode: ArgMode,
@@ -323,10 +326,9 @@ impl<'a> FunctionTranslator<'a> {
             ));
         }
         match mode {
-            ArgMode::Out | ArgMode::Borrowed => Ok(address),
-            ArgMode::Owned | ArgMode::Donated => Err(CodegenError::Internal(
-                "a value held as its bytes is handed over, which only a counted local is"
-                    .to_string(),
+            ArgMode::Out | ArgMode::Borrowed | ArgMode::Owned => Ok(address),
+            ArgMode::Donated => Err(CodegenError::Internal(
+                "a value held as its bytes is donated to a function of the program".to_string(),
             )),
         }
     }

@@ -12,7 +12,6 @@ use miri::mir::type_facts::{
     release_plan, CountedSlot, InlineMember, ReleasePlan, TypeDefinition, UnresolvedArgument,
 };
 use miri::type_checker::context::AliasDefinition;
-use miri::type_checker::value_class::CountedAggregates;
 use std::collections::{HashMap, HashSet};
 
 fn ty(kind: TypeKind) -> Type {
@@ -32,10 +31,7 @@ fn plan_in(
     definitions: &HashMap<String, TypeDefinition>,
 ) -> Result<ReleasePlan, UnresolvedArgument> {
     let open = HashSet::new();
-    release_plan(
-        kind,
-        LayoutScope::new(definitions, CountedAggregates::SHIPPED, &open),
-    )
+    release_plan(kind, LayoutScope::new(definitions, &open))
 }
 
 #[test]
@@ -74,10 +70,12 @@ fn a_list_releases_its_elements_only_when_they_are_counted() {
     );
 }
 
+/// A tuple too large to hold in place is one block.
 #[test]
 fn a_tuple_releases_exactly_its_counted_slots_by_position() {
+    let sixteen_ints = TypeKind::Tuple(vec![*arg(TypeKind::Int); 16]);
     let tuple = TypeKind::Tuple(vec![
-        *arg(TypeKind::Int),
+        *arg(sixteen_ints),
         *arg(TypeKind::String),
         *arg(TypeKind::Boolean),
         *arg(TypeKind::List(arg(TypeKind::Int))),
@@ -162,7 +160,7 @@ fn inline_plan(kind: &TypeKind) -> ReleasePlan {
         .type_checker
         .type_definitions()
         .clone();
-    let scope = LayoutScope::closed(&definitions, CountedAggregates::Inline);
+    let scope = LayoutScope::closed(&definitions);
     release_plan(kind, scope).expect("every member is listed")
 }
 
@@ -255,18 +253,4 @@ fn a_collection_of_inline_values_has_counted_elements() {
             counted_element: Some(ty(record()))
         }
     );
-}
-
-/// The same value is one block as programs are compiled today, released
-/// through its own drop thunk.
-#[test]
-fn a_struct_with_a_counted_member_is_a_named_block_as_shipped() {
-    let definitions = type_checker_result(INLINE_RECORDS)
-        .type_checker
-        .type_definitions()
-        .clone();
-    assert!(matches!(
-        plan_in(&record(), &definitions),
-        Ok(ReleasePlan::Named { .. })
-    ));
 }

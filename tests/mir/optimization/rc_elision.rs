@@ -20,7 +20,6 @@ use miri::mir::symbol::Symbol;
 use miri::mir::terminator::TerminatorKind;
 use miri::mir::{Local, LocalDecl, Operand, Place, PlaceElem, Rvalue, Statement};
 use miri::pipeline::Pipeline;
-use miri::type_checker::value_class::CountedAggregates;
 use miri::type_checker::ModuleId;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -464,7 +463,7 @@ fn test_elision_blocked_by_decref_in_range() {
         make_decref(src),
         make_decref(dest),
     ]);
-    let classifier = RcClassifier::new(Default::default(), CountedAggregates::SHIPPED);
+    let classifier = RcClassifier::new(Default::default());
     let local_decls = make_local_decls_string(3);
 
     let changed = elide_block(&mut block, &classifier, &local_decls);
@@ -495,7 +494,7 @@ fn test_elision_fires_without_decref_in_range() {
         make_assign(dest, src),
         make_decref(dest),
     ]);
-    let classifier = RcClassifier::new(Default::default(), CountedAggregates::SHIPPED);
+    let classifier = RcClassifier::new(Default::default());
     let local_decls = make_local_decls_string(3);
 
     let changed = elide_block(&mut block, &classifier, &local_decls);
@@ -509,9 +508,8 @@ fn test_elision_fires_without_decref_in_range() {
 }
 
 /// The statements left of a retain of the `Record` `_1`, its copy into `_2`,
-/// `between` and a release of `_2` once the pass ran, in a program holding a
-/// struct with a counted member as `aggregates` says.
-fn elided_around(between: StatementKind, aggregates: CountedAggregates) -> usize {
+/// `between` and a release of `_2` once the pass ran.
+fn elided_around(between: StatementKind) -> usize {
     let source = "struct Record\n    name String\n    count int\n\nfn main()\n    return\n";
     let checked = type_checker_result(source).type_checker;
     let definitions = Rc::new(checked.type_definitions().clone());
@@ -531,7 +529,7 @@ fn elided_around(between: StatementKind, aggregates: CountedAggregates) -> usize
         .into_iter()
         .map(|kind| LocalDecl::new(Type::new(kind, span()), span()))
         .collect();
-    let classifier = RcClassifier::new(definitions, aggregates);
+    let classifier = RcClassifier::new(definitions);
     elide_block(&mut block, &classifier, &local_decls);
     block.statements.len()
 }
@@ -569,20 +567,17 @@ fn a_member_changing_hands_keeps_the_pair_of_an_inline_copy() {
         ("addressed in the copy", addressed(name_of(dest))),
     ];
     for (what, change) in changes {
-        let left = elided_around(change, CountedAggregates::Inline);
+        let left = elided_around(change);
         assert_eq!(left, 4, "a member {what} keeps the pair");
     }
 }
 
-/// A read of a member changes nothing either holder counts, so the pair
-/// goes, whether the value is held as its bytes or as a block.
+/// A read of a member changes nothing either holder counts, so the pair goes.
 #[test]
 fn a_member_read_between_leaves_the_pair_redundant() {
-    for aggregates in [CountedAggregates::Blocks, CountedAggregates::Inline] {
-        let read = Rvalue::Use(Operand::Copy(name_of(Local(2))));
-        let between = StatementKind::Assign(Place::new(Local(3)), read);
-        assert_eq!(elided_around(between, aggregates), 2, "{aggregates:?}");
-    }
+    let read = Rvalue::Use(Operand::Copy(name_of(Local(2))));
+    let between = StatementKind::Assign(Place::new(Local(3)), read);
+    assert_eq!(elided_around(between), 2);
 }
 
 /// A local a borrowed local reads from keeps the retain that funds it: the

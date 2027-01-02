@@ -224,6 +224,17 @@ pub fn is_copied_on_entry(body: &Body, ty: &Type) -> bool {
     }
 }
 
+/// Whether a value of type `ty`, held in `body`, is held as its bytes and
+/// holds a resource among them. A copy of its bytes names the resource once
+/// more, and a resource has one owner, so such a copy either reads the value
+/// where it is, holding no reference, or takes the members over by a move.
+pub fn is_resource_held_as_bytes(body: &Body, ty: &Type) -> bool {
+    match slot_release(&ty.kind, body.layout_scope()) {
+        SlotRelease::Members => body.resource_types.holds(&ty.kind),
+        SlotRelease::Word | SlotRelease::Nothing => false,
+    }
+}
+
 /// Whether a value of type `ty`, held in `body`, is a class instance that a
 /// second binding shares and that a write through either name changes for
 /// both: one that is no resource (`resources` says which types are) and

@@ -171,12 +171,7 @@ fn main()
 }
 
 /// A struct holding a resource is a resource itself: a call that keeps the
-/// struct takes the handle with it.
-// TODO: assert "taking\nclosed 1\ndone". The type checker consumes `p`, but
-// a consumed binding's reference is handed on only for a value whose own type
-// runs a drop hook (`ConsumedArguments`), and an inline struct holds no
-// reference of its own: its resource fields would each have to be released
-// where it is consumed. `let q = p` keeps the same late release.
+/// struct takes the handle with it, and its last holder there releases it.
 #[test]
 fn a_struct_holding_a_resource_is_released_with_the_result() {
     assert_heap_guard_output(
@@ -197,7 +192,7 @@ fn main()
     println("done")
 "#,
         ),
-        "taking\ndone\nclosed 1",
+        "taking\nclosed 1\ndone",
     );
 }
 

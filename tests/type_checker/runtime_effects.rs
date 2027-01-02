@@ -513,12 +513,30 @@ fn main()
 }
 
 #[test]
-fn a_struct_counted_whatever_the_declarations_own_type_parameter_is_a_word() {
-    crate::type_checker::utils::type_checker_test(
+fn a_struct_laid_out_by_the_declarations_own_type_parameter_is_no_word() {
+    type_checker_error_test(
         r#"
 struct Named<T>
     name String
     v T
+
+@reads("x")
+runtime "core" fn miri_rt_x<T>(x Named<T>) bool
+
+fn main()
+    return
+"#,
+        "`miri_rt_x` takes `x` at its own type parameter, which is one word only at some types: name it in `@element`",
+    );
+}
+
+#[test]
+fn a_class_instance_is_a_word_whatever_the_declarations_own_type_parameter_is() {
+    crate::type_checker::utils::type_checker_test(
+        r#"
+class Named<T>
+    var name String
+    var v T
 
 @reads("x")
 runtime "core" fn miri_rt_x<T>(x Named<T>) bool

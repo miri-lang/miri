@@ -16,7 +16,6 @@ use miri::ast::types::Type;
 use miri::mir::interpret::{Machine, RuntimeCalls, Trap};
 use miri::mir::rc::RcClassifier;
 use miri::mir::text::{parse_program, ProgramTables};
-use miri::type_checker::value_class::CountedAggregates;
 
 /// A string append that takes its left text over while another reference
 /// to it is live: the runtime must hand back a copy and give up the
@@ -138,7 +137,7 @@ fn run_append(releases_shared_text: bool) -> Result<(), Trap> {
 
 fn run(program: &str, releases_shared_text: bool) -> Result<(), Trap> {
     let tables = ProgramTables {
-        rc_classifier: RcClassifier::new(Default::default(), CountedAggregates::SHIPPED),
+        rc_classifier: RcClassifier::new(Default::default()),
         resource_types: Default::default(),
     };
     let bodies =

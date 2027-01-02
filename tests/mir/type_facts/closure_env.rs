@@ -16,7 +16,6 @@ use miri::mir::symbol::{ClosureKind, Symbol};
 use miri::mir::type_facts::{
     CaptureHeld, CountedSlot, DropInstantiationRefusal, DroppedMembers, ScalarKind, TypeFacts,
 };
-use miri::type_checker::value_class::CountedAggregates;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -77,7 +76,6 @@ fn body_of(closure: &Symbol, captures: &[TypeKind]) -> Body {
 fn facts_over(bodies: &[&Body]) -> Result<TypeFacts, DropInstantiationRefusal> {
     TypeFacts::new(
         HashMap::new(),
-        CountedAggregates::SHIPPED,
         HashMap::new(),
         Default::default(),
         bodies.iter().copied(),
@@ -277,17 +275,11 @@ fn an_environment_releases_the_members_of_an_inline_capture() {
     .clone();
     let closure = lambda(1);
     let mut body = body_of(&closure, &[TypeKind::Int, record()]);
-    body.rc_classifier = RcClassifier::new(Rc::new(definitions.clone()), CountedAggregates::Inline);
+    body.rc_classifier = RcClassifier::new(Rc::new(definitions.clone()));
     let bodies = [&body];
-    let facts = TypeFacts::new(
-        definitions,
-        CountedAggregates::Inline,
-        HashMap::new(),
-        Default::default(),
-        bodies,
-    )
-    .and_then(|facts| facts.with_closure_envs(bodies))
-    .expect("the facts settle");
+    let facts = TypeFacts::new(definitions, HashMap::new(), Default::default(), bodies)
+        .and_then(|facts| facts.with_closure_envs(bodies))
+        .expect("the facts settle");
     let env = facts.closure_env(&closure).expect("the closure has an env");
     let slots = &env.layout.slots;
     assert!(
