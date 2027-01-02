@@ -513,6 +513,86 @@ fn pick(a f64) int
     );
 }
 
+/// Over an `f32` a written number is compared as the `f32` it rounds to, so
+/// two numbers rounding to one value are one arm, and so are a number and a
+/// constant holding the value it rounds to, declared with a type or without.
+#[test]
+fn numbers_rounding_to_one_f32_repeat_over_an_f32() {
+    for (first, second) in [
+        ("1.1", "1.1000000001"),
+        ("1.1", "WIDE"),
+        ("SINGLE", "1.1"),
+        ("WIDE", "SINGLE"),
+        ("1.1", "NEAR"),
+    ] {
+        assert_repeats(
+            &format!(
+                "
+const WIDE = 1.1
+const NEAR = 1.1000000001
+const SINGLE f32 = 1.1
+
+fn pick(a f32) int
+    match a
+        {first}: 10
+        {second}: 20
+        _: 0
+"
+            ),
+            (
+                &format!("{second}: 20"),
+                "this arm repeats '1.1', so it never runs",
+            ),
+            (
+                &format!("{first}: 10"),
+                &format!("first matched here, by '{first}'"),
+            ),
+        );
+    }
+}
+
+/// The same two numbers are two values at `float`, and two arms.
+#[test]
+fn numbers_rounding_to_one_f32_are_two_arms_over_a_float() {
+    assert_runs_with_output(
+        "
+const NEAR = 1.1000000001
+
+fn pick(a float) int
+    match a
+        1.1: 1
+        NEAR: 2
+        _: 0
+
+println(f\"{pick(1.1)} {pick(1.1000000001)}\")
+",
+        "1 2",
+    );
+}
+
+/// `==` says the two zeros are equal, so an arm comparing with either matches
+/// both.
+#[test]
+fn the_two_zeros_are_one_arm() {
+    for subject in ["f32", "float"] {
+        assert_repeats(
+            &format!(
+                "
+const BELOW = -0.0
+
+fn pick(a {subject}) int
+    match a
+        0.0: 1
+        BELOW: 2
+        _: 0
+"
+            ),
+            ("BELOW: 2", "this arm repeats '-0.0', so it never runs"),
+            ("0.0: 1", "first matched here, by '0.0'"),
+        );
+    }
+}
+
 #[test]
 fn a_guarded_array_constant_arm_repeats_nothing() {
     assert_runs_with_output(

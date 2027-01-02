@@ -10,6 +10,7 @@ pub mod constant_arms;
 pub mod constant_array_alternatives;
 pub mod default_arms;
 pub mod exhaustiveness;
+pub mod float_literals;
 pub mod inline_if_arms;
 pub mod integration;
 pub mod jump_arms;

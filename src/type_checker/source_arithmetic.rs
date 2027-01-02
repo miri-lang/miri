@@ -22,7 +22,7 @@
 use crate::ast::literal::Literal;
 use crate::ast::types::{Type, TypeKind};
 use crate::ast::*;
-use crate::type_checker::context::Context;
+use crate::type_checker::context::{Context, SymbolInfo};
 use crate::type_checker::expressions::binary::{is_arithmetic_op, is_number_literal};
 use crate::type_checker::float_literal_ranges::float_width_holds;
 use crate::type_checker::float_literals::{is_float_width, width_for_target};
@@ -152,20 +152,22 @@ impl TypeChecker {
         width: &TypeKind,
         context: &Context,
     ) -> bool {
-        let Some(info) = context
-            .resolve_info(name)
-            .filter(|info| info.untyped_constant)
-        else {
-            return false;
-        };
-        match &info.value {
+        (context.resolve_info(name)).is_some_and(|info| takes_width(info, width, context))
+    }
+}
+
+/// Whether `info` describes a `const` or `let` declared without a type, bound
+/// to a number that is a value of `width`, as
+/// [`TypeChecker::binding_fits_width`] judges one it finds by its name.
+pub(crate) fn takes_width(info: &SymbolInfo, width: &TypeKind, context: &Context) -> bool {
+    info.untyped_constant
+        && match &info.value {
             Some(Literal::Integer(value)) => literal_fits_width(value, width),
             Some(Literal::Float(value)) if is_float_width(width) => {
                 float_width_holds(&width_for_target(width, context), value.value())
             }
             Some(_) | None => false,
         }
-    }
 }
 
 /// Whether every value `expr` can yield is a number written in the source: a

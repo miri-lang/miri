@@ -12,37 +12,42 @@
 use std::collections::HashMap;
 
 use crate::ast::expression::Expression;
-use crate::ast::pattern::{MatchBranch, Pattern};
+use crate::ast::pattern::Pattern;
 use crate::ast::types::{Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
 use crate::type_checker::diagnostics::spelled;
-use crate::type_checker::expressions::constant_guards::AlternativeTest;
+use crate::type_checker::expressions::constant_patterns::ArmView;
 use crate::type_checker::TypeChecker;
 
 /// The names one pattern binds, with what each is bound as.
 type Bindings = HashMap<String, SymbolInfo>;
 
 impl TypeChecker {
-    /// Check each of `patterns`, the patterns `branch` is matched by with
-    /// every constant they name resolved, against the subject and bind the
-    /// names they introduce in the current scope: `cur` in `Some(var cur)`
-    /// as a slot of the subject's payload
-    /// ([`TypeChecker::check_place_bindings`]).
+    /// Check each pattern `arm` is matched by, with every constant it names
+    /// resolved, against the subject and bind the names they introduce in the
+    /// current scope: `cur` in `Some(var cur)` as a slot of the subject's
+    /// payload ([`TypeChecker::check_place_bindings`]).
     ///
     /// Alternatives are checked one at a time, each in a scope of its own, so
     /// what one binds can be compared with what the others bind before the
-    /// arm's body sees any of it. The test of a pattern among `tests` is
-    /// checked in that pattern's scope, and the fresh names it compares are
-    /// the pattern's own, bound by no other.
+    /// arm's body sees any of it. The test of a pattern is checked in that
+    /// pattern's scope, and the fresh names it compares are the pattern's
+    /// own, bound by no other.
     pub(crate) fn check_arm_patterns(
         &mut self,
-        (branch, patterns, tests): (&MatchBranch, &[Pattern], &[Option<AlternativeTest>]),
+        arm: ArmView<'_>,
         (subject, subject_type): (&Expression, &Type),
         match_span: Span,
         context: &mut Context,
     ) {
+        let ArmView {
+            branch,
+            patterns,
+            tests,
+            ..
+        } = arm;
         let mut arm_bindings: Option<Bindings> = None;
         for (index, pattern) in patterns.iter().enumerate() {
             // A pattern diagnostic points at the pattern the author wrote, not
@@ -53,13 +58,17 @@ impl TypeChecker {
             let alternatives = patterns.len();
             let checked = (subject, subject_type, pattern);
             self.check_place_bindings(checked, alternatives, pattern_span, context);
-            self.check_pattern(
-                pattern,
-                subject_type,
-                context,
-                pattern_span,
-                branch.is_mutable,
-            );
+            if arm.misfits.iter().any(|misfit| misfit.pattern == index) {
+                self.refuse_misfits(arm, (index, pattern), pattern_span, context);
+            } else {
+                self.check_pattern(
+                    pattern,
+                    subject_type,
+                    context,
+                    pattern_span,
+                    branch.is_mutable,
+                );
+            }
             self.record_slot_roots(subject, pattern, context);
             let test = tests.get(index).and_then(Option::as_ref);
             if let Some(test) = test {
@@ -81,6 +90,26 @@ impl TypeChecker {
         for (name, info) in arm_bindings.unwrap_or_default() {
             context.define(name, info);
         }
+    }
+
+    /// Refuse `pattern`, the one at `index` of `arm`, spanning `span`, for
+    /// each constant it names whose type its place cannot hold. Its names
+    /// are bound at the error type, so their uses say nothing more.
+    fn refuse_misfits(
+        &mut self,
+        arm: ArmView<'_>,
+        (index, pattern): (usize, &Pattern),
+        span: Span,
+        context: &mut Context,
+    ) {
+        for misfit in arm.misfits.iter().filter(|misfit| misfit.pattern == index) {
+            self.refuse_pattern_type(&misfit.place, &misfit.constant, span);
+        }
+        self.bind_unresolved_pattern_names(
+            std::slice::from_ref(pattern),
+            arm.branch.is_mutable,
+            context,
+        );
     }
 
     /// Report each name bound by only one of `first` and `other`, and each

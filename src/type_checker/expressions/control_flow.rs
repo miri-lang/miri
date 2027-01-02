@@ -57,6 +57,7 @@ use crate::type_checker::expressions::constant_patterns::{Arms, ResolvedArms};
 use crate::type_checker::expressions::literals::{
     integer_literal_holds, integer_literal_out_of_range_message, written_integer_literal,
 };
+use crate::type_checker::float_literals::is_float_width;
 use crate::type_checker::pattern_coverage::{row_of, Constructor, Coverage, CoverageRow};
 use crate::type_checker::TypeChecker;
 use std::collections::{HashMap, HashSet};
@@ -670,7 +671,7 @@ impl TypeChecker {
             let branch = arm.branch;
             context.restore_linear_state(start_state.clone());
             context.enter_scope();
-            self.check_arm_patterns((branch, arm.patterns, arm.tests), subject, span, context);
+            self.check_arm_patterns(arm, subject, span, context);
             if let Some(guard) = arm.guard {
                 self.check_match_guard(guard, context);
             }
@@ -932,18 +933,35 @@ impl TypeChecker {
                 return;
             }
         }
+        // A float is too, and a constant declared with a width of its own was
+        // judged at it where its name was resolved.
+        // TODO: a number over a type parameter (`0.5:` over an `x Real`) is
+        // refused, where `x == 0.5` takes the type of each instantiation.
+        if let crate::ast::literal::Literal::Float(value) = lit {
+            if is_float_width(&subject_type.kind) {
+                let on_device = context.is_device_code();
+                self.refuse_float_past_width(value.value(), &subject_type.kind, on_device, span);
+                return;
+            }
+        }
         let lit_type = self.infer_literal(lit, context);
         if !self.are_compatible(subject_type, &lit_type, context) {
-            self.report_error(
-                DiagnosticCode::TypPatternMatch,
-                format!(
-                    "Pattern type mismatch: expected {}, got {}",
-                    spelled(subject_type),
-                    spelled(&lit_type)
-                ),
-                span,
-            );
+            self.refuse_pattern_type(subject_type, &lit_type, span);
         }
+    }
+
+    /// Refuses a pattern spanning `span` that compares a value of type
+    /// `written` at a place holding an `expected`.
+    pub(super) fn refuse_pattern_type(&mut self, expected: &Type, written: &Type, span: Span) {
+        self.report_error(
+            DiagnosticCode::TypPatternMatch,
+            format!(
+                "Pattern type mismatch: expected {}, got {}",
+                spelled(expected),
+                spelled(written)
+            ),
+            span,
+        );
     }
 
     /// Reports the integer literal pattern `literal` when the integer type
@@ -1228,7 +1246,7 @@ impl TypeChecker {
     /// cascade of the one mistake, complete with a `Did you mean` line drawn
     /// from a scope the pattern never reached. Binding them here keeps the
     /// report to the pattern itself; the error type suppresses what follows.
-    fn bind_unresolved_pattern_names(
+    pub(super) fn bind_unresolved_pattern_names(
         &mut self,
         bindings: &[Pattern],
         is_mutable: bool,

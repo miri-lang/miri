@@ -21,6 +21,12 @@
 //! the arm, MIR lowering included, reads a literal pattern or a guard and
 //! never resolves the name again.
 //!
+//! A float an arm compares is written at the width of the place it is
+//! matched at, in the same walk, as a number stored there is: `0.1:` over an
+//! `f32` compares with the `f32` nearest 0.1, and so does a constant declared
+//! without a type. A constant declared with a type keeps it, so one the place
+//! cannot hold is refused, as storing it there is.
+//!
 //! A value an arm compares at a place holding an optional is written inside
 //! the optional's present variant in the same pass
 //! ([`super::optional_arms`]), after the constants are resolved and before a
@@ -29,25 +35,31 @@
 use std::collections::HashMap;
 
 use crate::ast::expression::Expression;
+use crate::ast::literal::Literal;
 use crate::ast::match_visit::visit_matches_mut;
 use crate::ast::pattern::{MatchBranch, Pattern};
-use crate::ast::types::Type;
+use crate::ast::types::{Type, TypeKind};
 use crate::ast::Program;
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, SymbolInfo};
 use crate::type_checker::expressions::compared_values::Compared;
 use crate::type_checker::expressions::constant_guards::{guarded_arm, AlternativeTest, GuardedArm};
+use crate::type_checker::float_literal_ranges::float_width_holds;
+use crate::type_checker::float_literals::{is_float_width, width_for_target};
+use crate::type_checker::source_arithmetic::takes_width;
+use crate::type_checker::statements::constant_operators::held_at;
 use crate::type_checker::TypeChecker;
 
 /// A match's arms as the checker reads them: each branch beside the patterns
 /// it is matched by and its guard, a name that names a constant replaced by
-/// its value or compared in the guard, and a value compared at an optional
-/// place written inside the present variant.
+/// its value or compared in the guard, a float written at the width of its
+/// place, and a value compared at an optional place written inside the
+/// present variant.
 #[derive(Clone, Copy)]
 pub(crate) struct Arms<'a> {
     pub(crate) branches: &'a [MatchBranch],
-    /// Every branch as resolved, in order, when an arm names a constant or
-    /// compares a value at an optional place.
+    /// Every branch as resolved, in order, when an arm differs from the one
+    /// written.
     compared: Option<&'a [ResolvedArm]>,
 }
 
@@ -67,6 +79,7 @@ impl<'a> Arms<'a> {
                 guard: (resolved.and_then(|arm| arm.guard.as_deref())).or(branch.guard.as_deref()),
                 tests: resolved.map_or(&[], |arm| &arm.tests),
                 equated: resolved.and_then(|arm| arm.equated.as_ref()),
+                misfits: resolved.map_or(&[], |arm| &arm.misfits),
             }
         })
     }
@@ -86,6 +99,8 @@ pub(crate) struct ArmView<'a> {
     /// The arm's patterns before the constants no pattern can spell became
     /// comparisons; `None` when it names none.
     pub(crate) equated: Option<&'a EquatedPatterns>,
+    /// The constants the arm names whose type their place cannot hold.
+    pub(crate) misfits: &'a [ConstantMisfit],
 }
 
 impl<'a> ArmView<'a> {
@@ -114,6 +129,21 @@ pub(crate) struct ResolvedArm {
     /// The arm's patterns before the constants no pattern can spell became
     /// comparisons; `None` when it names none.
     equated: Option<EquatedPatterns>,
+    /// The constants the arm names whose type their place cannot hold.
+    misfits: Vec<ConstantMisfit>,
+}
+
+/// A float an arm compares by naming a constant whose type is wider than the
+/// place it is compared at, as a constant declared `f64` is over an `f32`: it
+/// keeps its type, so the arm is refused.
+#[derive(Debug, Clone)]
+pub(crate) struct ConstantMisfit {
+    /// Which of the arm's patterns names it.
+    pub(crate) pattern: usize,
+    /// The type of the place.
+    pub(crate) place: Type,
+    /// The type of the constant's value there.
+    pub(crate) constant: Type,
 }
 
 /// The patterns of an arm naming a constant no pattern can spell, as they
@@ -129,8 +159,8 @@ pub(crate) struct EquatedPatterns {
     pub(crate) values: Vec<(String, Option<Compared>)>,
 }
 
-/// The matches whose arms name a constant or compare a value at an optional
-/// place, by the id of each `match`.
+/// The matches with an arm that differs from the one written, by the id of
+/// each `match`.
 #[derive(Debug, Default)]
 pub(crate) struct ComparedConstants {
     /// Every arm as resolved.
@@ -165,21 +195,34 @@ pub(crate) struct ResolvedArms {
     arms: Vec<ResolvedArm>,
     names: Vec<String>,
     /// Whether an arm compares a value at an optional place, so it is
-    /// written inside the present variant.
-    lifted: bool,
+    /// written inside the present variant, or a float its place's width
+    /// rounds.
+    rewritten: bool,
 }
 
 impl ResolvedArms {
-    /// Whether an arm differs from the one written: it names a constant or
-    /// compares a value at an optional place.
+    /// Whether an arm differs from the one written: it names a constant,
+    /// compares a value at an optional place or rounds a float.
     fn is_rewritten(&self) -> bool {
-        self.lifted || !self.names.is_empty()
+        self.rewritten || !self.names.is_empty()
     }
 
     /// Every arm as resolved, when one differs from the one written.
     pub(crate) fn compared(&self) -> Option<&[ResolvedArm]> {
         self.is_rewritten().then_some(self.arms.as_slice())
     }
+}
+
+/// What resolving the patterns of one arm finds.
+#[derive(Default)]
+struct ArmConstants {
+    /// Every constant named.
+    names: Vec<String>,
+    /// The constants no pattern can spell, each beside what it compares.
+    equated: Vec<(String, Option<Compared>)>,
+    misfits: Vec<ConstantMisfit>,
+    /// Whether a float the arm writes is rounded to its place's width.
+    rounded: bool,
 }
 
 impl TypeChecker {
@@ -189,24 +232,15 @@ impl TypeChecker {
     /// can spell its value, and every value compared at an optional place
     /// written inside the present variant.
     ///
-    /// A `match` checked again, as a body checked once more, reads the arms
-    /// it was first given, so the comparisons it guards with keep the
-    /// expressions whose types were recorded.
+    /// A `match` checked again, as a body checked once more, reads each arm
+    /// whose guard compares a constant as it was first given, so the
+    /// comparison keeps the expressions whose types were recorded.
     pub(super) fn resolve_constant_patterns(
-        &mut self,
+        &self,
         (id, branches): (usize, &[MatchBranch]),
         (match_span, subject): (Span, &Type),
         context: &Context,
     ) -> ResolvedArms {
-        let compared = &self.compared_constants;
-        if let Some(arms) = compared.arms.get(&id) {
-            let names = compared.names.get(&id).cloned().unwrap_or_default();
-            return ResolvedArms {
-                arms: arms.clone(),
-                names,
-                lifted: true,
-            };
-        }
         let mut resolved = ResolvedArms::default();
         for (index, branch) in branches.iter().enumerate() {
             let prefix = format!("$compared{id}_{index}_");
@@ -216,7 +250,16 @@ impl TypeChecker {
                 &mut resolved,
                 context,
             );
-            resolved.arms.push(arm);
+            let first_given = (self.compared_constants.arms.get(&id))
+                .and_then(|arms| arms.get(index))
+                .filter(|given| given.equated.is_some());
+            resolved.arms.push(match first_given {
+                Some(given) => ResolvedArm {
+                    misfits: arm.misfits,
+                    ..given.clone()
+                },
+                None => arm,
+            });
         }
         resolved
     }
@@ -227,22 +270,35 @@ impl TypeChecker {
     /// variant; a fresh binding the guard compares is named `prefix` and a
     /// number.
     fn resolved_arm(
-        &mut self,
+        &self,
         branch: &MatchBranch,
         (match_span, subject, prefix): (Span, &Type, &str),
         resolved: &mut ResolvedArms,
         context: &Context,
     ) -> ResolvedArm {
-        let mut values = Vec::new();
-        let compared: Vec<Pattern> = (branch.patterns.iter())
-            .map(|pattern| {
-                self.compared_pattern(pattern, (&mut resolved.names, &mut values), context)
+        let mut named = ArmConstants::default();
+        let compared: Vec<Pattern> = (branch.patterns.iter().enumerate())
+            .map(|(index, pattern)| {
+                self.compared_pattern(pattern, (index, Some(subject)), &mut named, context)
             })
             .collect();
+        let ArmConstants {
+            names,
+            equated: values,
+            misfits,
+            rounded,
+        } = named;
+        resolved.names.extend(names);
+        resolved.rewritten |= rounded;
         let equated: Vec<String> = values.iter().map(|(name, _)| name.clone()).collect();
         let patterns: Vec<Pattern> = (compared.into_iter())
             .map(|pattern| {
-                self.lifted_pattern(pattern, (subject, &equated), &mut resolved.lifted, context)
+                self.lifted_pattern(
+                    pattern,
+                    (subject, &equated),
+                    &mut resolved.rewritten,
+                    context,
+                )
             })
             .collect();
         if equated.is_empty() {
@@ -251,6 +307,7 @@ impl TypeChecker {
                 guard: None,
                 tests: Vec::new(),
                 equated: None,
+                misfits,
             };
         }
         let GuardedArm {
@@ -263,16 +320,18 @@ impl TypeChecker {
             guard,
             tests,
             equated: Some(EquatedPatterns { patterns, values }),
+            misfits,
         }
     }
 
     /// Records the arms of the `match` `id` as `resolved` gives them, when an
     /// arm differs from the one written.
     pub(super) fn record_constant_patterns(&mut self, id: usize, resolved: ResolvedArms) {
+        let compared = &mut self.compared_constants;
         if !resolved.is_rewritten() {
+            compared.arms.remove(&id);
             return;
         }
-        let compared = &mut self.compared_constants;
         if resolved.arms.iter().any(|arm| !arm.tests.is_empty()) {
             let tests = resolved.arms.iter().map(|arm| arm.tests.clone()).collect();
             compared.tests.insert(id, tests);
@@ -306,52 +365,168 @@ impl TypeChecker {
         visit_matches_mut(&mut self.imported_statements, &mut write);
     }
 
-    /// `pattern` with every name in it that names a constant replaced by the
-    /// constant's value, each such name pushed onto `names`. A constant no
-    /// pattern can spell keeps its name, which is pushed onto `equated` too,
-    /// beside the value it holds.
+    /// `pattern`, the arm's pattern `index` or a part of it, matched at a
+    /// place holding a `place` (`None` when checking the pattern reports it
+    /// fits no such place), with every name in it that names a constant
+    /// replaced by the constant's value and every float written at the
+    /// place's width. Each such name is pushed onto `named`; a constant no
+    /// pattern can spell keeps its name, which `named` equates with the value
+    /// it holds.
     fn compared_pattern(
-        &mut self,
+        &self,
         pattern: &Pattern,
-        (names, equated): (&mut Vec<String>, &mut Vec<(String, Option<Compared>)>),
+        (index, place): (usize, Option<&Type>),
+        named: &mut ArmConstants,
         context: &Context,
     ) -> Pattern {
+        let place = place.map(|place| self.compared_place(pattern, place));
         match pattern {
             Pattern::Identifier(name) => {
                 let Some(info) = self.visible_constant(name, context) else {
                     return pattern.clone();
                 };
-                names.push(name.clone());
+                named.names.push(name.clone());
                 match constant_value(&info) {
-                    Some(Compared::Pattern(value)) => value,
+                    Some(Compared::Pattern(value)) => match place {
+                        Some(place) => {
+                            self.constant_at((&info, value), (index, place), named, context)
+                        }
+                        None => value,
+                    },
                     held @ (None
                     | Some(
                         Compared::Tuple(_) | Compared::Variant(..) | Compared::Array(_),
                     )) => {
-                        equated.push((name.clone(), held));
+                        named.equated.push((name.clone(), held));
                         pattern.clone()
                     }
                 }
             }
-            Pattern::Tuple(parts) => Pattern::Tuple(
-                (parts.iter())
-                    .map(|part| self.compared_pattern(part, (&mut *names, &mut *equated), context))
-                    .collect(),
-            ),
-            Pattern::EnumVariant(variant, payloads) => Pattern::EnumVariant(
-                variant.clone(),
-                (payloads.iter())
-                    .map(|payload| {
-                        self.compared_pattern(payload, (&mut *names, &mut *equated), context)
-                    })
-                    .collect(),
-            ),
-            Pattern::Literal(_)
-            | Pattern::PlaceBinding(_)
+            Pattern::Literal(literal) => {
+                let written = place.map_or_else(
+                    || literal.clone(),
+                    |place| float_at(literal, &place.kind, context),
+                );
+                named.rounded |= written != *literal;
+                Pattern::Literal(written)
+            }
+            Pattern::Tuple(parts) => {
+                let types = place.and_then(|place| self.element_types(place, parts.len()));
+                Pattern::Tuple(self.compared_parts(parts, (index, types), named, context))
+            }
+            Pattern::EnumVariant(variant, payloads) => {
+                let types = place.and_then(|place| {
+                    self.payload_types((variant, payloads.len()), place, context)
+                });
+                Pattern::EnumVariant(
+                    variant.clone(),
+                    self.compared_parts(payloads, (index, types), named, context),
+                )
+            }
+            Pattern::PlaceBinding(_)
             | Pattern::Regex(_)
             | Pattern::Default
             | Pattern::Member(..) => pattern.clone(),
         }
+    }
+
+    /// Each of `parts` of the arm's pattern `index` as
+    /// [`Self::compared_pattern`] resolves it at the type beside it.
+    fn compared_parts(
+        &self,
+        parts: &[Pattern],
+        (index, types): (usize, Option<Vec<Type>>),
+        named: &mut ArmConstants,
+        context: &Context,
+    ) -> Vec<Pattern> {
+        (parts.iter().enumerate())
+            .map(|(position, part)| {
+                let place = types.as_ref().and_then(|types| types.get(position));
+                self.compared_pattern(part, (index, place), named, context)
+            })
+            .collect()
+    }
+
+    /// The type `pattern` is compared at where a `place` is held: what an
+    /// optional holds, for a value compared with it.
+    fn compared_place<'t>(&self, pattern: &Pattern, place: &'t Type) -> &'t Type {
+        match &place.kind {
+            TypeKind::Option(payload) if self.is_compared_value(pattern, &[]) => {
+                self.compared_place(pattern, payload)
+            }
+            _ => place,
+        }
+    }
+
+    /// `value`, the pattern the constant `info` describes compares as, at a
+    /// `place` the arm's pattern `index` holds. A number declared without a
+    /// type takes the place's width; any other constant keeps its type, and
+    /// one the place cannot hold is pushed onto the misfits of `named`.
+    fn constant_at(
+        &self,
+        (info, value): (&SymbolInfo, Pattern),
+        (index, place): (usize, &Type),
+        named: &mut ArmConstants,
+        context: &Context,
+    ) -> Pattern {
+        let place = self.compared_place(&value, place);
+        if let Pattern::Literal(literal) = &value {
+            if takes_width(info, &place.kind, context) {
+                return Pattern::Literal(float_at(literal, &place.kind, context));
+            }
+        }
+        self.note_misfits((&value, &info.ty), (index, place), named, context);
+        value
+    }
+
+    /// Pushes onto the misfits of `named` each float of `value`, the pattern
+    /// a constant of type `constant` compares as, that the type at the same
+    /// position of `place` cannot hold.
+    fn note_misfits(
+        &self,
+        (value, constant): (&Pattern, &Type),
+        (index, place): (usize, &Type),
+        named: &mut ArmConstants,
+        context: &Context,
+    ) {
+        match value {
+            Pattern::Literal(Literal::Float(_))
+                if is_float_width(&place.kind) && !self.holds_float(place, constant, context) =>
+            {
+                named.misfits.push(ConstantMisfit {
+                    pattern: index,
+                    place: place.clone(),
+                    constant: constant.clone(),
+                });
+            }
+            Pattern::Tuple(parts) => {
+                let types = (self.element_types(constant, parts.len()))
+                    .zip(self.element_types(place, parts.len()));
+                let Some((constants, places)) = types else {
+                    return;
+                };
+                for (part, types) in parts.iter().zip(constants.iter().zip(&places)) {
+                    let (constant, place) = types;
+                    let place = self.compared_place(part, place);
+                    self.note_misfits((part, constant), (index, place), named, context);
+                }
+            }
+            Pattern::Literal(_)
+            | Pattern::Identifier(_)
+            | Pattern::PlaceBinding(_)
+            | Pattern::Regex(_)
+            | Pattern::Default
+            | Pattern::Member(..)
+            | Pattern::EnumVariant(..) => {}
+        }
+    }
+
+    /// Whether a `place` holds every float of type `constant`. Device code
+    /// has no `f64`, so no place there holds one.
+    fn holds_float(&self, place: &Type, constant: &Type, context: &Context) -> bool {
+        let on_target = matches!(constant.kind, TypeKind::Float)
+            || width_for_target(&constant.kind, context) == constant.kind;
+        on_target && self.are_compatible(place, constant, context)
     }
 
     /// The constant `name` reads where it is written, as an expression
@@ -372,4 +547,20 @@ fn constant_value(info: &SymbolInfo) -> Option<Compared> {
         return Some(Compared::Pattern(Pattern::Literal(literal.clone())));
     }
     Compared::held(info.aggregate_value.as_deref()?)
+}
+
+/// `literal`, a number the source writes, as it compares at a place holding a
+/// `place`: a float rounded to the width the target holds it at, as storing
+/// it there rounds it. One that width would round to infinity is kept as
+/// written, which checking the pattern refuses, and so is any other literal.
+fn float_at(literal: &Literal, place: &TypeKind, context: &Context) -> Literal {
+    let width = width_for_target(place, context);
+    match literal {
+        Literal::Float(value)
+            if is_float_width(&width) && float_width_holds(&width, value.value()) =>
+        {
+            held_at(&width, literal.clone())
+        }
+        _ => literal.clone(),
+    }
 }

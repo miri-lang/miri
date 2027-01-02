@@ -46,15 +46,14 @@ pub(super) fn emit_simple_predicate_test(
             emit_string_equality_test(ctx, s, subject_local, *pattern_span, result_local)?;
         }
         Pattern::Literal(crate::ast::literal::Literal::Float(float_lit)) => {
-            use crate::ast::literal::FloatLiteral;
             let subject_op = Operand::Copy(Place::new(subject_local));
-            let float_ty = match float_lit {
-                FloatLiteral::F32(_) => Type::new(TypeKind::F32, *pattern_span),
-                FloatLiteral::F64(_) => Type::new(TypeKind::F64, *pattern_span),
-            };
+            // The arm compares at the subject's width, which the checker
+            // settled, so the constant has the subject's type: device code
+            // has no wider float to compare at.
+            let subject_kind = ctx.body.local_decls[subject_local.0].ty.kind.clone();
             let float_const = Operand::Constant(Box::new(crate::mir::Constant {
                 span: *pattern_span,
-                ty: float_ty,
+                ty: Type::new(subject_kind, *pattern_span),
                 literal: crate::ast::literal::Literal::Float(float_lit.clone()),
             }));
 

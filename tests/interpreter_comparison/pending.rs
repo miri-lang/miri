@@ -105,7 +105,7 @@ const DISK: &Reason = &Reason {
 
 /// How many entries [`PENDING`] holds, so that a change to the list shows as a
 /// number in review.
-pub const LISTED: usize = 314;
+pub const LISTED: usize = 315;
 
 /// Each program, by the path of the test that runs it from the test binary's
 /// root, or a conformance fixture, by its path from the repository root, with
@@ -241,6 +241,7 @@ pub const PENDING: &[(&str, &Reason)] = &[
     ("integration::memory::out_places_refused::an_element_of_a_host_copy_of_a_gpu_var_is_written_and_copied_back", GPU_RUNTIME),
     ("integration::multi_file::aliases::test_same_named_functions_keep_their_own_residency", GPU_RUNTIME),
     ("integration::pattern_matching::constant_arms::an_f32_constant_arm_in_a_kernel_compares_with_its_value", GPU_RUNTIME),
+    ("integration::pattern_matching::float_literals::a_float_arm_in_a_kernel_compares_at_the_width_it_holds", GPU_RUNTIME),
     ("integration::symbols::collisions::static_method_and_function_spelled_alike_in_gpu_code_run_apart", GPU_RUNTIME),
     ("integration::symbols::collisions::static_method_and_function_spelled_alike_run_apart_when_one_stays_on_the_host", GPU_RUNTIME),
     ("integration::symbols::collisions::static_methods_spelled_alike_in_gpu_code_run_apart", GPU_RUNTIME),
