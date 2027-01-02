@@ -72,14 +72,16 @@ public fn replace<T>(place out T, new T) T
 ///
 /// Example:
 ///     use system.memory
-///     var old = [1, 2]
-///     var new = [3, 4]
+///     var old = "first"
+///     var new = "second"
 ///     swap(out old, out new)
-///     println(f"{old} {new}")   // [3, 4] [1, 2]
+///     println(f"{old} {new}")   // second first
 ///
+///     gpu var grid = [1, 2, 3, 4]
+///     gpu var next = [0, 0, 0, 0]
 ///     gpu frame
-///         forall i in 0..CELLS
-///             next[i] = rule(grid, i)
+///         forall i in 0..4
+///             next[i] = grid[(i + 1) % 4]
 ///         swap(out grid, out next)
 ///
 /// `@exchanges` tells the compiler that a call of this function with two

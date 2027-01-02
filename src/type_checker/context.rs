@@ -1402,6 +1402,14 @@ impl Context {
         }
     }
 
+    /// Sets where the innermost binding `name` resolves to lives.
+    pub fn set_residency(&mut self, name: &str, residency: BindingResidency) {
+        let info = (self.scopes.iter_mut().rev()).find_map(|scope| scope.get_mut(name));
+        if let Some(info) = info {
+            info.residency = residency;
+        }
+    }
+
     /// Resolves a symbol by name, searching from the innermost scope outwards.
     /// Returns a reference to avoid cloning; callers should clone only when mutation is needed.
     pub fn resolve_info(&self, name: &str) -> Option<&SymbolInfo> {

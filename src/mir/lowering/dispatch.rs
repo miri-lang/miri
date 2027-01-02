@@ -598,24 +598,13 @@ fn lower_call_arguments(
     func: &Operand,
 ) -> Result<CallArguments, LoweringError> {
     let CallSite { callee_id, .. } = call;
-    let is_generic_call = ctx
-        .type_checker
-        .call_generic_mappings
-        .contains_key(&call_expr_id);
     let param_types = resolve_param_types(ctx, callee_id);
-    let (targets, callee_subs) = if is_generic_call {
-        let subs = ctx
-            .instantiated_call_mapping(call_expr_id)
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        (
-            generic_call_parameter_types(ctx, callee_id, call_expr_id),
-            subs,
-        )
-    } else {
-        (declared_parameter_types(ctx, &param_types), HashMap::new())
-    };
+    let targets = passed_parameter_types(ctx, callee_id, call_expr_id);
+    let callee_subs = ctx
+        .instantiated_call_mapping(call_expr_id)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     let param_names = callee_parameter_names(ctx, callee_id);
     check_out_record(ctx, (call_expr_id, call.span), args, (&param_names, outs))?;
     let callee = RuntimeCallee::of(func, &targets);
@@ -649,6 +638,52 @@ fn lower_call_arguments(
     let restores = taken.make_own(ctx, &mut arg_slots)?;
     let operands = operands_in_parameter_order(arg_slots, call.span)?;
     Ok(CallArguments { operands, restores })
+}
+
+/// An argument of a launched `gpu fn`: the parameter it binds, the type it is
+/// passed at, whether the kernel writes it, and the value passed.
+pub(super) struct KernelArgument {
+    pub(super) parameter: String,
+    pub(super) ty: Type,
+    pub(super) is_out: bool,
+    pub(super) operand: Operand,
+}
+
+/// The arguments of the call `call_expr_id` to the `gpu fn` `callee` names,
+/// launched as `kernel`: one per parameter in declaration order, and what the
+/// launch leaves to store back once it returns.
+///
+/// A launch passes what an ordinary call of the same function passes, so its
+/// arguments are decided where every call's are ([`lower_call_arguments`]).
+pub(super) fn lower_kernel_arguments(
+    ctx: &mut LoweringContext,
+    (callee, call_expr_id): (&Expression, usize),
+    args: &[Expression],
+    kernel: &Symbol,
+    span: Span,
+) -> Result<(Vec<KernelArgument>, Restores), LoweringError> {
+    let groups = GroupArguments::default();
+    let outs = OutParameters::of(ctx, callee.id);
+    let call = CallSite {
+        callee_id: callee.id,
+        span,
+        groups: &groups,
+    };
+    let func = Operand::function(kernel.clone(), span);
+    let CallArguments { operands, restores } =
+        lower_call_arguments(ctx, call, (call_expr_id, &outs), (callee, args), &func)?;
+    let parameters = callee_parameter_names(ctx, callee.id)
+        .into_iter()
+        .zip(passed_parameter_types(ctx, callee.id, call_expr_id));
+    let arguments = (parameters.zip(operands).enumerate())
+        .map(|(position, ((parameter, ty), operand))| KernelArgument {
+            parameter,
+            ty,
+            is_out: outs.is_out(position),
+            operand,
+        })
+        .collect();
+    Ok((arguments, restores))
 }
 
 /// In device code, refuses a call whose arguments the declaration's `out`
@@ -2225,6 +2260,25 @@ pub(crate) fn argument_type(ctx: &LoweringContext, op: &Operand, arg: &Expressio
         Operand::Copy(_) | Operand::Move(_) | Operand::Constant(_) | Operand::Function(_) => {
             op.ty(&ctx.body).clone()
         }
+    }
+}
+
+/// The type each parameter of the function the call `call_expr_id` reaches is
+/// passed at: as declared, or, for a generic one, at the instantiation the
+/// call binds.
+fn passed_parameter_types(
+    ctx: &LoweringContext,
+    callee_id: usize,
+    call_expr_id: usize,
+) -> Vec<Type> {
+    let is_generic_call = ctx
+        .type_checker
+        .call_generic_mappings
+        .contains_key(&call_expr_id);
+    if is_generic_call {
+        generic_call_parameter_types(ctx, callee_id, call_expr_id)
+    } else {
+        declared_parameter_types(ctx, &resolve_param_types(ctx, callee_id))
     }
 }
 

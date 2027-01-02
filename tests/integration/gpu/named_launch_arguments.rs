@@ -60,7 +60,7 @@ fn main()
 /// What the launch in `body` binds: each buffer as the name of the binding it
 /// passes and whether it is bound read-only, in binding order, and the type
 /// of each scalar input, in lane order.
-fn launch_bindings(body: &Body) -> (Vec<(String, bool)>, Vec<String>) {
+pub(super) fn launch_bindings(body: &Body) -> (Vec<(String, bool)>, Vec<String>) {
     let launch = body.basic_blocks.iter().find_map(|block| {
         match block.terminator.as_ref().map(|t| &t.kind) {
             Some(TerminatorKind::GpuLaunch {

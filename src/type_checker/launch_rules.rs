@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! What a kernel launch requires of its block size and its buffer arguments.
+//! What a kernel launch requires of its block size and its arguments, written
+//! or left to their defaults.
 //!
 //! The type checker refuses a launch that breaks these rules in the same batch
 //! as any other type error; lowering applies the same rules to what only an
@@ -9,8 +10,11 @@
 //! disagree about the rule or its wording.
 
 use crate::ast::call_arguments::CallArguments;
-use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::common::Parameter;
+use crate::ast::expression::{bind_arguments_to_parameters, Expression, ExpressionKind};
 use crate::ast::formatter::expression_text;
+use crate::ast::gpu_wire::{scalar_capture_wire, WireFormat};
+use crate::ast::types::{Type, TypeKind};
 use crate::diagnostics::DiagnosticCode;
 use crate::error::syntax::Span;
 use crate::type_checker::context::Context;
@@ -115,6 +119,48 @@ pub(crate) fn host_buffer_refusal(name: Option<&str>, span: Span) -> LaunchRefus
     }
 }
 
+/// The refusal of a launch that leaves out the buffer parameter `param`,
+/// whose default the host builds: a kernel reads its buffers from device
+/// memory, where no default can put one.
+fn default_buffer_refusal(param: &str, span: Span) -> LaunchRefusal {
+    LaunchRefusal {
+        code: DiagnosticCode::TypGpuFunctionHostBufferMismatch,
+        message: format!(
+            "a gpu fn reads its buffers from device memory, but the default of `{param}` is \
+             host-resident"
+        ),
+        span,
+        help: format!(
+            "bind it on the device first, e.g. `gpu let {param} = [...]`, and pass it as `{param}`"
+        ),
+    }
+}
+
+/// The refusal of the constant `value` handed to a kernel through the 32-bit
+/// lane of `wire`, when the lane does not hold it; `subject` says what has
+/// that value.
+fn lane_refusal(
+    subject: String,
+    value: i128,
+    wire: WireFormat,
+    span: Span,
+) -> Option<LaunchRefusal> {
+    let (min, max) = wire.conversion.checked_range()?;
+    (value < min || value > max).then(|| LaunchRefusal {
+        code: DiagnosticCode::TarGpuValueOutOfRange,
+        message: format!(
+            "{subject} has value {value} which exceeds {} range [{min}, {max}], the 32-bit lane \
+             it travels in on the device",
+            wire.device.name()
+        ),
+        span,
+        help: format!(
+            "keep the value within [{min}, {max}], or compute with it on the host and pass the \
+             kernel the values it needs"
+        ),
+    })
+}
+
 /// The refusal of `call`, a call of the `gpu fn` `kernel` that host code
 /// makes without launching it: a `gpu fn` runs on the device, and the host
 /// runs it only through `.launch(grid, block)`.
@@ -188,9 +234,9 @@ impl crate::type_checker::TypeChecker {
         };
         let is_launch =
             matches!(&property.node, ExpressionKind::Identifier(name, _) if name == "launch");
-        let on_kernel = self.get_type(receiver.id).is_some_and(|ty| {
-            matches!(&ty.kind, crate::ast::types::TypeKind::Custom(name, _) if name == "Kernel")
-        });
+        let on_kernel = self
+            .get_type(receiver.id)
+            .is_some_and(|ty| matches!(&ty.kind, TypeKind::Custom(name, _) if name == "Kernel"));
         let [grid, block] = args else {
             return;
         };
@@ -199,6 +245,7 @@ impl crate::type_checker::TypeChecker {
         }
         if let ExpressionKind::Call(callee, kernel_args) = &receiver.node {
             self.refuse_host_buffers_for_gpu_fn(callee, kernel_args, context);
+            self.refuse_unbindable_arguments(receiver, callee, kernel_args, context);
         }
         match launch_block_size(argument_value(block), &shown) {
             Ok(size) => self.record_gpu_fn_launch(
@@ -270,6 +317,86 @@ impl crate::type_checker::TypeChecker {
             })
             .collect();
         for refusal in refusals {
+            self.report_launch_refusal(refusal);
+        }
+    }
+
+    /// Refuses what the launched `call` of `callee` binds by parameter and no
+    /// launch can: a constant its parameter's lane does not hold, and the
+    /// default of a buffer the call leaves out. An immutable `let` is left to
+    /// the check at the launch, which may sit in a branch that tests it first.
+    fn refuse_unbindable_arguments(
+        &mut self,
+        call: &Expression,
+        callee: &Expression,
+        args: &[Expression],
+        context: &Context,
+    ) {
+        if called_kernel(callee, context).is_none() {
+            return;
+        }
+        let Some(TypeKind::Function(signature)) = self.get_type(callee.id).map(|ty| &ty.kind)
+        else {
+            return;
+        };
+        let params = &signature.params;
+        let names: Vec<&str> = params.iter().map(|param| param.name.as_str()).collect();
+        let bound = bind_arguments_to_parameters(args, &names);
+        let constants = (bound.iter()).filter_map(|&(position, value)| {
+            let wire = scalar_capture_wire(&self.get_type(value.id)?.kind)?;
+            let constant = Self::try_eval_declared_const_int(value, context)?;
+            let subject = format!("argument '{}' of the launch", names.get(position)?);
+            lane_refusal(subject, constant, wire, value.span)
+        });
+        let defaults = (params.iter().enumerate())
+            .filter(|(position, _)| !bound.iter().any(|(taken, _)| taken == position))
+            .filter(|(position, param)| {
+                let earlier = params.get(..*position).unwrap_or_default();
+                self.defaults_to_host_buffer(param, earlier)
+            })
+            .map(|(_, param)| default_buffer_refusal(&param.name, call.span));
+        let refusals: Vec<LaunchRefusal> = constants.chain(defaults).collect();
+        for refusal in refusals {
+            self.report_launch_refusal(refusal);
+        }
+    }
+
+    /// Whether the default of `param` is a buffer a launch cannot bind. Only
+    /// the name of a parameter of `earlier` the call lends is one it can: that
+    /// parameter's own buffer, bound a second time. Any other default is built
+    /// on the host, and so is one naming an `out` parameter, which reads the
+    /// value its place holds before the launch.
+    fn defaults_to_host_buffer(&self, param: &Parameter, earlier: &[Parameter]) -> bool {
+        let Some(default) = param.default_value.as_deref() else {
+            return false;
+        };
+        let is_buffer =
+            (self.get_type(default.id)).is_some_and(|ty| is_device_buffer_kind(&ty.kind));
+        let is_lent_parameter = matches!(
+            &default.node,
+            ExpressionKind::Identifier(name, None)
+                if earlier.iter().any(|lent| lent.name == *name && !lent.is_out)
+        );
+        is_buffer && !is_lent_parameter
+    }
+
+    /// Refuses the default of the `gpu fn` parameter `param`, of type
+    /// `param_type`, when it is a constant the parameter's lane does not hold.
+    /// A default is the value a launch leaving it out passes, and no launch
+    /// could pass this one.
+    pub(crate) fn refuse_kernel_default_outside_lane(
+        &mut self,
+        param: &Parameter,
+        param_type: &Type,
+        context: &Context,
+    ) {
+        let refusal = param.default_value.as_deref().and_then(|default| {
+            let wire = scalar_capture_wire(&param_type.kind)?;
+            let constant = Self::try_eval_declared_const_int(default, context)?;
+            let subject = format!("the default of parameter '{}'", param.name);
+            lane_refusal(subject, constant, wire, default.span)
+        });
+        if let Some(refusal) = refusal {
             self.report_launch_refusal(refusal);
         }
     }
@@ -360,8 +487,8 @@ fn shown(expr: &Expression) -> String {
 
 /// Whether a value of `kind` is a buffer a `gpu fn` reads from device memory:
 /// an array, a list or another built-in collection.
-fn is_device_buffer_kind(kind: &crate::ast::types::TypeKind) -> bool {
-    use crate::ast::types::{BuiltinCollectionKind, TypeKind};
+fn is_device_buffer_kind(kind: &TypeKind) -> bool {
+    use crate::ast::types::BuiltinCollectionKind;
     match kind {
         TypeKind::Array(..) | TypeKind::List(..) => true,
         TypeKind::Custom(name, _) => BuiltinCollectionKind::from_name(name).is_some(),
