@@ -858,6 +858,8 @@ fn main()
 ```
 
 - An `out` argument names a place rooted at a `var`: the variable itself, a field (`out p.x`), an element (`out grid[i]`), or a payload slot a pattern binds writable with `var` (`Some(var cur)`, `Some((var a, b))`).
+- A named argument spells the word after its name, on the place it marks: `bump(count: out k)`, in whatever order the arguments are written. Before the name, `bump(out count: k)`, it is a syntax error.
+- An `out` parameter takes no default value (`MER_TYP_054`): the call hands over a place, and a default is none.
 - The place is taken for the call and restored on every exit from it, including an exit through `try`. While the call runs, the caller's place holds no value anyone can read.
 - The write is part of the function's type. A function type declares it as a parameter does, `fn(n out int)`, or `fn(out int)` with no name, and a call through a value of that type spells `out` too. `fn(out int)` and `fn(int)` are different types and neither converts to the other, and a lambda declares its own parameter `out` whatever type it is stored at.
 - A variable is written through at most one `out` path per call, and no other operand of the call may lend a value that contains that place. An operand naming a sibling field or an element that may be the same element reads the value from before the call, unless it is a resource, which has none and is refused where the write may release it.

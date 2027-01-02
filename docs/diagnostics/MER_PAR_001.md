@@ -27,6 +27,10 @@ of that line. Written at the header's own level, the next line is not its body:
 it runs after it, and a loop with nothing to run never ends. A body that does
 nothing is written `: ()`. Only a function declaration may leave its body out.
 
+The word `out` stands before the value a call marks. In a named argument that
+is after the name: `bump(count: out k)`. Written before the name,
+`bump(out count: k)`, it is refused here, and the message shows the spelling.
+
 ## Messages
 
 - `Expected {expected}, but found {actual}`

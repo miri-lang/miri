@@ -15,6 +15,17 @@ Records every change to `docs/grammar.peg`.
   downstream consumer. That is a human judgement; the hash only guarantees no
   grammar edit passes unnoticed.
 
+## Version 14
+
+**Content Hash**: `bdf14c8b819a2b7d82f5994f140bbd98`
+
+A named argument may be marked `out` after its name. `argument` takes its
+optional `IDENT COLON` before either of its forms, `OUT expression` or
+`expression`, so `bump(count: out k)` parses as `bump(out k)` does. The mark
+does not stand before the name: `bump(out count: k)` is rejected, as it was.
+The change only widens what parses: every program version 13 accepts is
+accepted alike, though a consumer holding version 13 rejects the new form.
+
 ## Version 13
 
 **Content Hash**: `8f51423f08e56663a2e44d65b2e62692`

@@ -1747,13 +1747,14 @@ fn test_every_unmarked_out_argument_of_a_file_is_marked() {
     let fixture = Fixture::new("spell-out", unmarked);
     assert_eq!(
         repair_ids(&plan(fixture.path())),
-        vec!["spell-out-argument"; 4]
+        vec!["spell-out-argument"; 5]
     );
 
     let (_, _, ok) = fix(fixture.path(), &["--apply", "--yes"]);
     assert!(ok, "applying the repairs should succeed");
     let marked = (unmarked.replace("step(xs[0], 1, c.n)", "step(out xs[0], 1, out c.n)"))
         .replace("        xs[1],", "        out xs[1],")
+        .replace("b: c.n", "b: out c.n")
         .replace("c.add(xs[0])", "c.add(out xs[0])");
     assert_eq!(fixture.contents(), marked);
     assert!(checks_clean(fixture.path()));
@@ -1801,6 +1802,44 @@ fn test_a_let_handed_out_is_rebound_and_marked_in_one_pass() {
         fixture.contents(),
         "fn bump(n out int)\n    n += 1\n\nfn main()\n    var k = 1\n    bump(out k)\n    println(f\"{k}\")\n"
     );
+    assert_eq!(run_stdout(fixture.path()), "2\n");
+}
+
+/// A named argument is marked after its name, whether the call's first or not,
+/// on one line or on lines of its own.
+#[test]
+fn test_a_named_argument_gains_and_loses_its_mark_after_its_name() {
+    let call = |count: &str, step: &str| {
+        format!("fn add(count out int, step int)\n    count += step\n\nfn main()\n    var k = 1\n    add(count: {count}k, step: {step}k + 1)\n    add(step: 2, count: {count}k)\n    add(\n        step: 3,\n        count: {count}k\n    )\n    println(f\"{{k}}\")\n")
+    };
+    let fixture = Fixture::new("spell-out-named", &call("", ""));
+    assert_eq!(
+        repair_ids(&plan(fixture.path())),
+        vec!["spell-out-argument"; 3]
+    );
+    let (_, _, ok) = fix(fixture.path(), &["--apply", "--yes"]);
+    assert!(ok, "applying the repairs should succeed");
+    assert_eq!(fixture.contents(), call("out ", ""));
+
+    let launch = |mark: &str| {
+        format!("use system.collections.array\n\ngpu fn fill(dst out Array<f32, 4>, factor f32 = 2.0)\n    dst[kernel.global_idx.x] = factor\n\nfn main()\n    gpu var cells = Array<f32, 4>()\n    fill(factor: 3.0, dst: {mark}cells).launch(Dim3(1, 1, 1), Dim3(4, 1, 1))\n    let host = cells\n    println(f\"{{host[0]}}\")\n")
+    };
+    let fixture = Fixture::new("spell-out-named-launch", &launch(""));
+    assert_eq!(
+        repair_ids(&plan(fixture.path())),
+        vec!["spell-out-argument"]
+    );
+    let (_, _, ok) = fix(fixture.path(), &["--apply", "--yes"]);
+    assert!(ok, "applying the repair should succeed");
+    assert_eq!(fixture.contents(), launch("out "));
+    assert!(checks_clean(fixture.path()), "{}", fixture.contents());
+
+    let stray = "fn show(n int)\n    println(f\"{n}\")\n\nfn main()\n    var k = 1\n    k += 1\n    show(n: out  k)\n";
+    let fixture = Fixture::new("drop-out-named", stray);
+    assert_eq!(repair_ids(&plan(fixture.path())), vec!["drop-out-argument"]);
+    let (_, _, ok) = fix(fixture.path(), &["--apply", "--yes"]);
+    assert!(ok, "applying the repair should succeed");
+    assert_eq!(fixture.contents(), stray.replace("out  k", "k"));
     assert_eq!(run_stdout(fixture.path()), "2\n");
 }
 

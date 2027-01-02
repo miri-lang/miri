@@ -113,7 +113,7 @@ fn a_launch_passes_a_default_declared_before_its_buffer() {
         let params = "factor f32 = 2.0, dst out Array<f32, 4>";
         shift_program("", params, "factor", call)
     };
-    assert_launches_alike(&program("dst: dst"), &program("2.0, out dst"));
+    assert_launches_alike(&program("dst: out dst"), &program("2.0, out dst"));
 }
 
 /// A program launching `copy`, whose `src` parameter has the default
@@ -178,7 +178,7 @@ fn a_kernel_default_reading_an_element_of_a_buffer_is_refused_as_any_host_read_i
         "dst out Array<f32, 4>, factor f32 = dst[0]",
         "src Array<f32, 4>, dst out Array<f32, 4>, factor f32 = src[0]",
     ] {
-        let source = shift_program("", params, "factor", "dst: dst");
+        let source = shift_program("", params, "factor", "dst: out dst");
         assert_refused_at(&source, "MER_TAR_006", "gpu fn shift");
     }
     let source = shift_program(
@@ -213,7 +213,7 @@ fn a_kernel_default_outside_its_lane_is_refused_where_it_is_declared() {
 /// does not hold is refused too instead of failing at the launch.
 #[test]
 fn a_constant_launch_argument_outside_its_lane_is_refused() {
-    for call in ["out dst, 5000000000", "n: BIG, dst: dst"] {
+    for call in ["out dst, 5000000000", "n: BIG, dst: out dst"] {
         let params = "dst out Array<f32, 4>, n int = 1";
         let source = shift_program("const BIG = 5000000000", params, "n as f32", call);
         let refusal = assert_refused_at(&source, "MER_TAR_009", ".launch(");
@@ -264,7 +264,9 @@ fn a_launch_runs_with_the_defaults_it_leaves_out() {
         ("out dst", "23.0 92.0"),
         ("out dst, 1.0", "13.0 52.0"),
         ("out dst, b: 1.0", "21.0 84.0"),
-        ("b: 1.0, dst: dst", "21.0 84.0"),
+        ("b: 1.0, dst: out dst", "21.0 84.0"),
+        ("dst: out dst, b: 1.0", "21.0 84.0"),
+        ("dst: out dst", "23.0 92.0"),
         ("out dst, a: 4.0", "43.0 172.0"),
         ("out dst, 4.0, 1.0", "41.0 164.0"),
     ] {
@@ -279,7 +281,10 @@ fn a_launch_runs_with_the_defaults_it_leaves_out() {
 )]
 fn a_launch_runs_with_a_default_declared_before_its_buffer() {
     let params = "factor f32 = 2.0, dst out Array<f32, 4>";
-    assert_gpu_runs_with_output(&shift_program("", params, "factor", "dst: dst"), "2.0 8.0");
+    assert_gpu_runs_with_output(
+        &shift_program("", params, "factor", "dst: out dst"),
+        "2.0 8.0",
+    );
 }
 
 #[test]

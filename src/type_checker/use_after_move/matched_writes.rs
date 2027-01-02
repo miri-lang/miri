@@ -362,13 +362,19 @@ impl<'a> UseAfterMoveChecker<'a> {
                 writes.push((place, Some(root), fields, written, spelled));
             }
         }
-        for value in args.iter().map(argument_value) {
+        for argument in args {
+            let value = argument_value(argument);
             let binds_out = (self.out_arguments)
                 .and_then(|outs| outs.recorded_binding(call.id, value.id))
                 .unwrap_or(false);
             if let Some(place) = self.key_of(value).filter(|_| binds_out) {
+                let name = if let ExpressionKind::NamedArgument(name, _) = &argument.node {
+                    format!("{name}: ")
+                } else {
+                    String::new()
+                };
                 let spelled = format!(
-                    "`{}(out {})`",
+                    "`{}({name}out {})`",
                     callee_spelling(callee),
                     value_spelling(value)
                 );

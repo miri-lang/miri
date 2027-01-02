@@ -1931,7 +1931,11 @@ impl TypeChecker {
         for stmt in method_statements {
             if let StatementKind::FunctionDeclaration(decl) = &stmt.node {
                 let is_iterator = decl.name == ITERATOR_METHOD_NAME;
-                if method_body(decl).is_none() || is_iterator != (phase == MethodPhase::Iterator) {
+                if is_iterator != (phase == MethodPhase::Iterator) {
+                    continue;
+                }
+                if method_body(decl).is_none() {
+                    self.refuse_out_defaults(decl.explicit_params());
                     continue;
                 }
                 let returning =

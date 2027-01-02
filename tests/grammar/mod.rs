@@ -602,6 +602,33 @@ mod tests {
     }
 
     #[test]
+    fn test_a_marked_argument_agrees_with_the_parser() {
+        let grammar_text =
+            fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");
+        let grammar =
+            PegGrammar::parse(&grammar_text).expect("grammar.peg should parse successfully");
+        for (call, is_accepted) in [
+            ("bump(out k, 2)", true),
+            ("bump(count: out k, step: 2)", true),
+            ("bump(step: 2, count: out world.grid[0])", true),
+            ("bump(1, count: out out)", true),
+            ("bump(count: out)", true),
+            ("bump(count: out + 1)", true),
+            ("fill(dst: out buf).launch(grid, block)", true),
+            ("bump(out count: k)", false),
+            ("bump(count: out step: k)", false),
+            ("bump(count out: k)", false),
+        ] {
+            let source = format!("fn main()\n    {call}\n");
+            assert_eq!(
+                grammar_and_parser_accept(&grammar, &source),
+                (is_accepted, is_accepted),
+                "both should answer alike:\n{source}"
+            );
+        }
+    }
+
+    #[test]
     fn test_parameter_guards_agree_with_the_parser() {
         let grammar_text =
             fs::read_to_string("docs/grammar.peg").expect("should read docs/grammar.peg");

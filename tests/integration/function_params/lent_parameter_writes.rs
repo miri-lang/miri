@@ -482,15 +482,15 @@ fn main()
     }
 }
 
-/// An argument given by name carries no mark, so which one the call takes
-/// `out` is read off the value's type: the resource stays the caller's.
+/// A function value's parameter is written through its name as it is by
+/// position: the resource stays the caller's.
 #[test]
 fn an_out_parameter_is_handed_on_by_name_through_a_function_value() {
     assert_hook_check_output(
         &format!(
             "{TOKEN}
 fn twice(step fn(t out Token), t out Token)
-    step(t: t)
+    step(t: out t)
     step(out t)
 
 fn main()

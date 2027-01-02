@@ -246,7 +246,7 @@ impl TypeChecker {
         }
 
         if context.in_gpu_function && callable {
-            self.check_gpu_call_types(func, &positional_args, call_id, context);
+            self.check_gpu_call_types((func, args), &positional_args, call_id, context);
         }
         self.record_elements_cloned(&result_type, span, context);
 
@@ -1486,7 +1486,7 @@ impl TypeChecker {
     /// parameters and return, no host-only intrinsics in body, no recursion).
     fn check_gpu_call_types(
         &mut self,
-        func: &Expression,
+        (func, args): (&Expression, &[Expression]),
         positional_args: &[(&Expression, Type)],
         call_id: usize,
         context: &Context,
@@ -1516,7 +1516,7 @@ impl TypeChecker {
         }
 
         // Check callee definition
-        self.validate_gpu_callee(func, positional_args, call_id, context);
+        self.validate_gpu_callee(func, args, call_id, context);
     }
 
     /// Validates that a callee, a function or a method, is GPU-compatible.
@@ -1532,7 +1532,7 @@ impl TypeChecker {
     fn validate_gpu_callee(
         &mut self,
         func: &Expression,
-        positional_args: &[(&Expression, Type)],
+        args: &[Expression],
         call_id: usize,
         context: &Context,
     ) {
@@ -1555,8 +1555,16 @@ impl TypeChecker {
             });
 
         let callee = (func_name.as_str(), func.span);
-        let buffers: Vec<bool> = (positional_args.iter())
-            .map(|(arg, _)| self.names_device_buffer(arg, context))
+        let names: Vec<&str> = (func_data.params.iter())
+            .map(|param| param.name.as_str())
+            .collect();
+        let bound = bind_arguments_to_parameters(args, &names);
+        let buffers: Vec<bool> = (0..names.len())
+            .map(|position| {
+                (bound.iter()).any(|(parameter, value)| {
+                    *parameter == position && self.names_device_buffer(value, context)
+                })
+            })
             .collect();
         let instantiation = instantiation.as_ref();
         if !self.is_gpu_callee_signature(callee, &func_data, instantiation, &buffers, context) {
@@ -1623,7 +1631,7 @@ impl TypeChecker {
     /// the first part that is not: every parameter, `out` ones included,
     /// takes a GPU scalar or a vector of a device lane type, or, never `out`,
     /// reads in place a buffer the call passes, which `buffers` says of each
-    /// positional argument; and the callee returns one or nothing.
+    /// parameter; and the callee returns one or nothing.
     fn is_gpu_callee_signature(
         &mut self,
         (func_name, span): (&str, Span),
@@ -2380,13 +2388,12 @@ impl TypeChecker {
                 checker.resolve_type_expression(&param.typ, context)
             });
 
-            let written_at = Some(positional_args.len() - pos_iter.len());
-            let (arg_expr, arg_type, written_at) = if let Some((expr, ty)) = pos_iter.next() {
-                (Some(*expr), Some(ty.clone()), written_at)
+            let (arg_expr, arg_type) = if let Some((expr, ty)) = pos_iter.next() {
+                (Some(*expr), Some(ty.clone()))
             } else if let Some((expr, ty, _)) = named_args.remove(&param.name) {
-                (Some(expr), Some(ty), None)
+                (Some(expr), Some(ty))
             } else {
-                (None, None, None)
+                (None, None)
             };
 
             if let Some(arg_type) = arg_type {
@@ -2416,7 +2423,7 @@ impl TypeChecker {
                 if param.is_out {
                     self.validate_out_parameter(
                         &param_label,
-                        arg_expr.map(|value| OutArgument { value, written_at }),
+                        arg_expr,
                         (&concrete_param_type, &arg_type),
                         site,
                         &mut places,
@@ -2759,14 +2766,13 @@ impl TypeChecker {
     fn validate_out_parameter<'e>(
         &mut self,
         param_label: &str,
-        argument: Option<OutArgument<'e>>,
+        value: Option<&'e Expression>,
         (param_type, arg_type): (&Type, &Type),
         site: OutSite<'e>,
         places: &mut CallPlaces<'e>,
         context: &Context,
     ) {
-        if let Some(argument) = argument {
-            let arg = argument.value;
+        if let Some(arg) = value {
             self.out_arguments.record(site.call_id, arg.id);
             let out_site = OutSite {
                 span: arg.span,
@@ -2775,10 +2781,9 @@ impl TypeChecker {
             let is_kept =
                 self.validate_out_argument_place(param_label, arg, places, out_site, context);
             if is_kept {
-                self.require_out_mark(param_label, argument, site);
+                self.require_out_mark(param_label, arg, site);
             }
         }
-        let value = argument.map(|argument| argument.value);
         let agrees = self.out_types_agree(param_type, arg_type, context)
             // A binding whose type a value left open takes the parameter's,
             // and the body is checked again with it there.
@@ -3748,10 +3753,10 @@ impl TypeChecker {
             let concrete_param_type = self.substitute_type(param_type, &substitution);
 
             let argument = match pos_iter.next() {
-                Some((value, ty)) => Some((*value, ty.clone(), Some(position))),
-                None => (named_args.remove(param_name)).map(|(value, ty, _)| (value, ty, None)),
+                Some((value, ty)) => Some((*value, ty.clone())),
+                None => (named_args.remove(param_name)).map(|(value, ty, _)| (value, ty)),
             };
-            let Some((value, arg_type, written_at)) = argument else {
+            let Some((value, arg_type)) = argument else {
                 self.report_error(
                     DiagnosticCode::TypArgumentCountMismatch,
                     format!("Missing argument for parameter '{}'", param_name),
@@ -3762,7 +3767,7 @@ impl TypeChecker {
             if init_method.is_param_out(position) {
                 self.validate_out_parameter(
                     &parameter_label(param_name, position),
-                    Some(OutArgument { value, written_at }),
+                    Some(value),
                     (&concrete_param_type, &arg_type),
                     site,
                     &mut places,
@@ -4249,15 +4254,6 @@ struct OutSite<'e> {
     /// The call's arguments as written, with its `out` marks.
     written: &'e CallArguments,
     receiver: Option<&'e Expression>,
-}
-
-/// An argument handed to an `out` parameter.
-#[derive(Clone, Copy)]
-struct OutArgument<'e> {
-    /// The value handed over; for a named argument, the one it names.
-    value: &'e Expression,
-    /// The position it is written at, `None` for a named argument.
-    written_at: Option<usize>,
 }
 
 /// Who a call hands its `out` arguments to, as far as which places it may

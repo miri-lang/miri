@@ -75,7 +75,7 @@ fn put(x out int, step int)
 
 fn main()
     var v = [1, 2, 3]
-    put(step: 2, x: v[1])
+    put(step: 2, x: out v[1])
 ",
     );
     let mut calls = Vec::new();

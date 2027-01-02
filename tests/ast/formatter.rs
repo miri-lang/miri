@@ -254,6 +254,10 @@ fn main()
     step(out, k)
     fill(out out).launch(grid, block)
     println(f\"{bump(out k)}\")
+    step(by: 1, at: out out[0])
+    step(out out[1], by: out)
+    fill(dst: out out).launch(grid, block)
+    println(f\"{bump(n: out k)}\")
 ";
     assert_renders_as_written(source);
     assert_render_is_a_fixed_point(source);

@@ -1,0 +1,9 @@
+// expect: MER_TYP_108
+// summary: A named argument does not spell out after its name, before the place its callee writes.
+fn bump(count out int, step int)
+    count += step
+
+fn main()
+    var visits = 1
+    bump(step: 2, count: visits)
+    println(f"{visits}")

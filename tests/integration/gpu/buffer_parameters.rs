@@ -630,3 +630,40 @@ fn next(field Array<f32, 4>, at int) f32
 ";
     check_project(&[("main.mi", main), ("helpers.mi", helpers)]);
 }
+
+/// A buffer handed over by name reaches the same copy of the function as one
+/// handed over by position, beside an `out` argument as alone. The order the
+/// arguments are written in decides only the order the kernel binds them.
+#[test]
+fn a_buffer_handed_over_by_name_compiles_to_the_kernel_of_one_handed_by_position() {
+    let by_name = SAMPLED.replace("sample(seen, i)", "sample(at: i, field: seen)");
+    assert_eq!(compile_to_wgsl(&by_name), compile_to_wgsl(SAMPLED));
+
+    let with_out = |call: &str| {
+        format!(
+            "
+use system.collections.array
+
+fn take(field Array<f32, 4>, at int, into out f32)
+    into = field[at]
+
+fn main()
+    gpu let seen Array<f32, 4> = [1.0, 2.0, 3.0, 4.0]
+    gpu var dst = Array<f32, 4>()
+    gpu forall i in 0..4
+        take({call})
+    let host = dst
+    println(f'{{host[0]}}')
+"
+        )
+    };
+    assert_eq!(
+        compile_to_wgsl(&with_out("field: seen, at: i, into: out dst[i]")),
+        compile_to_wgsl(&with_out("seen, i, out dst[i]"))
+    );
+    let reordered = compile_to_wgsl(&with_out("into: out dst[i], field: seen, at: i"));
+    assert!(
+        reordered.contains("(*_3) = seen[_checked_index__i32(i32(_2), 4u)];"),
+        "{reordered}"
+    );
+}

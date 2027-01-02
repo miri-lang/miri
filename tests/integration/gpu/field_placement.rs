@@ -351,7 +351,7 @@ println(f'{{p[0]}} {{p[3]}}')"
 fn a_gpu_struct_handed_by_name_is_stepped_on_the_device() {
     let source = swarm(&format!(
         "{GPU_SWARM}
-step(s: s)
+step(s: out s)
 let p = s.pos
 println(f'{{p[0]}} {{p[3]}}')"
     ));
@@ -617,7 +617,7 @@ fn main()
         )
     };
     assert_on_device(&source("step(out s.vel)"), 3, "7.0 7.0");
-    assert_on_device(&source("step(v: s.vel)"), 3, "7.0 7.0");
+    assert_on_device(&source("step(v: out s.vel)"), 3, "7.0 7.0");
     assert_on_device(&source("bump<f32>(out s.vel, 2.0)"), 3, "3.0 2.0");
 }
 
@@ -651,7 +651,7 @@ fn main()
         )
     };
     assert_on_device(&source("step(out v)"), 3, "8.0 8.0");
-    assert_on_device(&source("step(v: v)"), 3, "8.0 8.0");
+    assert_on_device(&source("step(v: out v)"), 3, "8.0 8.0");
     assert_on_device(&source("bump<f32>(out v, 2.0)"), 3, "2.0 2.0");
     assert_on_device(&source("bump(out v, 2.0 as f32)"), 3, "2.0 2.0");
 }

@@ -61,8 +61,9 @@ fn main()
 
 - Bindings are `let` (immutable) and `var` (mutable); there is no `let mut`.
   Parameters are immutable too. One the function writes is declared `out`, and
-  the call spells it: `fn bump(n out int)`, `bump(out n)` (MER_TYP_108). A
-  function type says it too: `step fn(out int)`, `step(out n)`.
+  the call spells it: `fn bump(n out int)`, `bump(out k)`, or by name
+  `bump(n: out k)` (MER_TYP_108). A function type says it too:
+  `step fn(out int)`, `step(out k)`.
 - A value binding (parameter, loop variable, local, pattern name) starts lower
   case: `let n = 10`, never `let N` (MER_NAM_004); upper case is a type or `const`.
 - Types follow the name with a space: `let x int = 5`, `fn f(a int) int`. No `:`

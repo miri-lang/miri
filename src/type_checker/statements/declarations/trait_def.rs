@@ -420,6 +420,7 @@ impl TypeChecker {
         for stmt in method_statements.iter().copied() {
             if let StatementKind::FunctionDeclaration(decl) = &stmt.node {
                 if decl.body.is_none() {
+                    self.refuse_out_defaults(decl.explicit_params());
                     continue;
                 }
                 self.check_function_declaration(

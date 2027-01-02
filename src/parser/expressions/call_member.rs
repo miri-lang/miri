@@ -178,25 +178,21 @@ impl<'source> Parser<'source> {
                 break;
             }
 
-            let opens_with_out = self.match_lookahead_type(|t| matches!(t, Token::Out));
-            let expr = self.assignment_expression()?;
+            let (expr, mark) = self.argument_value()?;
 
-            // TODO: a named argument takes no `out` mark, since how one is
-            // spelled there (`n: out k` or `out n: k`) is not settled.
-            if opens_with_out && self.marks_next_argument(&expr) {
-                let value = self.assignment_expression()?;
-                args.push(value, Some(expr.span));
-            } else if self.match_lookahead_type(|t| t == &Token::Colon) {
-                if let ExpressionKind::Identifier(name, None) = expr.node {
-                    self.eat_token(&Token::Colon)?;
-                    let value = self.assignment_expression()?;
-                    let span = Span::new(expr.span.start, value.span.end);
-                    args.push(ast::named_argument_with_span(name, value, span), None);
-                } else {
-                    return Err(self.error_unexpected_token("identifier for named argument", ":"));
+            if !self.lookahead_is_colon() {
+                args.push(expr, mark);
+            } else if let ExpressionKind::Identifier(name, None) = expr.node {
+                if let Some(keyword) = mark {
+                    let expected = format!("`out` after the name, as in `{name}: out value`");
+                    return Err(self.error_unexpected_token_with_span(&expected, "out", keyword));
                 }
+                self.eat_token(&Token::Colon)?;
+                let (value, mark) = self.argument_value()?;
+                let span = Span::new(expr.span.start, value.span.end);
+                args.push(ast::named_argument_with_span(name, value, span), mark);
             } else {
-                args.push(expr, None);
+                return Err(self.error_unexpected_token("identifier for named argument", ":"));
             }
 
             if self.lookahead_is_comma() {
@@ -209,10 +205,24 @@ impl<'source> Parser<'source> {
         Ok(args)
     }
 
-    /// Whether `expr`, just parsed from a leading `out` where a call's argument
-    /// begins, is that word alone, marking the argument that follows it. `out`
-    /// also names a binding, so `f(out)`, `f(out[0])` and `f(out + 1)` hand one
-    /// over: the word is a mark only where the argument goes on past it.
+    /// The value a call hands over, named or not, and where the `out` written
+    /// before it stands when the call marks it: `k` in `f(out k)` and in
+    /// `f(count: out k)`.
+    fn argument_value(&mut self) -> Result<(Expression, Option<Span>), SyntaxError> {
+        let opens_with_out = self.match_lookahead_type(|t| matches!(t, Token::Out));
+        let expr = self.assignment_expression()?;
+        if opens_with_out && self.marks_next_argument(&expr) {
+            let value = self.assignment_expression()?;
+            return Ok((value, Some(expr.span)));
+        }
+        Ok((expr, None))
+    }
+
+    /// Whether `expr`, just parsed from a leading `out` where the value of a
+    /// call's argument begins, is that word alone, marking the value that
+    /// follows it. `out` also names a binding, so `f(out)`, `f(out[0])` and
+    /// `f(n: out + 1)` hand one over: the word is a mark only where the
+    /// argument goes on past it.
     fn marks_next_argument(&self, expr: &Expression) -> bool {
         let is_word = matches!(expr.node, ExpressionKind::Identifier(_, None));
         let ends_argument = self.lookahead.is_none()

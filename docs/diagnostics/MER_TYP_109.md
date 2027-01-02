@@ -1,6 +1,6 @@
 ## Rule
 
-A call writes `out` before an argument whose parameter the callee does not declare `out`. The callee only reads that argument, so the mark promises a write that never happens. Drop the word at the call. If the function is meant to write the argument, declare the parameter `out` instead (`count out int`), and keep the word at every call.
+A call writes `out` before an argument whose parameter the callee does not declare `out`. The callee only reads that argument, so the mark promises a write that never happens. Drop the word at the call. If the function is meant to write the argument, declare the parameter `out` instead (`count out int`), and keep the word at every call. A named argument is held to the same rule: `show(count: out visits)` is refused, and `show(count: visits)` is the repair.
 
 A constructor of a struct, an enum variant or a built-in collection takes its arguments to keep, and writes none of them, so none of its arguments is marked. The same holds for a parameter of a `gpu fn` that the kernel only reads.
 

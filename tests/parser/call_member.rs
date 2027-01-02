@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-use super::utils::{parse, parse_program, parser_error_test, parser_test};
+use super::utils::{parse_program, parser_error_test, parser_test};
 use miri::ast::call_arguments::CallArguments;
 use miri::ast::factory::{
     binary, call, call_with_span, expression_statement, identifier, index, int_literal_expression,
-    member,
+    member, named_argument,
 };
 use miri::ast::{BinaryOp, Expression, ExpressionKind, Statement, StatementKind};
 use miri::error::syntax::{Span, SyntaxErrorKind};
@@ -256,9 +256,87 @@ fn test_two_calls_differ_when_only_one_marks_its_argument() {
     );
 }
 
-/// A named argument has no place for the mark yet, on either side of its name.
 #[test]
-fn test_a_named_argument_takes_no_mark() {
-    assert!(parse("f(out count: k)").is_err());
-    assert!(parse("f(count: out k)").is_err());
+fn test_out_after_the_name_marks_a_named_argument() {
+    let named = |name: &str, value| named_argument(name.to_string(), value);
+    parser_test(
+        "f(count: out k)",
+        call_to_f(vec![(named("count", identifier("k")), true)]),
+    );
+    parser_test(
+        "f(1, step: 2, count: out g[0].n,)",
+        call_to_f(vec![
+            (int_literal_expression(1), false),
+            (named("step", int_literal_expression(2)), false),
+            (
+                named(
+                    "count",
+                    member(
+                        index(identifier("g"), int_literal_expression(0)),
+                        identifier("n"),
+                    ),
+                ),
+                true,
+            ),
+        ]),
+    );
+    parser_test(
+        "f(\n    count:\n        out k\n)",
+        call_to_f(vec![(named("count", identifier("k")), true)]),
+    );
+    parser_test(
+        "f(count: out out)",
+        call_to_f(vec![(named("count", identifier("out")), true)]),
+    );
+}
+
+/// After a name as before one, `out` is a word only in front of a value.
+#[test]
+fn test_a_named_argument_hands_over_a_binding_named_out() {
+    let out = || identifier("out");
+    for (source, value) in [
+        ("f(n: out)", out()),
+        ("f(n: out, m: 1)", out()),
+        ("f(n: out[0])", index(out(), int_literal_expression(0))),
+        (
+            "f(n: out + 1)",
+            binary(out(), BinaryOp::Add, int_literal_expression(1)),
+        ),
+        ("f(n: out(k))", call(out(), vec![identifier("k")])),
+    ] {
+        let mut expected = vec![(named_argument("n".to_string(), value), false)];
+        if source.contains("m: 1") {
+            let second = named_argument("m".to_string(), int_literal_expression(1));
+            expected.push((second, false));
+        }
+        parser_test(source, call_to_f(expected));
+    }
+}
+
+#[test]
+fn test_a_mark_before_the_name_is_refused_with_the_right_spelling() {
+    for source in [
+        "f(out count: k)",
+        "f(1, out count: k)",
+        "f(out count: out k)",
+    ] {
+        parser_error_test(
+            source,
+            &SyntaxErrorKind::UnexpectedToken {
+                expected: "`out` after the name, as in `count: out value`".to_string(),
+                found: "out".to_string(),
+            },
+        );
+    }
+}
+
+#[test]
+fn test_a_marked_place_is_no_name_of_an_argument() {
+    parser_error_test(
+        "f(out xs[0]: 1)",
+        &SyntaxErrorKind::UnexpectedToken {
+            expected: "identifier for named argument".to_string(),
+            found: ":".to_string(),
+        },
+    );
 }

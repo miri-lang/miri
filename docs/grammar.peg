@@ -1,4 +1,4 @@
-# version: 13
+# version: 14
 
 # The Miri language grammar, over the token stream the lexer produces.
 #
@@ -138,7 +138,7 @@ contextual_name <- SUPER / SYSTEM / GPU / FRAME / LOCAL / DEFAULT
 collection_expression <- L_BRACKET (expression (COMMA expression)* COMMA?)? R_BRACKET / L_BRACE (map_entry (COMMA map_entry)* COMMA?)? R_BRACE
 map_entry <- expression (COLON expression)?
 argument_list <- argument (COMMA argument)* COMMA?
-argument <- OUT expression / (IDENT COLON)? expression
+argument <- (IDENT COLON)? (OUT expression / expression)
 lambda_expression <- L_PAREN parameter_list? R_PAREN ARROW expression / IDENT ARROW expression
 anonymous_function <- FN L_PAREN parameter_list? R_PAREN type_expression? (COLON (block / expression) / block)
 inline_if_expression <- IF expression COLON expression (ELSE COLON expression)?
