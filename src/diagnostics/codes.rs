@@ -1723,7 +1723,7 @@ diagnostics!(
     Severity::Error,
     false,
     FixSafety::LocalEdit,
-    // TAR — Target capabilities (11 codes: 001-011)
+    // TAR — Target capabilities (12 codes: 001-012)
     "TAR",
     "001",
     TarShuffleOffsetTooLarge,
@@ -1798,6 +1798,13 @@ diagnostics!(
     "011",
     TarIdleThreads,
     "Idle Kernel Threads",
+    Severity::Warning,
+    false,
+    FixSafety::TargetChanging,
+    "TAR",
+    "012",
+    TarUnswappedFrameBuffers,
+    "Unswapped Frame Buffers",
     Severity::Warning,
     false,
     FixSafety::TargetChanging,

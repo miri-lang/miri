@@ -62,6 +62,7 @@ pub mod destructuring;
 pub mod entry_point;
 pub mod forall_bounds;
 pub mod frame_pass_writes;
+pub mod frame_swaps;
 pub mod gpu_barrier;
 pub mod gpu_concurrent_write;
 pub mod gpu_div_mod_range;
@@ -347,6 +348,7 @@ impl TypeChecker {
         self.collect_deprecated_declaration(&decl.name, DeprecatedKind::Function, &decl.attributes);
         let declared = self.declared_in_module(&decl.name, nested);
         self.note_diverging_declaration(declared.clone(), &decl.attributes);
+        self.note_exchanging_declaration(declared.clone(), &decl.attributes);
         self.note_must_use_declaration(declared, &decl.attributes);
         self.check_function_declaration(
             FunctionDeclarationInfo {
@@ -363,6 +365,33 @@ impl TypeChecker {
             context,
         );
         self.refuse_diverges_on_finishing_body(decl, span);
+        self.refuse_exchanges_on_other_signature(decl, span);
+    }
+
+    /// Refuses `@exchanges` on a function that does not take two `out`
+    /// parameters of one type: a call of it is read as exchanging the two.
+    fn refuse_exchanges_on_other_signature(&mut self, decl: &FunctionDeclarationData, span: Span) {
+        if !crate::type_checker::attributes::has_attribute(
+            &decl.attributes,
+            crate::ast::EXCHANGES_ATTRIBUTE,
+        ) {
+            return;
+        }
+        let exchanges = match decl.params.as_slice() {
+            [first, second] => first.is_out && second.is_out && first.typ.node == second.typ.node,
+            _ => false,
+        };
+        if !exchanges {
+            self.report_error_with_help(
+                DiagnosticCode::TypFunctionSignature,
+                format!(
+                    "'{}' is marked `@exchanges`, so it must take two `out` parameters of one type",
+                    decl.name
+                ),
+                span,
+                "declare it `fn name<T>(a out T, b out T)`, or remove the mark".to_string(),
+            );
+        }
     }
 
     /// Refuses `@diverges` on a body that can return to its caller: a mark the

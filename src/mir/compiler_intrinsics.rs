@@ -19,7 +19,9 @@ use std::rc::Rc;
 
 use crate::ast::types::BuiltinCollectionKind;
 
-use crate::mir::residency::{ACQUIRE_FN, READBACK_FN, RELEASE_FN, TRANSFER_FN, UPLOAD_FN};
+use crate::mir::residency::{
+    ACQUIRE_FN, EXCHANGE_FN, READBACK_FN, RELEASE_FN, TRANSFER_FN, UPLOAD_FN,
+};
 use crate::mir::symbol::RuntimeCallee;
 use crate::runtime_effects::{Divergence, ElementRole, ParamUse, ResultUse, RuntimeEffect};
 use crate::runtime_fns::rt;
@@ -126,6 +128,7 @@ pub static READBACK: Intrinsic = entry(READBACK_FN, &[S, W]);
 pub static UPLOAD: Intrinsic = entry(UPLOAD_FN, &[S, W]);
 pub static ACQUIRE: Intrinsic = entry(ACQUIRE_FN, &[S]);
 pub static TRANSFER: Intrinsic = entry(TRANSFER_FN, &[S, S]);
+pub static EXCHANGE: Intrinsic = entry(EXCHANGE_FN, &[S, S]);
 pub static RELEASE: Intrinsic = entry(RELEASE_FN, &[S]);
 pub static RECEIVER_UNIQUE: Intrinsic = flagged(rt::RECEIVER_UNIQUE, &[R], COUNT_QUESTION);
 pub static RC_IS_SHARED: Intrinsic =
@@ -197,6 +200,7 @@ const INTRINSICS: &[&Intrinsic] = &[
     &UPLOAD,
     &ACQUIRE,
     &TRANSFER,
+    &EXCHANGE,
     &RELEASE,
     &RECEIVER_UNIQUE,
     &RC_IS_SHARED,

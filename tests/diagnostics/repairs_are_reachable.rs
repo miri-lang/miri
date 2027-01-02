@@ -174,6 +174,11 @@ const PROVOCATIONS: &[Provocation] = &[
         source: "fn main()\n    gpu var out = [0, 0, 0, 0]\n    gpu forall i in 0..4\n        if i == 0\n            out[0] = 7\n    let host = out\n    println(f\"{host[0]}\")\n",
     },
     Provocation {
+        repair: RepairId::SwapFrameBuffers,
+        code: "MER_TAR_012",
+        source: "use system.collections.array\n\ngpu var s_a = Array<f32, 4>()\ngpu var s_b = Array<f32, 4>()\n\ngpu frame\n    forall i in 0..4\n        s_b[i] = s_a[i] + 1.0\n",
+    },
+    Provocation {
         repair: RepairId::SpellOutArgument,
         code: "MER_TYP_108",
         source: "fn bump(n out int)\n    n += 1\n\nfn main()\n    var k = 1\n    bump(k)\n    println(f\"{k}\")\n",

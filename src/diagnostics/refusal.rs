@@ -37,6 +37,8 @@ pub fn repair_fix_safety(repair: &RepairRequest) -> FixSafety {
                 FixSafety::LocalEdit
             }
         }
+        // The frame computes from other values once its buffers are exchanged.
+        RepairRequest::SwapFrameBuffers { .. } => FixSafety::TargetChanging,
         // Each call of the function has to spell `out` as well.
         RepairRequest::DeclareOutParameter {
             name_end: _,

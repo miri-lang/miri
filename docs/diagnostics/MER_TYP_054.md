@@ -29,6 +29,7 @@ On the host, a place inside a `gpu var` is refused: the buffer lives in device m
 - `'out' parameter '{param}' is handed '{place}', an element of the atomic buffer '{buffer}', which no call takes: the call would read the element and store it back in two steps, and another thread may write it in between`
 - `'out' parameter '{param}' of '{func}' has type '{type}', a launch context device code only reads: no call writes one`
 - `'out' parameter '{param}' is handed '{place}', a slot of the tuple '{tuple}', which is not a place: a tuple's elements are fixed when it is built`
+- `` '{func}' is marked `@exchanges`, so it must take two `out` parameters of one type ``
 
 ## Help
 
@@ -40,6 +41,7 @@ On the host, a place inside a `gpu var` is refused: the buffer lives in device m
 - `change the element with an atomic builtin, which reads and writes it in one step: 'atomic_add({buffer}, {index}, 1)', or another 'atomic_' operation`
 - `drop 'out' from '{param}' and return what the function computes, or write it through an 'out' parameter of a scalar type`
 - `copy it into a 'var' and pass that: 'var value = {place}', pass 'out value', then build '{tuple}' again with 'value' in place of '{place}'`
+- `` declare it `fn name<T>(a out T, b out T)`, or remove the mark ``
 
 ## Before
 

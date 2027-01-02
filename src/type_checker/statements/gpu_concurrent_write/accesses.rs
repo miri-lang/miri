@@ -403,18 +403,19 @@ impl TypeChecker {
             .iter()
             .any(|access| access.outgrows_a_cast || access.guard.outgrows_a_cast);
         let help = match other.kind {
-            _ if outgrows_a_cast => CAST_HELP,
-            AccessKind::Read => {
-                "read only what the pass does not write: keep the values it \
-                                 reads in a second buffer and write the results into this one, \
-                                 or have each thread read only the elements it writes itself"
-            }
-            AccessKind::Write => {
-                "give each thread elements of its own: scale the coordinate \
+            _ if outgrows_a_cast => CAST_HELP.to_string(),
+            AccessKind::Read => format!(
+                "read only what the pass does not write: write the new values into a second \
+                 `gpu var` buffer of the same type, and exchange the two with \
+                 `swap(out {}, out next)` once the pass has run, or have each thread read \
+                 only the elements it writes itself",
+                write.buffer
+            ),
+            AccessKind::Write => "give each thread elements of its own: scale the coordinate \
                                   by how many elements each thread writes ('out[2 * i]' and \
                                   'out[2 * i + 1]'), or write into a second buffer; to combine \
                                   values from many threads, use an atomic element"
-            }
+                .to_string(),
         };
         self.report_error_with_help(
             DiagnosticCode::TarGpuParallelConstruct,

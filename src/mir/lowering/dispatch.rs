@@ -59,10 +59,11 @@ use super::kept_parameters::{
 };
 use super::method_dispatch::{static_method_call_args, with_mutated_receiver};
 use super::out_places::{Restores, TakenArguments};
-use super::residency_calls::{residency_specialize_call, GroupArguments};
+use super::residency_calls::{exchanged_handles, residency_specialize_call, GroupArguments};
 use super::runtime_writes::{self, RuntimeCallee};
 use super::sequencing::lower_operand;
 use super::stored_values::{lower_kept_value, StoredValue};
+use super::variable::emit_gpu_exchange;
 use super::wrapped_bindings::OwedWraps;
 use super::written_receiver::{PendingReceiver, Receiver};
 
@@ -547,6 +548,7 @@ fn lower_aliased_function_call(
     }
     let slot_call = SlotCall::at(call_expr_id, arg_watermark);
     adapt_runtime_slot_closures(ctx, slot_call, &func_op, &mut arg_ops)?;
+    let exchanged = exchanged_handles(ctx, callee, &arg_ops);
     let handed = (arg_ops.as_slice(), &groups);
     let arg_handles = residency_specialize_call(ctx, call_expr_id, callee, &mut func_op, handed)?;
 
@@ -575,6 +577,9 @@ fn lower_aliased_function_call(
     );
     restores.store_back(ctx)?;
     end_direct_call(ctx, (callee, *span), &call, &arg_locals, &handed);
+    if let Some(handles) = exchanged {
+        emit_gpu_exchange(ctx, handles, *span);
+    }
     Ok(Some(result_op))
 }
 
@@ -1776,6 +1781,7 @@ fn lower_direct_call(
     let (mut arg_ops, restores) =
         lower_direct_call_arguments(ctx, (func, call_expr_id), site, (args, &outs), &func_op)?;
 
+    let exchanged = exchanged_handles(ctx, callee, &arg_ops);
     let handed = (arg_ops.as_slice(), &groups);
     let arg_handles = residency_specialize_call(ctx, call_expr_id, callee, &mut func_op, handed)?;
 
@@ -1812,6 +1818,9 @@ fn lower_direct_call(
     );
     restores.store_back(ctx)?;
     end_direct_call(ctx, (callee, *span), &call, &arg_locals, &handed);
+    if let Some(handles) = exchanged {
+        emit_gpu_exchange(ctx, handles, *span);
+    }
     release_called_value(
         ctx,
         &func_op_for_drop,

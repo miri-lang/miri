@@ -80,6 +80,7 @@ pub(crate) use argument_guards::written_constant;
 mod argument_literals;
 mod componentwise_math;
 mod device_callees;
+mod device_exchange;
 mod out_arguments;
 mod out_marks;
 mod struct_type_arguments;
@@ -204,7 +205,13 @@ impl TypeChecker {
         context.declared_literal = outer_literal;
 
         if !context.in_gpu_function {
-            self.reject_gpu_resident_call_args(func, args, context);
+            if self.exchanges_its_arguments(func) {
+                if self.refuse_device_exchange(args, context) {
+                    return make_type(TypeKind::Error);
+                }
+            } else {
+                self.reject_gpu_resident_call_args(func, args, context);
+            }
         }
         self.check_launch_call(func, args, context);
         self.refuse_unlaunched_kernel_call(func, args, (call_id, span), context);
@@ -2787,7 +2794,7 @@ impl TypeChecker {
     /// `param`: exactly the same type, since the callee writes through it. Two
     /// arrays agree when their elements do and their sizes fold to the same
     /// number, so `Array<int, N>` with `const N = 4` agrees with `Array<int, 4>`.
-    fn out_types_agree(&self, param: &Type, arg: &Type, context: &Context) -> bool {
+    pub(crate) fn out_types_agree(&self, param: &Type, arg: &Type, context: &Context) -> bool {
         if param == arg {
             return true;
         }

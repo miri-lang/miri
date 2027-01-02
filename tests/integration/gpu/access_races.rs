@@ -12,7 +12,9 @@
 //! own bound as the stride.
 
 use super::helpers::assert_gpu_wgsl_valid;
-use crate::integration::utils::{assert_compiler_error, assert_refused_at, assert_type_checks};
+use crate::integration::utils::{
+    assert_builds, assert_compiler_error, assert_refused_at, assert_type_checks,
+};
 use crate::utils::miri_check_json;
 use miri::diagnostics::json::JsonDiagnostic;
 
@@ -86,7 +88,29 @@ fn a_read_of_the_next_element_beside_the_write_is_refused() {
          'out[i]', and thread (i = 0) reads it through 'out[i + 1]'"
     );
     let help = refusal.help.unwrap_or_default();
-    assert!(help.contains("second buffer"), "{help}");
+    assert!(
+        help.contains("second `gpu var` buffer") && help.contains("`swap(out out, out next)`"),
+        "{help}"
+    );
+}
+
+/// The repair the refusal names: the new values go to a second buffer, and the
+/// two are exchanged once the pass has run.
+#[test]
+fn the_same_pass_over_two_buffers_and_a_swap_is_accepted() {
+    assert_builds(
+        "use system.memory
+
+fn main()
+    gpu var out = [0, 0, 0, 0, 0]
+    gpu var next = [0, 0, 0, 0, 0]
+    gpu forall i in 0..4
+        next[i] = out[i + 1] + 1
+    swap(out out, out next)
+    let host = out
+    println(f\"{host[0]}\")
+",
+    );
 }
 
 #[test]

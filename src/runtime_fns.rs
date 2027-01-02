@@ -141,6 +141,8 @@ pub mod rt {
     /// Puts a new value in the caller's place and writes the value the place
     /// held into the caller's storage, moving bytes only.
     pub const REPLACE: &str = "miri_rt_replace";
+    /// Exchanges the values two of the caller's places hold, moving bytes only.
+    pub const SWAP: &str = "miri_rt_swap";
     /// Compiler-internal: stops the program unless the collection receiver of
     /// a method that writes it is held by that call alone, not in stdlib.
     /// Asked where the method would otherwise copy its receiver on write: the
@@ -538,6 +540,7 @@ pub mod rt {
         SHUTDOWN,
         RC_IS_SHARED,
         REPLACE,
+        SWAP,
         RECEIVER_UNIQUE,
         // Array
         ARRAY_NEW,

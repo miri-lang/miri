@@ -2032,6 +2032,43 @@ fn test_an_idle_pass_over_a_range_known_only_at_run_time_is_not_narrowed() {
     assert!(diagnostic.repair.is_none(), "{:?}", diagnostic.repair);
 }
 
+/// A frame written for a driver that exchanged `x_a` and `x_b` by name gains
+/// the `swap` after its last step, at that step's indentation, and its import.
+/// The rewrite changes what later frames compute, so it waits for
+/// `--allow-risky`.
+#[test]
+fn test_a_frame_missing_its_swap_gains_one_after_its_last_pass() {
+    let head = "use system.collections.array\n";
+    let body = "\ngpu var s_a = Array<f32, 4>()\ngpu var s_b = Array<f32, 4>()\ngpu var t_a = Array<f32, 4>()\ngpu var t_b = Array<f32, 4>()\n\ngpu frame\n    forall i in 0..4\n        s_b[i] = s_a[i] + 1.0\n    for _ in 0..1\n        forall i in 0..4\n            t_b[i] = t_a[i] + s_b[i]\n";
+    let tail = "\n// Native smoke\nlet host = s_b\nprintln(f\"{host[0]}\")\n";
+    let source = format!("{head}{body}{tail}");
+    let fixture = Fixture::new("swap-frame-buffers", &source);
+    assert_eq!(
+        repair_ids(&plan(fixture.path())),
+        vec!["swap-frame-buffers".to_string()]
+    );
+    fix(fixture.path(), &["--apply", "--yes"]);
+    assert_eq!(
+        fixture.contents(),
+        source,
+        "a target-changing repair waits for --allow-risky"
+    );
+    let (_, stderr, ok) = fix(fixture.path(), &["--apply", "--yes", "--allow-risky"]);
+    assert!(ok, "adding the swap should succeed: {stderr}");
+    let swaps = "    swap(out s_a, out s_b)\n    swap(out t_a, out t_b)\n";
+    let contents = fixture.contents();
+    assert!(
+        contents.ends_with(&format!("{body}{swaps}{tail}")),
+        "{contents}"
+    );
+    assert!(
+        contents.contains("use system.memory.{swap}\n"),
+        "{contents}"
+    );
+    assert!(checks_clean(fixture.path()), "{contents}");
+    assert!(repair_ids(&plan(fixture.path())).is_empty(), "{contents}");
+}
+
 #[test]
 fn test_an_idle_kernel_launch_is_narrowed_to_one_wide() {
     let source = "use system.collections.array\n\ngpu fn fill(dst out Array<int, 64>)\n    if kernel.global_idx.x == 0\n        dst[0] = 7\n\nfn main()\n    gpu var out = Array<int, 64>()\n    fill(out out).launch(Dim3(2, 1, 1), Dim3(32, 1, 1))\n";

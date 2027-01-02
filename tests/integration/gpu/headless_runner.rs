@@ -115,32 +115,35 @@ gpu forall i in 0..4
 "#;
 
 /// A multi-pass animated demo mirroring the interactive-Mandelbrot shape: a
-/// `view_a`/`view_b` double-buffered state pair advanced from a `frame.*` input,
-/// plus a distinct terminal `paint` output. Exercises the frame-input uniform
-/// binding and the double-buffer swap.
-const FRAME_PINGPONG: &str = r#"
+/// `view` the frame advances into `next_view` from a `frame.*` input and then
+/// swaps, plus a distinct terminal `paint` output. Exercises the frame-input
+/// uniform binding and the swap step.
+const FRAME_SWAP: &str = r#"
 use system.gpu
+use system.memory
 use system.collections.array
 
-gpu var view_a = Array<f32, 4>()
-gpu var view_b = Array<f32, 4>()
+gpu var view = Array<f32, 4>()
+gpu var next_view = Array<f32, 4>()
 gpu var paint = Array<f32, 16>()
 
 gpu forall i in 0..4
-    view_a[i] = 1.0
+    view[i] = 1.0
 
 gpu frame
     gpu forall i in 0..4
-        view_b[i] = view_a[i] + frame.wheel
+        next_view[i] = view[i] + frame.wheel
     gpu forall idx in 0..16
-        paint[idx] = view_b[0]
+        paint[idx] = next_view[0]
+    swap(out view, out next_view)
 "#;
 
 /// A stub-GPU driver (no real WebGPU needed) that imports the emitted
 /// `miri-gpu.js`, records the physical buffer bound at each binding across two
 /// frames, and prints the trace as JSON. It proves two wirings a GPU-less CI
 /// cannot otherwise check: the `frame.*` uniform is bound at the index the WGSL
-/// declares, and the state pair double-buffers (frame 1 reads frame 0's write).
+/// declares, and the frame's swap holds across frames (frame 1 reads frame 0's
+/// write).
 const STUB_DRIVER: &str = r#"
 import { runHeadless } from "./miri-gpu.js";
 import fs from "fs";
@@ -288,12 +291,11 @@ fn headless_runner_boots_bundle_under_node() {
 
 /// Under a stub GPU device (any Node, no WebGPU), drive the emitted runtime and
 /// assert the two wirings that only manifest at dispatch time: the `frame.*`
-/// input uniform is bound at the WGSL-declared binding, and the state pair
-/// double-buffers so frame 1 reads the buffer frame 0 wrote. Both regressed to
-/// a black canvas before this fix (missing `@binding(2)` layout entry; the
-/// terminal paint buffer swapped into the view slot).
+/// input uniform is bound at the WGSL-declared binding, and the frame's swap
+/// step makes frame 1 read the buffer frame 0 wrote. Without either the canvas
+/// stays black.
 #[test]
-fn stub_device_binds_inputs_uniform_and_double_buffers() {
+fn stub_device_binds_inputs_uniform_and_swaps_the_named_buffers() {
     let node = match resolve_runtime("MIRI_NODE", "node") {
         Some(n) => n,
         None => {
@@ -302,7 +304,7 @@ fn stub_device_binds_inputs_uniform_and_double_buffers() {
         }
     };
 
-    let bundle = build_bundle(FRAME_PINGPONG);
+    let bundle = build_bundle(FRAME_SWAP);
     let driver = bundle.join("stub-driver.mjs");
     fs::write(&driver, STUB_DRIVER).expect("write stub driver");
     let manifest = manifest_path(&bundle);
@@ -352,18 +354,18 @@ fn stub_device_binds_inputs_uniform_and_double_buffers() {
         input_dispatches.len()
     );
 
-    // Double-buffer proof: the input pass's read binding (0) alternates physical
+    // The swap holds across frames: the input pass's read binding (0) alternates physical
     // buffers between frames, and frame 1 reads the buffer frame 0 wrote (1).
     let f0_read = label_at(input_dispatches[0], 0).unwrap();
     let f0_write = label_at(input_dispatches[0], 1).unwrap();
     let f1_read = label_at(input_dispatches[1], 0).unwrap();
     assert_ne!(
         f0_read, f1_read,
-        "state pair must swap: frame 1 must not re-read frame 0's source buffer"
+        "the frame swaps: frame 1 must not re-read frame 0's source buffer"
     );
     assert_eq!(
         f1_read, f0_write,
-        "double-buffer: frame 1 must read the buffer frame 0 wrote ({f0_write})"
+        "after the swap frame 1 must read the buffer frame 0 wrote ({f0_write})"
     );
 
     // The terminal paint target is never swapped into the view slot: it is the
@@ -400,7 +402,7 @@ fn fault_reports_match_the_hosts_for_every_word() {
             return;
         }
     };
-    let bundle = build_bundle(FRAME_PINGPONG);
+    let bundle = build_bundle(FRAME_SWAP);
     let driver = bundle.join("fault-report-driver.mjs");
     fs::write(&driver, FAULT_REPORT_DRIVER).expect("write fault report driver");
     let output = Command::new(&node)
@@ -428,109 +430,46 @@ fn fault_reports_match_the_hosts_for_every_word() {
     assert_eq!(reported, serde_json::Value::Array(expected));
 }
 
-/// Prints, per manifest given on the command line, the cross-frame ping-pong
-/// pairs the runtime derives from it.
-const STATE_PAIR_DRIVER: &str = r#"
-import { statePairs } from "./miri-gpu.js";
-import fs from "fs";
-const out = {};
-for (const path of process.argv.slice(2)) {
-    const manifest = JSON.parse(fs.readFileSync(path, "utf8"));
-    out[manifest.name] = statePairs(manifest.framePasses ?? [])
-        .map((p) => `${p.source}->${p.dest}`)
-        .sort();
-}
-console.log(JSON.stringify(out));
-"#;
-
-/// Every published demo's ping-pong pairs, as the runtime derives them.
-///
-/// The pairing rule keys on each binding's `writes` flag rather than its WGSL
-/// `access` qualifier, because atomic storage is always bound read-write. Under
-/// the old `access`-based rule the particle accumulator presented as two
-/// destinations and no source, so `accum_a`/`accum_b` never registered as a pair
-/// and never swapped: every frame's decay pass read a buffer nothing had
-/// written, and the demo lost its motion trails entirely.
-///
-/// Pinning all eight demos, not just the one that broke, is the point — the rule
-/// is shared, so a change to it has to be shown not to move any other demo's
-/// pairs.
-const EXPECTED_STATE_PAIRS: &[(&str, &[&str])] = &[
-    ("mandelbrot", &["view_a->view_b"]),
-    ("game_of_life", &["state_a->state_b"]),
+/// The buffers every published demo swaps in one frame, in the order the
+/// manifest lists the steps. Nothing but these steps exchanges two buffers, so a
+/// demo that lost one would show its first frame for ever.
+const DEMO_SWAPS: &[(&str, &[[&str; 2]])] = &[
+    ("mandelbrot", &[["view", "next_view"]]),
+    ("game_of_life", &[["grid", "next"]]),
     (
         "particles",
-        &["accum_a->accum_b", "pstate_a->pstate_b", "warm_a->warm_b"],
+        &[
+            ["pstate", "next_pstate"],
+            ["accum", "next_accum"],
+            ["warm_share", "next_warm_share"],
+        ],
     ),
-    ("fluid", &["vx_a->vx_b", "vy_a->vy_b"]),
-    ("raymarch", &["cam_a->cam_b"]),
-    ("neural", &["v_a->v_b", "w_a->w_b"]),
-    ("blackhole", &["cam_a->cam_b"]),
-    ("wormhole", &["cam_a->cam_b"]),
+    ("fluid", &[["vx_a", "vx_b"], ["vy_a", "vy_b"]]),
+    ("raymarch", &[["cam", "next_cam"]]),
+    (
+        "neural",
+        &[["weights", "next_weights"], ["velocity", "next_velocity"]],
+    ),
+    ("blackhole", &[["cam", "next_cam"]]),
+    ("wormhole", &[["cam", "next_cam"]]),
 ];
 
 #[test]
-fn published_demos_derive_their_expected_state_pairs() {
-    let node = match resolve_runtime("MIRI_NODE", "node") {
-        Some(n) => n,
-        None => {
-            eprintln!("skipping: no Node runtime found (set MIRI_NODE or install node)");
-            return;
-        }
-    };
-
+fn published_demos_carry_their_swaps_as_frame_steps() {
     let demos_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/gpu/web");
-    let mut manifests = Vec::new();
-    let mut runtime_dir = None;
-    for (name, _) in EXPECTED_STATE_PAIRS {
+    for (name, expected) in DEMO_SWAPS {
         let source = fs::read_to_string(demos_dir.join(format!("{name}.mi")))
             .unwrap_or_else(|e| panic!("read {name}.mi: {e}"));
-        let bundle = build_bundle(&source);
-        // The manifest is named after the bundle directory, so rename it to the
-        // demo: the driver keys its output on `manifest.name`.
-        let built = manifest_path(&bundle);
-        let renamed = bundle.join(format!("{name}.json"));
-        let mut value: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(&built).expect("read manifest"))
-                .expect("manifest parses");
-        value["name"] = serde_json::Value::String((*name).to_string());
-        fs::write(&renamed, value.to_string()).expect("write renamed manifest");
-        manifests.push(renamed);
-        runtime_dir.get_or_insert(bundle);
-    }
-
-    let runtime_dir = runtime_dir.expect("at least one demo");
-    let driver = runtime_dir.join("state-pair-driver.mjs");
-    fs::write(&driver, STATE_PAIR_DRIVER).expect("write state pair driver");
-
-    let output = Command::new(&node)
-        .arg(&driver)
-        .args(&manifests)
-        .output()
-        .expect("run node state pair driver");
-    assert!(
-        output.status.success(),
-        "state pair driver must run:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let derived: serde_json::Value =
-        serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim())
-            .expect("state pair driver must print JSON");
-
-    for (name, expected) in EXPECTED_STATE_PAIRS {
-        let got: Vec<String> = derived[name]
-            .as_array()
-            .unwrap_or_else(|| panic!("{name}: no pairs reported"))
+        let text = fs::read_to_string(manifest_path(&build_bundle(&source))).expect("manifest");
+        let manifest: serde_json::Value = serde_json::from_str(&text).expect("manifest parses");
+        let steps = manifest["framePasses"].as_array().expect("frame steps");
+        let swaps: Vec<&serde_json::Value> =
+            steps.iter().filter_map(|step| step.get("swap")).collect();
+        let expected: Vec<serde_json::Value> = expected
             .iter()
-            .map(|v| v.as_str().unwrap().to_string())
+            .map(|pair| serde_json::json!(pair))
             .collect();
-        assert_eq!(
-            got,
-            expected.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
-            "{name}: derived ping-pong pairs changed"
-        );
+        assert_eq!(swaps, expected.iter().collect::<Vec<_>>(), "{name}");
     }
 }
 
@@ -538,20 +477,22 @@ fn published_demos_derive_their_expected_state_pairs() {
 /// runtime packs into the `_inputs` uniform can be read back and checked.
 const DRAG_INPUTS: &str = r#"
 use system.gpu
+use system.memory
 use system.collections.array
 
-gpu var view_a = Array<f32, 4>()
-gpu var view_b = Array<f32, 4>()
+gpu var view = Array<f32, 4>()
+gpu var next_view = Array<f32, 4>()
 gpu var paint = Array<f32, 16>()
 
 gpu forall i in 0..4
-    view_a[i] = 0.0
+    view[i] = 0.0
 
 gpu frame
     gpu forall i in 0..4
-        view_b[i] = view_a[i] + frame.drag_dx + frame.drag_dy
+        next_view[i] = view[i] + frame.drag_dx + frame.drag_dy
     gpu forall idx in 0..16
-        paint[idx] = view_b[0]
+        paint[idx] = next_view[0]
+    swap(out view, out next_view)
 "#;
 
 /// A stub-GPU driver that mounts a demo on a fake canvas whose CSS box
@@ -773,7 +714,7 @@ fn mounts_share_one_device_and_release_their_buffers_on_stop() {
         }
     };
 
-    let bundle = build_bundle(FRAME_PINGPONG);
+    let bundle = build_bundle(FRAME_SWAP);
     let driver = bundle.join("two-mount-stub-driver.mjs");
     fs::write(&driver, TWO_MOUNT_STUB_DRIVER).expect("write two mount stub driver");
     let manifest = manifest_path(&bundle);
@@ -890,7 +831,7 @@ fn stub_device_presents_paint_via_render_pass() {
         }
     };
 
-    let bundle = build_bundle(FRAME_PINGPONG);
+    let bundle = build_bundle(FRAME_SWAP);
     let driver = bundle.join("mount-stub-driver.mjs");
     fs::write(&driver, MOUNT_STUB_DRIVER).expect("write mount stub driver");
     let manifest = manifest_path(&bundle);
@@ -1013,7 +954,7 @@ const canvas = { width:0, height:0, getContext:()=>ctx,
 
 const manifest = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
 const handle = await mount(canvas, manifest, {
-  statsBuffer: "view_b", statsHz: 4, onStats: (v) => samples.push(v),
+  statsBuffer: "next_view", statsHz: 4, onStats: (v) => samples.push(v),
 });
 // 20 frames at 16 ms is 320 ms of demo time: at 4 Hz that is a couple of
 // samples, not one per frame.
@@ -1040,7 +981,7 @@ fn stats_readback_samples_the_named_buffer_below_frame_rate() {
         }
     };
 
-    let bundle = build_bundle(FRAME_PINGPONG);
+    let bundle = build_bundle(FRAME_SWAP);
     let driver = bundle.join("stats-stub-driver.mjs");
     fs::write(&driver, STATS_STUB_DRIVER).expect("write stats stub driver");
     let manifest = manifest_path(&bundle);
@@ -1080,9 +1021,9 @@ fn stats_readback_samples_the_named_buffer_below_frame_rate() {
         "a sample must carry every element of the named buffer"
     );
 
-    // `view_a`/`view_b` ping-pong, so the named buffer resolves to a different
-    // physical buffer as the pair swaps; both are legitimate sources, and
-    // nothing else is but the fault word the monitor watches.
+    // The frame swaps `view` and `next_view`, so the name resolves to a different
+    // physical buffer every frame; both are legitimate sources, and nothing else
+    // is but the fault word the monitor watches.
     let copies: Vec<&str> = trace["copies"]
         .as_array()
         .expect("copies")
@@ -1093,7 +1034,7 @@ fn stats_readback_samples_the_named_buffer_below_frame_rate() {
     assert!(!copies.is_empty(), "a sample must issue a readback copy");
     for label in &copies {
         assert!(
-            *label == "miri-view_a" || *label == "miri-view_b",
+            *label == "miri-view" || *label == "miri-next_view",
             "readback must copy from the buffer named to `statsBuffer`, got {}",
             label
         );
@@ -1162,14 +1103,16 @@ fn headless_runner_reports_an_overflowing_kernel_under_deno() {
 /// An animated demo whose frame pass does checked integer arithmetic.
 const FRAME_COUNTER: &str = r#"
 use system.gpu
+use system.memory
 use system.collections.array
 
-gpu var count_a = Array<i32, 4>()
-gpu var count_b = Array<i32, 4>()
+gpu var count = Array<i32, 4>()
+gpu var next = Array<i32, 4>()
 
 gpu frame
     gpu forall i in 0..4
-        count_b[i] = count_a[i] + 1
+        next[i] = count[i] + 1
+    swap(out count, out next)
 "#;
 
 /// Drives `mount` on a stub device whose fault word starts at the value given

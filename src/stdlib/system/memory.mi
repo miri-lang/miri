@@ -3,8 +3,9 @@
 
 /// Memory management for Miri: copying a value, and moving one out of a place.
 ///
-/// Defines the Cloneable trait for types that support deep copying, and
-/// `replace`, the one way ownership of a value leaves a place.
+/// Defines the Cloneable trait for types that support deep copying, `replace`,
+/// the one way ownership of a value leaves a place, and `swap`, which
+/// exchanges the values of two places.
 ///
 /// Types implementing `Cloneable` guarantee that `clone()` returns an
 /// independent copy: mutations to the original do not affect the clone
@@ -15,6 +16,10 @@
 @stores("new")
 @returns_element
 runtime "core" fn miri_rt_replace<T>(place out T, new T) T
+
+@element("a, b")
+@writes("a, b")
+runtime "core" fn miri_rt_swap<T>(a out T, b out T)
 
 /// Enables creating a deep copy of a value.
 ///
@@ -54,3 +59,32 @@ public trait Cloneable
 ///     println(f"{previous} {name}")   // old new
 public fn replace<T>(place out T, new T) T
     return miri_rt_replace(out place, new)
+
+/// Exchanges the values `a` and `b` hold, in one step.
+///
+/// Each value keeps its one owner: nothing is copied, and a value with a
+/// `drop` hook runs it once, where the variable now holding it ends.
+///
+/// Two `gpu var` buffers of one type and size exchange which buffer each name
+/// denotes: no element is copied and no kernel is launched. That is how a loop
+/// of steps, or a `gpu frame`, reads what its last step wrote without a thread
+/// reading an element another thread writes:
+///
+/// Example:
+///     use system.memory
+///     var old = [1, 2]
+///     var new = [3, 4]
+///     swap(out old, out new)
+///     println(f"{old} {new}")   // [3, 4] [1, 2]
+///
+///     gpu frame
+///         forall i in 0..CELLS
+///             next[i] = rule(grid, i)
+///         swap(out grid, out next)
+///
+/// `@exchanges` tells the compiler that a call of this function with two
+/// device buffers exchanges them; it finds the function by the marker, never
+/// by its name, and a program never needs to write it.
+@exchanges
+public fn swap<T>(a out T, b out T)
+    miri_rt_swap(out a, out b)

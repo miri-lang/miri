@@ -358,6 +358,7 @@ pub fn stamp_quiet_calls(
                     overwrites: overwritten,
                     lends_result: flags.lends_result,
                     unshares: flags.unshares,
+                    frame_step: flags.frame_step,
                 };
             }
         }

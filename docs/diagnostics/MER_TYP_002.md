@@ -30,10 +30,12 @@ A function value is called as its type declares, so two function types agree onl
 - `Type mismatch: guard must be boolean, got {type}`
 - `` a `for` loop iterates over a range or a collection, but this is `{type}` ``
 - `` Cannot negate an unsigned value: `{operand}` is `{type}`, which holds no negative number ``
+- `two device buffers are exchanged only at one type and size: expected {expected}, got {actual}`
 
 ## Help
 
 - `'+' does not convert between types — build the text with an f-string, e.g. f"n={n}".`
+- `` declare '{name}' with the type and size of the other: `gpu var {name} = {type}()` ``
 
 ## Before
 

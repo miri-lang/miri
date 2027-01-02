@@ -61,7 +61,7 @@ static NEXT_ACTIVATION_KEY: AtomicU64 = AtomicU64::new(FIRST_ACTIVATION_KEY);
 thread_local! {
     /// Live activations of each acquired handle, innermost last.
     static ACTIVATIONS: RefCell<HashMap<u64, Vec<u64>>> = RefCell::new(HashMap::new());
-    /// The handle of the first release that found no open activation, held
+    /// The handle of the first release or exchange that found no open activation, held
     /// until the next launch reports it.
     static UNBALANCED_RELEASE: Cell<Option<u64>> = const { Cell::new(None) };
 }
@@ -190,6 +190,39 @@ pub fn transfer(from: u64, to: u64) {
     acquire(from);
 }
 
+/// Exchanges the innermost activations of `first` and `second`, and the device
+/// buffers they own.
+///
+/// `swap(out a, out b)` leaves each binding naming the buffer the other named:
+/// no byte moves and no launch is made, so a launch already submitted keeps
+/// the buffers it captured and every later one binds the exchanged pair. A
+/// binding with no buffer yet hands over that it has none, beside the host
+/// array the compiled code exchanges, so its first launch still uploads its
+/// own value. Each handle's stack keeps its depth, so releases stay balanced.
+///
+/// Every binding the compiler hands over is open for as long as the program
+/// names it. A handle that is not means its acquire/release pairing went
+/// wrong: nothing is exchanged, and the next launch refuses to run.
+pub fn exchange(first: u64, second: u64) {
+    if first == second {
+        return;
+    }
+    let keys = (active_key(first), active_key(second));
+    let (Some(first_key), Some(second_key)) = keys else {
+        let closed = if keys.0.is_none() { first } else { second };
+        record_unbalanced_release(closed);
+        return;
+    };
+    ACTIVATIONS.with(|activations| {
+        let mut activations = activations.borrow_mut();
+        for (handle, key) in [(first, second_key), (second, first_key)] {
+            if let Some(innermost) = (activations.get_mut(&handle)).and_then(|s| s.last_mut()) {
+                *innermost = key;
+            }
+        }
+    });
+}
+
 /// Closes the innermost activation of `handle_id` and returns its key, or
 /// `None` when it has no live activation.
 fn close_activation(handle_id: u64) -> Option<u64> {
@@ -228,7 +261,8 @@ pub fn release(handle_id: u64) -> bool {
     removed
 }
 
-/// Remembers the first release on this thread that found no open activation.
+/// Remembers the first release or exchange on this thread that found no open
+/// activation.
 fn record_unbalanced_release(handle_id: u64) {
     UNBALANCED_RELEASE.with(|pending| {
         if pending.get().is_none() {
@@ -237,7 +271,8 @@ fn record_unbalanced_release(handle_id: u64) {
     });
 }
 
-/// Reports, once, a release on this thread that found no open activation.
+/// Reports, once, a release or exchange on this thread that found no open
+/// activation.
 ///
 /// # Errors
 /// Returns the imbalance when one was recorded since the last check, so the
@@ -246,7 +281,7 @@ pub fn check_activation_balance() -> Result<(), GpuError> {
     match UNBALANCED_RELEASE.with(Cell::take) {
         None => Ok(()),
         Some(handle_id) => Err(GpuError::InactiveHandle(format!(
-            "gpu binding {handle_id} was released with no live activation"
+            "gpu binding {handle_id} was released or exchanged with no live activation"
         ))),
     }
 }
@@ -278,6 +313,17 @@ pub extern "C" fn miri_gpu_transfer(from: u64, to: u64) {
     transfer(from, to);
 }
 
+/// Exchanges the live activations and device buffers of two `gpu`-resident
+/// bindings. The compiler emits this at every `swap(out a, out b)` of two
+/// `gpu var` bindings; see [`exchange`].
+///
+/// # Safety
+/// Safe to call with any values; handle ids are opaque keys.
+#[no_mangle]
+pub extern "C" fn miri_gpu_exchange(first: u64, second: u64) {
+    exchange(first, second);
+}
+
 /// Frees the device buffer of a `gpu`-resident binding's innermost activation
 /// and closes it. The compiler emits this after the binding's last use.
 ///
@@ -296,7 +342,26 @@ pub extern "C" fn miri_gpu_release(handle_id: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{release, HOST_HANDLE};
+    use super::{acquire, active_key, exchange, release, HOST_HANDLE};
+
+    /// An exchange touches the innermost activations alone: each handle's
+    /// enclosing activation, a recursive caller's, keeps its own buffer.
+    #[test]
+    fn an_exchange_trades_the_innermost_activations_only() {
+        let (a, b) = (u64::MAX - 1, u64::MAX - 2);
+        acquire(a);
+        let outer = active_key(a);
+        acquire(a);
+        acquire(b);
+        let inner = (active_key(a), active_key(b));
+        exchange(a, b);
+        assert_eq!((active_key(b), active_key(a)), inner);
+        release(a);
+        assert_eq!(active_key(a), outer);
+        release(a);
+        release(b);
+        assert_eq!((active_key(a), active_key(b)), (None, None));
+    }
 
     /// Releasing a handle that was never allocated a buffer — a `gpu` local
     /// never captured by a launch — returns `false` and therefore does not record a release. Uses a
