@@ -1147,6 +1147,10 @@ pub struct Context {
     /// top level. Paired with `current_class` it names the declaration a
     /// generic-parameter requirement is recorded against.
     pub current_function: Option<String>,
+    /// Name of the outermost function or method around the body being
+    /// checked: `current_function`, or the one a nested function is declared
+    /// in, whose type parameters its body spells.
+    pub outermost_function: Option<String>,
     /// Name of the base class of the current class (for super resolution).
     pub current_base_class: Option<String>,
     /// The type the current class, trait or enum's own name stands for
@@ -1224,6 +1228,7 @@ impl Context {
             in_async_function: false,
             current_class: None,
             current_function: None,
+            outermost_function: None,
             current_base_class: None,
             current_class_type: None,
             current_self_type: None,

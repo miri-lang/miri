@@ -13,19 +13,15 @@
 //! ([`super::loop_writes::BoundMentions`]), so a writing call on the binding
 //! of a loop over a lent parameter is refused the same way.
 //!
-//! Which methods write is [`super::ReceiverWrites::stated_fields`], the answer
-//! the calls lending what they write read too: a refusal rests on a write
-//! some body states, never on one an analysis could not rule out. A method
+//! Which methods write is [`TypeChecker::stated_write_at`]: a refusal rests on
+//! a write some body states, never on one an analysis could not rule out. A method
 //! called through a trait or a base class states what the body of any type
 //! implementing or extending it states.
 //!
-//! NOTE: a method called on a value of a type parameter is not judged yet. It
-//! is to be judged once per type the body is compiled for, as an instantiation
-//! requirement: with `fn go<T extends Agent>(a T) int: a.step()`, `go(stone)`
-//! is accepted when `Stone.step` only reads, and `go(robot)` refused at that
-//! call when `Robot.step` writes. The union over implementors is for a trait-
-//! typed parameter, whose body is chosen at run time; here it would refuse a
-//! body for a type the function is never used at.
+//! A method called on a value of a type parameter writes at some of the types
+//! the body is compiled for and not at others. Each such call is stated as an
+//! obligation of the parameter, and each site binding it is judged for the type
+//! it binds ([`crate::type_checker::lent_methods`]).
 //!
 //! A call through a function value is judged by the value's type: what it
 //! writes is declared `out` there, a runtime entry point's stated writes
@@ -50,15 +46,18 @@ use std::rc::Rc;
 
 use super::lent_holders::spelled as spelled_place;
 use super::loop_writes::BoundMentions;
-use super::parameters::{called_receiver, runtime_writes_argument};
-use super::receiver::CalledReceiver;
-use super::{argument_value, BodyWrites, Mention, Role};
+use super::parameters::runtime_writes_argument;
+use super::{argument_value, BodyWrites, InstanceWrite, Mention, ParameterCall, Role};
 use crate::ast::expression::{Expression, ExpressionKind};
+use crate::ast::types::{Type, TypeKind};
 use crate::diagnostics::{DiagnosticCode, RepairRequest};
 use crate::error::syntax::Span;
 use crate::type_checker::context::{Context, OutInsertion, ParameterSlot, SymbolInfo};
-use crate::type_checker::diagnostics::spelled;
+use crate::type_checker::diagnostics::{shown_type_name, spelled};
 use crate::type_checker::held_sources::{HeldSources, SourceOverride};
+use crate::type_checker::instantiation_requirements::GenericBodyId;
+use crate::type_checker::lent_methods::{LentCall, LentMethod};
+use crate::type_checker::writable_places::PlaceStep;
 use crate::type_checker::TypeChecker;
 
 /// A mention of a parameter its function was lent.
@@ -71,6 +70,9 @@ struct LentMention {
     slot: Option<ParameterSlot>,
     /// The source the mention was checked in.
     source: Option<Rc<SourceOverride>>,
+    /// The body a requirement of its own type parameters is stated against,
+    /// for a parameter whose type spells one.
+    body: Option<GenericBodyId>,
 }
 
 /// Every mention of a parameter declared without `out`, by the id of the
@@ -86,14 +88,21 @@ pub struct LentMentions {
 impl LentMentions {
     /// Records the expression `id` as a mention of the binding `info`
     /// describes, when that is a lent parameter, checked while the source
-    /// override `source` was in effect.
-    pub(crate) fn record(&mut self, id: usize, info: &SymbolInfo, source: Option<&SourceOverride>) {
+    /// override `source` was in effect, in the body `body` names when the
+    /// parameter's type spells a type parameter.
+    pub(crate) fn record(
+        &mut self,
+        (id, info): (usize, &SymbolInfo),
+        source: Option<&SourceOverride>,
+        body: Option<GenericBodyId>,
+    ) {
         if info.is_lent_parameter() {
             let source = self.sources.share(source);
             let mention = LentMention {
                 out_insertion: info.out_insertion.clone(),
                 slot: info.parameter_slot.clone(),
                 source,
+                body,
             };
             self.mentions.insert(id, mention);
         }
@@ -115,6 +124,19 @@ struct LentWrite {
 #[derive(Debug, Default)]
 pub struct LentWrites {
     writes: Vec<LentWrite>,
+    /// The calls on a value of a type parameter, each against the body whose
+    /// parameter it is.
+    by_parameter: Vec<(GenericBodyId, LentMethod)>,
+}
+
+/// What a mention of a lent parameter does to it through a call.
+enum Written<'b> {
+    /// The call writes it.
+    Always(WritingCall<'b>),
+    /// The call, of a method on a value of a type parameter or of an instance
+    /// holding one, writes it where any of the calls it reaches on those
+    /// parameters does.
+    OnParameters(WritingCall<'b>, Vec<ParameterCall>),
 }
 
 /// The call a mention makes a write through, when it makes one.
@@ -124,8 +146,10 @@ struct WritingCall<'b> {
     /// The place it writes, a path from the mention.
     place: &'b Expression,
     span: Span,
-    /// The type whose subtypes' bodies state the write, when its own does
-    /// not: a trait or a base class.
+    /// The id of the call.
+    call: usize,
+    /// Whose body states the write, when not the one the call names: that of
+    /// a type below a trait or a base class, or of a value the receiver holds.
     through: Option<String>,
 }
 
@@ -140,9 +164,12 @@ impl LentWrites {
         context: &Context,
     ) {
         for mention in &writes.mentions {
-            let (name, root) = match bound.place(mention) {
-                Some(place) => (place.root.name.as_str(), place.root.expression),
-                None => (mention.name(), mention.expression.id),
+            let (name, root, walked) = match bound.place(mention) {
+                Some(place) => {
+                    let root = &place.root;
+                    (root.name.as_str(), root.expression, &*place.steps)
+                }
+                None => (mention.name(), mention.expression.id, &[][..]),
             };
             let lent = &checker.lent_mentions.mentions;
             let Some(parameter) = lent.get(&root) else {
@@ -151,19 +178,34 @@ impl LentWrites {
             if checker.captured_mentions.contains(root) {
                 continue;
             }
-            let Some(call) = WritingCall::of(mention, checker) else {
+            let Some(written) = Written::of(mention, checker) else {
                 continue;
             };
-            if is_kept(parameter, root, checker, context) {
+            let is_kept = is_kept(parameter, context);
+            let is_resource =
+                (checker.get_type(root)).is_some_and(|ty| checker.resource_types().holds(&ty.kind));
+            if is_kept && is_resource {
                 continue;
             }
-            self.writes
-                .push(call.refusal((name, root), parameter, checker));
+            match written {
+                Written::Always(call) => {
+                    let refusal = call.refusal((name, root, walked), parameter, checker);
+                    self.writes.push(refusal);
+                }
+                Written::OnParameters(call, reached) => {
+                    let Some(body) = &parameter.body else {
+                        continue;
+                    };
+                    let stated =
+                        call.obligations((name, root), (parameter, is_kept), reached, checker);
+                    (self.by_parameter).extend(stated.into_iter().map(|lent| (body.clone(), lent)));
+                }
+            }
         }
     }
 }
 
-impl<'b> WritingCall<'b> {
+impl<'b> Written<'b> {
     /// The call `mention` is the receiver's root of, or an argument's, when
     /// some body states that it writes that receiver or argument.
     fn of(mention: &Mention<'b>, checker: &TypeChecker) -> Option<Self> {
@@ -176,19 +218,40 @@ impl<'b> WritingCall<'b> {
                 let ExpressionKind::Identifier(method, _) = &method.node else {
                     return None;
                 };
-                let receiver = called_receiver(checker, checker.get_type(object.id)?);
-                let CalledReceiver::Owned { owner, .. } = &receiver else {
-                    return None;
+                let receiver = checker.get_type(object.id)?;
+                let write = checker.stated_write_at(receiver, method);
+                let through = |writer: &Type, writing: &str| {
+                    let owner = checker.method_owner(writer).unwrap_or_default();
+                    let is_own = checker.receiver_writes.states_itself(&owner, writing);
+                    let is_called = writer.kind == receiver.kind && writing == method;
+                    match (is_own, is_called) {
+                        (true, true) => None,
+                        (true, false) => Some(format!(" through '{}.{writing}'", spelled(writer))),
+                        (false, _) => Some(format!(
+                            " in a type implementing or extending '{}'",
+                            shown_type_name(&owner)
+                        )),
+                    }
                 };
-                let writes = &checker.receiver_writes;
-                writes.stated_fields(&receiver, method)?;
-                let is_own = writes.states_itself(owner, method);
-                Some(Self {
+                let writing = |through| WritingCall {
                     callee: method,
                     place: object,
                     span: call.span,
-                    through: (!is_own).then(|| owner.clone()),
-                })
+                    call: call.id,
+                    through,
+                };
+                match write {
+                    InstanceWrite::Never => None,
+                    InstanceWrite::Stated { receiver, method } => {
+                        Some(Self::Always(writing(through(&receiver, &method))))
+                    }
+                    InstanceWrite::OnParameters(calls) => {
+                        // A call the checker refused is not one of any type.
+                        let result = checker.get_type(call.id)?;
+                        let is_refused = matches!(result.kind, TypeKind::Error);
+                        (!is_refused).then(|| Self::OnParameters(writing(None), calls))
+                    }
+                }
             }
             Role::Argument {
                 callee,
@@ -203,37 +266,82 @@ impl<'b> WritingCall<'b> {
                     return None;
                 };
                 let argument = arguments.get(index).filter(|_| writes)?;
-                Some(Self {
+                Some(Self::Always(WritingCall {
                     callee: name,
                     place: argument_value(argument).0,
                     span: argument.span,
+                    call: callee.id,
                     through: None,
-                })
+                }))
             }
             Role::Assigned { .. } => None,
         }
     }
+}
 
-    /// The refusal of the call, which writes the lent parameter `name`, the
-    /// mention `root` names.
-    fn refusal(
+impl WritingCall<'_> {
+    /// The obligations the call, on the lent parameter `name` or a place in
+    /// it, states of each type parameter in `reached`, whose type's method
+    /// writes that place when it writes itself.
+    fn obligations(
         &self,
         (name, root): (&str, usize),
+        (parameter, is_kept): (&LentMention, bool),
+        reached: Vec<ParameterCall>,
+        checker: &TypeChecker,
+    ) -> Vec<LentMethod> {
+        let function = parameter
+            .body
+            .as_ref()
+            .map(|(_, function)| function.clone());
+        let is_own = (parameter.slot.as_ref())
+            .is_some_and(|slot| function.as_deref() == Some(slot.function.name()));
+        let call = Rc::new(LentCall {
+            id: self.call,
+            function: function.unwrap_or_default(),
+            callee: self.callee.to_string(),
+            place: spelled_place(self.place),
+            name: name.to_string(),
+            declared: checker.get_type(root).map(spelled).unwrap_or_default(),
+            is_own,
+            is_kept,
+            span: self.span,
+            source: parameter.source.clone(),
+            out_insertion: parameter.out_insertion.clone(),
+        });
+        let is_called_itself = (checker.get_type(self.place.id))
+            .is_some_and(|ty| matches!(ty.kind, TypeKind::Generic(..)));
+        (reached.into_iter())
+            .map(|reached| LentMethod {
+                parameter: reached.parameter,
+                method: reached.method,
+                is_called_itself,
+                call: Rc::clone(&call),
+            })
+            .collect()
+    }
+
+    /// The refusal of the call, which writes the lent parameter `name`, the
+    /// mention `root` names, `walked` the steps a loop takes from it to the
+    /// binding the place starts at.
+    fn refusal(
+        &self,
+        (name, root, walked): (&str, usize, &[PlaceStep]),
         parameter: &LentMention,
         checker: &TypeChecker,
     ) -> LentWrite {
         let callee = self.callee;
         let place = spelled_place(self.place);
-        let through = (self.through.as_ref())
-            .map(|owner| format!(" in a type implementing or extending '{owner}'"))
-            .unwrap_or_default();
+        let through = self.through.as_deref().unwrap_or_default();
         let ty = checker.get_type(root);
         let declared = ty.map(|ty| format!(" {}", spelled(ty))).unwrap_or_default();
         let is_resource = ty.is_some_and(|ty| checker.resource_types().holds(&ty.kind));
-        let copied = if is_resource {
-            String::new()
-        } else {
+        let is_copied =
+            !is_resource && ty.is_some_and(|ty| checker.var_copies_place(ty, walked, self.place));
+        let copied = if is_copied {
             format!(", or copy it into a 'var' ('var copy = {name}') and write the copy")
+        } else {
+            String::new()
         };
         let what = if place == name {
             "a parameter its caller lends".to_string()
@@ -255,20 +363,18 @@ impl<'b> WritingCall<'b> {
     }
 }
 
-/// Whether `parameter`, which the expression `root` names, is a resource its
-/// function keeps: the call handed it over, so no caller holds it.
-fn is_kept(parameter: &LentMention, root: usize, checker: &TypeChecker, context: &Context) -> bool {
-    let is_resource =
-        (checker.get_type(root)).is_some_and(|ty| checker.resource_types().holds(&ty.kind));
-    is_resource
-        && (parameter.slot.as_ref())
-            .and_then(|slot| Some((slot, context.escape_summaries.get(&*slot.function)?)))
-            .is_some_and(|(slot, summary)| summary.direct_escapes.contains(&slot.index))
+/// Whether the function of `parameter` keeps it, so a resource passed for it
+/// is handed over by the call, and no caller holds it.
+fn is_kept(parameter: &LentMention, context: &Context) -> bool {
+    (parameter.slot.as_ref())
+        .and_then(|slot| Some((slot, context.escape_summaries.get(&*slot.function)?)))
+        .is_some_and(|(slot, summary)| summary.direct_escapes.contains(&slot.index))
 }
 
 impl TypeChecker {
     /// Reports `MER_TYP_042` for each call writing a lent parameter, each in
-    /// the source of the module it was checked in.
+    /// the source of the module it was checked in, and for each site binding a
+    /// type parameter to a type such a call writes at.
     pub(crate) fn report_lent_writes(&mut self, writes: LentWrites) {
         for write in writes.writes {
             self.report_in_source(write.source.as_deref(), |this| {
@@ -281,5 +387,6 @@ impl TypeChecker {
                 );
             });
         }
+        self.answer_lent_methods(writes.by_parameter);
     }
 }

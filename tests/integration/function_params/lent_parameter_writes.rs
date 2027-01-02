@@ -668,3 +668,76 @@ fn main()
         "4 d [a][b][][d]\n2 two [one][two]\n2 y [x][y]\nd 4",
     );
 }
+
+/// Asserts the refusal of `code` at the line marked `WRITE` says exactly
+/// `help`.
+fn assert_help(code: &str, help: &str) {
+    let diagnostic = assert_refused_at(code, CODE, "WRITE");
+    assert_eq!(diagnostic.help.as_deref(), Some(help), "{code}");
+}
+
+#[test]
+fn a_copy_is_offered_where_a_var_is_one() {
+    for (body, name, declared) in [
+        ("fn f(p [int])\n    p.push(1) // WRITE", "p", "[int]"),
+        (
+            "struct World\n    cells [[int]]\n\nfn f(p World)\n    p.cells[0].clear() // WRITE",
+            "p",
+            "World",
+        ),
+        (
+            "fn f(p [[int]])\n    for row in p\n        row.clear() // WRITE",
+            "p",
+            "[[int]]",
+        ),
+    ] {
+        assert_help(
+            &format!("use system.collections.list\n\n{body}\n\nfn main()\n    println(\"x\")\n"),
+            &format!("declare the parameter '{name}' 'out' ('{name} out {declared}') to write the caller's value, or copy it into a 'var' ('var copy = {name}') and write the copy"),
+        );
+    }
+}
+
+/// `var copy = counter` names the caller's instance, so writing the copy would
+/// write the caller's value with nothing said.
+#[test]
+fn no_copy_is_offered_of_an_instance_a_var_shares_with_the_caller() {
+    const COUNTER: &str = r#"
+use system.collections.list
+
+trait Adds
+    fn add(amount int)
+
+class Counter implements Adds
+    public var total int
+    public var seen [int]
+    fn add(amount int)
+        self.total += amount
+
+struct Desk
+    counter Counter
+"#;
+    for (declared, write) in [
+        ("Counter", "p.add(1) // WRITE"),
+        ("Adds", "p.add(1) // WRITE"),
+        ("Counter", "p.seen.push(1) // WRITE"),
+        ("[Counter]", "p[0].add(1) // WRITE"),
+        ("Desk", "p.counter.add(1) // WRITE"),
+        ("[Counter]", "for c in p\n        c.add(1) // WRITE"),
+        ("[Counter]", "for c in p\n        c.seen.push(1) // WRITE"),
+        ("[Desk]", "for d in p\n        d.counter.add(1) // WRITE"),
+    ] {
+        assert_help(
+            &format!(
+                "{COUNTER}\nfn f(p {declared})\n    {write}\n\nfn main()\n    println(\"x\")\n"
+            ),
+            &format!(
+                "declare the parameter 'p' 'out' ('p out {declared}') to write the caller's value"
+            ),
+        );
+    }
+    assert_help(
+        &format!("{COUNTER}\nfn bump(n out int)\n    n += 1\n\nfn f(p Counter)\n    bump(out p.total) // WRITE\n\nfn main()\n    println(\"x\")\n"),
+        "declare the parameter 'out' ('p out Counter') so the call writes its caller's value",
+    );
+}

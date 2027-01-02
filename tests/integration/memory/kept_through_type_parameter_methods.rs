@@ -38,14 +38,15 @@ class Looker implements Stash
     public fn stash(x Shown) int
         return x.n
 
-fn hand<U implements Stash>(u U, x Shown) int
+fn hand<U implements Stash>(u out U, x Shown) int
     return u.stash(x)
 
 fn wrap(x Shown) int
-    return hand(Keeper(), x)
+    var k = Keeper()
+    return hand(out k, x)
 
-fn hand_on<V implements Stash>(v V, x Shown) int
-    return hand(v, x)
+fn hand_on<V implements Stash>(v out V, x Shown) int
+    return hand(out v, x)
 
 class Holder<U implements Stash>
     var u U
@@ -79,8 +80,8 @@ fn a_generic_body_handing_a_parameter_to_a_keeping_method_takes_it() {
 fn main()
     if true
         let b = Shown(n: 1)
-        let k = Keeper()
-        println(f"kept {hand(k, b)}")
+        var k = Keeper()
+        println(f"kept {hand(out k, b)}")
         println("after keeper")
     println("end")
 "#,
@@ -98,7 +99,8 @@ fn a_use_after_handing_to_a_keeping_copy_is_refused() {
             r#"
 fn main()
     let b = Shown(n: 1)
-    println(f"kept {hand(Keeper(), b)}")
+    var k = Keeper()
+    println(f"kept {hand(out k, b)}")
     println(f"use {b.n}")
 "#,
         ),
@@ -118,7 +120,8 @@ fn a_generic_body_handing_a_parameter_to_a_reading_method_lends_it() {
 fn main()
     if true
         let c = Shown(n: 2)
-        println(f"look {hand(Looker(), c)}")
+        var looker = Looker()
+        println(f"look {hand(out looker, c)}")
         println(f"still {c.n}")
     println("end")
 "#,
@@ -234,12 +237,13 @@ fn a_generic_caller_relaying_to_a_keeping_copy_takes_it_and_to_a_reading_one_len
 fn main()
     if true
         let b = Shown(n: 1)
-        let k = Keeper()
-        println(f"kept {hand_on(k, b)}")
+        var k = Keeper()
+        println(f"kept {hand_on(out k, b)}")
         println("after keeper")
     if true
         let c = Shown(n: 2)
-        println(f"look {hand_on(Looker(), c)}")
+        var looker = Looker()
+        println(f"look {hand_on(out looker, c)}")
         println(f"still {c.n}")
     println("end")
 "#,
@@ -257,7 +261,8 @@ fn a_use_after_relaying_to_a_keeping_copy_is_refused() {
             r#"
 fn main()
     let b = Shown(n: 1)
-    println(f"kept {hand_on(Keeper(), b)}")
+    var k = Keeper()
+    println(f"kept {hand_on(out k, b)}")
     println(f"use {b.n}")
 "#,
         ),
@@ -423,7 +428,7 @@ class AChild<V implements Stash> extends ABase<V>
     fn init(v V)
         super.init(v)
 
-fn relay<S implements Stash>(c Child<S>, x Shown) int
+fn relay<S implements Stash>(c out Child<S>, x Shown) int
     return c.give(x)
 "#;
 
@@ -544,15 +549,16 @@ fn a_generic_caller_of_an_inherited_method_takes_at_a_keeping_copy_and_lends_at_
             r#"
 fn main()
     if true
-        let k = Child<Keeper>(Keeper())
+        var k = Child<Keeper>(Keeper())
         if true
             let b = Shown(n: 1)
-            println(f"kept {relay(k, b)}")
+            println(f"kept {relay(out k, b)}")
             println("after keeper")
         println("keeper lives")
     if true
         let c = Shown(n: 2)
-        println(f"look {relay(Child<Looker>(Looker()), c)}")
+        var looker = Child<Looker>(Looker())
+        println(f"look {relay(out looker, c)}")
         println(f"still {c.n}")
     println("end")
 "#,
@@ -564,7 +570,8 @@ fn main()
             r#"
 fn main()
     let b = Shown(n: 1)
-    println(f"kept {relay(Child<Keeper>(Keeper()), b)}")
+    var k = Child<Keeper>(Keeper())
+    println(f"kept {relay(out k, b)}")
     println(f"use {b.n}")
 "#,
         ),
@@ -1501,8 +1508,8 @@ fn main()
 /// A generic body relaying its parameter to `hand`, or to the `init` of an
 /// `IBase` at its own type parameter, then reading it.
 const RELAYED_THEN_READ: &str = r#"
-fn relay<V implements Stash>(v V, x Shown) int
-    let r = hand(v, x)
+fn relay<V implements Stash>(v out V, x Shown) int
+    let r = hand(out v, x)
     println(f"inner {x.n}")
     return r
 
@@ -1520,9 +1527,12 @@ fn with_relayed_then_read(main: &str) -> String {
 /// reading it afterwards is refused at that copy, the refusal naming it.
 #[test]
 fn a_read_after_relaying_an_argument_to_a_keeping_copy_is_refused_at_that_copy() {
-    for (call, marker) in [("relay", "inner {x.n}"), ("mk_read", "read {x.n}")] {
+    for (call, marker) in [
+        ("relay(out k, Shown(n: 2))", "inner {x.n}"),
+        ("mk_read(k, Shown(n: 2))", "read {x.n}"),
+    ] {
         let source = with_relayed_then_read(&format!(
-            "fn main()\n    println(f\"r {{{call}(Keeper(), Shown(n: 2))}}\")\n"
+            "fn main()\n    var k = Keeper()\n    println(f\"r {{{call}}}\")\n"
         ));
         let diagnostic = assert_refused_at(&source, "MER_OWN_003", marker);
         assert!(
@@ -1539,7 +1549,8 @@ fn a_read_after_relaying_an_argument_to_a_reading_copy_runs() {
     let source = with_relayed_then_read(
         r#"
 fn main()
-    println(f"r {relay(Looker(), Shown(n: 2))}")
+    var looker = Looker()
+    println(f"r {relay(out looker, Shown(n: 2))}")
     println(f"mk {mk_read(Looker(), Shown(n: 3))}")
     println("end")
 "#,
@@ -1574,7 +1585,7 @@ class Looker implements Stash
     public fn stash(x Note) int
         return x.n
 
-fn hand<U implements Stash>(u U, x Note) int
+fn hand<U implements Stash>(u out U, x Note) int
     return u.stash(x)
 
 class Box<T implements Stash>
@@ -1584,7 +1595,7 @@ class Box<T implements Stash>
         self.item = item
         self.note = note
     fn drop(self)
-        println(f"relayed {hand(self.item, self.note)}")
+        println(f"relayed {hand(out self.item, self.note)}")
 "#;
 
 /// Each instance runs the drop hook compiled for it, at an instance whose

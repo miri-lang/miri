@@ -1,0 +1,16 @@
+// summary: Accepted counterpart of MER_TYP_042: the parameter of the generic function is declared out, so each call says it writes the caller's value.
+// expect-stdout: 5 5
+trait Agent
+    fn step() int
+
+class Robot implements Agent
+    public var at int
+    fn step() int
+        self.at += 1
+        return self.at
+
+fn go<T extends Agent>(a out T) int: a.step()
+
+fn main()
+    var robot = Robot(4)
+    println(f"{go(out robot)} {robot.at}")

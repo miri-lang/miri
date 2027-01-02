@@ -34,6 +34,13 @@
 //! Which methods write is [`super::ReceiverWrites::stated_fields`]: a refusal
 //! rests on a write some body states, never on one an analysis could not
 //! rule out.
+//!
+//! NOTE: a write a generic class's method makes only at some instances
+//! ([`super::InstanceWrite`]) is not looked for here or in
+//! [`super::lent_resources`], so lending a `Box<Robot>`, or a resource the
+//! robot holds, to a method of the box that writes through the robot is
+//! accepted. The argument keeps a count of its own, so a resource the call
+//! replaces outlives the call.
 
 use std::collections::HashSet;
 

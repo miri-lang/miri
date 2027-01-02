@@ -572,3 +572,52 @@ fn main()
         "true false true false",
     );
 }
+
+#[test]
+fn what_a_nested_function_requires_is_asked_of_the_function_around_it() {
+    let most = r#"
+class Plain
+    public var n int
+
+fn most<T>(a T, b T) bool
+    fn above(x T, y T) bool
+        return x > y
+    return above(a, b)
+"#;
+    assert_runs_with_output(
+        &format!("{most}\nfn main()\n    println(f\"{{most(2, 1)}}\")\n"),
+        "true",
+    );
+    assert_compiler_error(
+        &format!("{most}\nfn main()\n    println(f\"{{most(Plain(2), Plain(1))}}\")\n"),
+        "Type 'Plain' has no ordering",
+    );
+}
+
+#[test]
+fn a_refused_instantiation_names_the_module_that_wrote_it() {
+    assert_project_compiler_error(
+        &[
+            (
+                "main.mi",
+                "use local.lib\n\nfn main()\n    println(f\"{bad()}\")\n",
+            ),
+            (
+                "lib.mi",
+                r#"
+public class Plain
+    public var n int
+
+public fn most<T>(a T, b T) T
+    if a > b: return a
+    return b
+
+public fn bad() int
+    let p = most(Plain(1), Plain(2))
+    return p.n
+"#,
+            ),
+        ],
+        "lib.mi:10:13",
+    );
+}

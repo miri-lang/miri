@@ -107,7 +107,7 @@ fn main()
         ),
         "MER_TYP_042",
         "'out' parameter 'c' is handed 'grid[0]', but 'grid' is immutable: it is a parameter its caller lends, and a call writes only a place rooted at a 'var', an 'out' parameter or 'self'",
-        "declare the parameter 'out' ('grid out [Cell]') so the call writes its caller's value, or copy it into a 'var' ('var copy = grid'), pass 'out copy[0]' and return the copy",
+        "declare the parameter 'out' ('grid out [Cell]') so the call writes its caller's value",
     );
 }
 

@@ -1824,6 +1824,25 @@ fn test_a_parameter_a_call_writes_is_declared_out_and_its_calls_marked_by_a_seco
     assert_eq!(run_stdout(fixture.path()), "5 2\n");
 }
 
+/// A generic function refused at one type of its parameter is repaired where it
+/// declares the parameter, and every call is then marked, those at a type that
+/// only reads too.
+#[test]
+fn test_a_type_parameters_parameter_is_declared_out_from_the_call_at_a_writing_type() {
+    let source = "trait Agent\n    fn step() int\n\nclass Stone implements Agent\n    public var at int\n    fn step() int: self.at\n\nclass Robot implements Agent\n    public var at int\n    fn step() int\n        self.at += 1\n        return self.at\n\nprivate fn go<T extends Agent>(a T) int: a.step()\n\nfn main()\n    var s = Stone(4)\n    var r = Robot(4)\n    println(f\"{go(s)}\")\n    println(f\"{go(r)}\")\n    println(f\"{r.at}\")\n";
+    let fixture = Fixture::new("declare-out-type-parameter", source);
+    assert_eq!(
+        repair_ids(&plan(fixture.path())),
+        ["declare-out-parameter".to_string()]
+    );
+    for written in ["(a out T)", "go(out r)"] {
+        let (_, stderr, _) = fix(fixture.path(), &["--apply", "--yes", "--allow-risky"]);
+        assert!(fixture.contents().contains(written), "{stderr}");
+    }
+    assert!(checks_clean(fixture.path()), "{}", fixture.contents());
+    assert_eq!(run_stdout(fixture.path()), "4\n5\n5\n");
+}
+
 /// No other file calls a private function, so its declaration is edited
 /// without asking for a risky repair.
 #[test]
