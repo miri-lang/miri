@@ -94,8 +94,8 @@
 //! untracked, as it does a borrowed parameter. One that fails is a violation.
 
 use super::borrow_reach::{
-    instance_fields, is_reference_by_design, may_share_an_instance, parts_at_own_field, reach_of,
-    steps_only_through_resources, Reach,
+    borrowed_slot, instance_fields, is_reference_by_design, may_share_an_instance, parts_from,
+    reach_of, steps_only_through_resources, Reach,
 };
 use super::callee_effects::BodyHarm;
 use super::owner_paths::{names_nothing, OwnerPaths};
@@ -117,6 +117,7 @@ use crate::mir::{
 };
 use crate::runtime_effects::RuntimeEffect;
 use crate::type_checker::context::TypeDefinition;
+use crate::type_checker::copy_judgement::copy_shares_elements;
 use std::collections::{HashMap, HashSet};
 
 /// How a statement or terminator reaches a local.
@@ -849,7 +850,9 @@ fn stays_over_range(
             if ends_local(statement, local) || !ahead.is_read_from(block, index) {
                 continue 'blocks;
             }
-            if writes_back_a_copy(body, (&data.statements, index), range) {
+            if writes_back_a_copy(body, (&data.statements, index), range)
+                || takes_its_own_back(body, statement, range)
+            {
                 continue;
             }
             if statement_breaks_range(body, ownership, statement, range, loud) {
@@ -868,14 +871,14 @@ fn stays_over_range(
             || call_leaves_range((body, ownership, harm), (at, terminator), range, &others);
         if matches!(terminator.kind, TerminatorKind::Return)
             || ((is_loud
-                || changes_owner(
+                || (changes_owner(
                     credited_accesses(
                         body,
                         terminator,
                         harm.calls_harmless_program(at, terminator),
                     ),
                     (owners, range.borrowed),
-                ))
+                )) && !makes_an_owner_its_own(body, terminator, range))
                 && !leaves_range())
         {
             return false;
@@ -912,15 +915,15 @@ fn call_leaves_range(
         return is_call_beside(body, terminator, (range.owners, range.read));
     };
     range.is_out_of_hook_reach(body)
-        && (overwrites_off_read_path((body, harm), (at, terminator), range, paths)
+        && (overwrites_off_read_path((body, ownership, harm), (at, terminator), range, paths)
             || !hands_over_an_owner(body, ownership, (at, terminator), (range, paths.names)))
 }
 
 /// Whether the call `terminator` ending block `at` overwrites only slots off
 /// every place the range reads ([`Range::leaves_read_path`]), takes no owner
-/// by move and writes its results into none.
+/// by move and writes its results into none but beside what the range reads.
 fn overwrites_off_read_path(
-    (body, harm): (&Body, &BodyHarm),
+    (body, ownership, harm): (&Body, &OwnershipFacts, &BodyHarm),
     (at, terminator): (BasicBlock, &Terminator),
     range: &Range,
     paths: &OtherPaths,
@@ -931,13 +934,18 @@ fn overwrites_off_read_path(
     let takes_an_owner = args
         .iter()
         .any(|arg| matches!(arg, Operand::Move(place) if range.owners.contains(&place.local)));
-    let writes_an_owner =
-        (terminator.written_places()).any(|place| range.owners.contains(&place.local));
+    let writes_an_owner = (terminator.written_places()).any(|place| {
+        range.owners.contains(&place.local) && !is_beside(body, place, (range.owners, range.read))
+    });
     let slots = paths.overwritten.and_then(|calls| calls.get(&at));
     !takes_an_owner
         && !writes_an_owner
         && slots.is_some_and(|slots| {
-            (slots.iter()).all(|slot| range.leaves_read_path((body, harm), slot))
+            (slots.iter()).all(|slot| {
+                range.leaves_read_path((body, harm), slot)
+                    || borrowed_slot(body, ownership, slot)
+                        .is_some_and(|slot| range.leaves_read_path((body, harm), &slot))
+            })
         })
 }
 
@@ -974,8 +982,9 @@ fn writes_back_a_copy(
 /// statement at `index` of `statements` rebinds by moving into it a copy
 /// defined directly before — or before the place's own release — as a
 /// struct or tuple of the place's type whose every field copies the same
-/// field of the place; `None` for any other statement, and when the range
-/// reads the owner other than strictly inside the place ([`is_inside`]).
+/// field of the place, or as the copy a write makes of the shared collection
+/// there ([`is_unshared_copy_of`]); `None` for any other statement, and when
+/// the range reads the owner other than strictly inside the place ([`is_inside`]).
 fn copy_written_back(
     body: &Body,
     statements: &[Statement],
@@ -1000,6 +1009,9 @@ fn copy_written_back(
     {
         return None;
     }
+    if is_unshared_copy_of(body, copy.local, rebound) {
+        return Some(rebound.clone());
+    }
     let before = index.checked_sub(1)?;
     let releases_rebound =
         matches!(&statements[before].kind, StatementKind::DecRef(released) if released == rebound);
@@ -1009,6 +1021,117 @@ fn copy_written_back(
         before
     };
     copies_fields_of(body, &statements[definition], (copy.local, rebound)).then(|| rebound.clone())
+}
+
+/// Whether the call `terminator` hands a whole owner of `range`, which the
+/// range reads only strictly inside of, to its collection's copy-on-write
+/// entry point, and the block it returns to first moves the result back into
+/// that owner, as a loop does once before its first pass. The entry point
+/// hands back the collection itself, or, while a second name holds it, a copy
+/// sharing every element ([`copy_keeps_elements`]): either way none ends.
+fn makes_an_owner_its_own(body: &Body, terminator: &Terminator, range: &Range) -> bool {
+    let TerminatorKind::Call {
+        func,
+        args,
+        destination,
+        target: Some(target),
+        ..
+    } = &terminator.kind
+    else {
+        return false;
+    };
+    let [Operand::Move(owner)] = args.as_slice() else {
+        return false;
+    };
+    let mut read_out_of_owner = (range.read.iter())
+        .filter(|read| read.local == owner.local)
+        .peekable();
+    let is_taken_back = (body.basic_blocks.get(target.0))
+        .and_then(|data| data.statements.first())
+        .is_some_and(|first| moved_whole(first) == Some((owner, destination)));
+    func.called_runtime_effect()
+        .is_some_and(RuntimeEffect::is_copy_on_write)
+        && owner.projection.is_empty()
+        && destination.projection.is_empty()
+        && is_taken_back
+        && copy_keeps_elements(body, owner)
+        && range.owners.contains(&owner.local)
+        && !range.owners.contains(&destination.local)
+        && read_out_of_owner.peek().is_some()
+        && read_out_of_owner.all(|read| is_inside(read, owner))
+}
+
+/// Whether `statement` moves back into an owner of `range` what the
+/// copy-on-write entry point it was handed to gave back
+/// ([`makes_an_owner_its_own`]).
+fn takes_its_own_back(body: &Body, statement: &Statement, range: &Range) -> bool {
+    let Some((owner, back)) = moved_whole(statement) else {
+        return false;
+    };
+    defining_call(body, back.local).is_some_and(|call| {
+        makes_an_owner_its_own(body, call, range)
+            && matches!(&call.kind, TerminatorKind::Call { args, .. }
+                if matches!(args.as_slice(), [Operand::Move(handed)] if handed == owner))
+    })
+}
+
+/// The place `statement` stores into and the one it moves there; `None` for
+/// any other statement.
+fn moved_whole(statement: &Statement) -> Option<(&Place, &Place)> {
+    match &statement.kind {
+        StatementKind::Assign(into, Rvalue::Use(Operand::Move(from)))
+        | StatementKind::Reassign(into, Rvalue::Use(Operand::Move(from))) => Some((into, from)),
+        StatementKind::Assign(..)
+        | StatementKind::Reassign(..)
+        | StatementKind::StorageLive(_)
+        | StatementKind::StorageDead(..)
+        | StatementKind::IncRef(_)
+        | StatementKind::DecRef(_)
+        | StatementKind::Dealloc(_)
+        | StatementKind::Nop
+        | StatementKind::ReadHeader(_) => None,
+    }
+}
+
+/// Whether the one definition of `copy` is a call marked as the copy a write
+/// makes of the collection at `place`: it runs only while a second name holds
+/// that collection, and shares every element ([`copy_keeps_elements`]), so
+/// the release of the one `place` held ends none.
+fn is_unshared_copy_of(body: &Body, copy: Local, place: &Place) -> bool {
+    let copies_place = |call: &Terminator| {
+        matches!(
+            &call.kind,
+            TerminatorKind::Call { args, flags, .. }
+                if flags.unshares
+                    && matches!(args.as_slice(), [Operand::Copy(source)] if source == place)
+        )
+    };
+    defining_call(body, copy).is_some_and(copies_place) && copy_keeps_elements(body, place)
+}
+
+/// Whether a copy of the collection at `place` retains each element rather
+/// than store one the element's own `clone` makes. The old element would then
+/// live only for as long as the other name holding the old collection.
+fn copy_keeps_elements(body: &Body, place: &Place) -> bool {
+    PlaceTypes::of(body)
+        .declared(place)
+        .is_some_and(|ty| copy_shares_elements(&ty.kind, body.rc_classifier.definitions()))
+}
+
+/// The call that defines `local`, when nothing else in `body` writes it.
+fn defining_call(body: &Body, local: Local) -> Option<&Terminator> {
+    let is_written = |place: &Place| place.local == local;
+    let assigned = (body.basic_blocks.iter())
+        .flat_map(|data| &data.statements)
+        .filter_map(Statement::written_place)
+        .any(is_written);
+    let mut calls = (body.basic_blocks.iter())
+        .filter_map(|data| data.terminator.as_ref())
+        .filter(|terminator| terminator.written_places().any(is_written));
+    match (assigned, calls.next(), calls.next()) {
+        (false, call, None) => call,
+        (true, ..) | (false, _, Some(_)) => None,
+    }
 }
 
 /// Whether `read` reaches a value strictly inside `place`: the same local,
@@ -1081,6 +1204,7 @@ fn statement_breaks_range(
         || (!ends_lent_parameter(body, ownership, statement)
             && !range.ends_borrowed_owner(statement)
             && !copies_owner_into_a_borrow(body, ownership, statement, range.owners)
+            && !captures_a_resource(body, statement, range.owners)
             && changes_owner(accesses, (range.owners, range.borrowed)))
 }
 
@@ -1115,6 +1239,38 @@ fn copies_owner_into_a_borrow(
     let copies_an_owner =
         source.is_some_and(|source| source.projection.is_empty() && owners.contains(&source.local));
     dest.projection.is_empty() && ownership.is_borrowed(dest.local) && copies_an_owner
+}
+
+/// Whether `statement` retains one of `owners`, or builds a closure from
+/// copies of some, each a resource. A resource is written in place whatever
+/// its count, never copied first, so a second reference leaves it, and all it
+/// holds, where it was.
+fn captures_a_resource(body: &Body, statement: &Statement, owners: &[Local]) -> bool {
+    let is_resource = |place: &Place| {
+        let owner = body.local_decls.get(place.local.0);
+        owner.is_some_and(|decl| body.resource_types.holds_at_every_instance(&decl.ty.kind))
+    };
+    match &statement.kind {
+        StatementKind::IncRef(place) => {
+            owners.contains(&place.local) && place.projection.is_empty() && is_resource(place)
+        }
+        StatementKind::Assign(closure, Rvalue::Aggregate(AggregateKind::Closure(..), captured)) => {
+            !owners.contains(&closure.local)
+                && (captured.iter()).all(|operand| match operand {
+                    Operand::Copy(place) => !owners.contains(&place.local) || is_resource(place),
+                    Operand::Move(place) => !owners.contains(&place.local),
+                    Operand::Constant(_) | Operand::Function(_) => true,
+                })
+        }
+        StatementKind::Assign(..)
+        | StatementKind::Reassign(..)
+        | StatementKind::StorageLive(_)
+        | StatementKind::StorageDead(..)
+        | StatementKind::DecRef(_)
+        | StatementKind::Dealloc(_)
+        | StatementKind::Nop
+        | StatementKind::ReadHeader(_) => false,
+    }
 }
 
 /// Whether one of `accesses` reaches one of `owners` in a way that does not
@@ -1215,15 +1371,14 @@ fn write_beside<'s>(
     is_beside(body, write.place, (owners, read)).then_some(write)
 }
 
-/// Whether `place`, rooted at one of `owners`, parts at a field of its own
-/// ([`parts_at_own_field`]) from every place in `read` copied out of that
-/// owner.
+/// Whether `place`, rooted at one of `owners`, is apart ([`parts_from`]) from
+/// every place in `read` copied out of that owner.
 fn is_beside(body: &Body, place: &Place, (owners, read): (&[Local], &[Place])) -> bool {
     let root = place.local;
     let mut read_out_of_root = read.iter().filter(|read| read.local == root).peekable();
     owners.contains(&root)
         && read_out_of_root.peek().is_some()
-        && read_out_of_root.all(|read| parts_at_own_field(body, place, read))
+        && read_out_of_root.all(|read| parts_from(body, place, read))
 }
 
 /// Whether `terminator` is a call whose callee is no owner, whose result

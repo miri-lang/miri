@@ -5,6 +5,8 @@
 //!
 //! This module provides analysis passes that compute properties of the control flow graph:
 //!
+//! - **Constant locals**: The integer locals holding one constant for as long
+//!   as they hold anything, so two of different values index two elements.
 //! - **Copies read in place**: The copies of a value held as its bytes whose
 //!   every read can take its bytes from where they were copied from.
 //! - **Dominators**: Compute dominator trees and dominance frontiers for SSA construction
@@ -31,6 +33,7 @@
 //!
 //! These analyses are foundational for optimization passes and SSA transformation.
 
+pub mod constant_locals;
 pub mod copies_read_in_place;
 pub mod dominators;
 pub mod element_matching;

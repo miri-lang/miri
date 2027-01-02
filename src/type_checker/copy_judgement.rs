@@ -117,6 +117,17 @@ pub fn element_copy<'k>(
     }
 }
 
+/// Whether a copy of the collection `kind` shares every element it holds with
+/// the original, none going through a `clone` of its own ([`element_copy`]):
+/// an element then lives for as long as either of the two does.
+pub fn copy_shares_elements(
+    kind: &TypeKind,
+    definitions: &HashMap<String, TypeDefinition>,
+) -> bool {
+    (copied_element_kinds(kind, definitions).iter())
+        .all(|(element, _)| element_copy(element, definitions) == ElementCopy::Shared)
+}
+
 /// Whether a collection refuses to copy an element of `kind` stored as
 /// `role`: a resource it shares rather than copies ([`element_copy`]), a key
 /// included. An inner collection is copied by the runtime with the elements

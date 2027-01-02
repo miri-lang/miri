@@ -190,3 +190,35 @@ fn main()
     assert!(overwritten.contains(&vec![1]), "{overwritten:?}");
     assert!(overwritten.contains(&Vec::new()), "{overwritten:?}");
 }
+
+/// The fields of what its closures captured that a call may overwrite read
+/// back beside those of its receiver.
+#[test]
+fn what_the_closures_of_a_call_overwrite_reads_back() {
+    let source = "
+class Node
+    public var val int
+    fn drop()
+        println(\"dropped\")
+
+class Probe
+    public var count int
+    public var held Node
+
+    fn replaced(v int)
+        self.held = Node(v)
+
+fn calls(f fn())
+    f()
+
+fn main()
+    var p = Probe(count: 0, held: Node(1))
+    calls(fn(): p.replaced(2))
+";
+    let terminators = assert_terminators_read_back(&bodies(source));
+    let overwritten: Vec<Vec<usize>> = (terminators.iter())
+        .filter_map(|terminator| call_flags(terminator).closures_overwrite)
+        .map(|fields| fields.iter().collect())
+        .collect();
+    assert_eq!(overwritten, [vec![1]]);
+}

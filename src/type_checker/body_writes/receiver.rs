@@ -58,7 +58,7 @@ use super::{argument_value, BodyWrites, Mention, Place, Role, Scope};
 use crate::ast::expression::{Expression, ExpressionKind};
 use crate::ast::statement::{Statement, StatementKind};
 use crate::type_checker::loop_facts::LoopFacts;
-use crate::type_checker::place_key::{KeyStep, PlaceKey};
+use crate::type_checker::place_key::{ConstantIndexes, KeyStep, PlaceKey};
 use std::collections::{HashMap, HashSet};
 
 /// The name the receiver goes by inside a method body.
@@ -924,9 +924,12 @@ fn writes_slot_in_place(mention: &Mention, callees: &Callees) -> bool {
 /// The field of `self` the assignment to `target`, a path starting at
 /// `self`, lands in: the path's first step, when it names a field.
 fn assigned_field(target: &Expression) -> Option<String> {
-    match PlaceKey::of(target, |_| None)?.steps.first()? {
+    match PlaceKey::of(target, |_| None, &ConstantIndexes::default())?
+        .steps
+        .first()?
+    {
         KeyStep::Field(field) => Some(field.clone()),
-        KeyStep::Element => None,
+        KeyStep::Element(_) => None,
     }
 }
 

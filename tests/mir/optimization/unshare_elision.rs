@@ -1120,7 +1120,7 @@ fn terminator(body: &Body, block: usize) -> Option<&TerminatorKind> {
 
 /// The checks `body` still reaches once the pass has run over it.
 fn checks_left(mut body: Body) -> usize {
-    elide_unshare_checks(&mut body);
+    elide_unshare_checks(&mut body, &OwnershipFacts::default());
     reachable_checks(&body)
 }
 
@@ -1256,7 +1256,7 @@ fn test_a_fresh_clone_answers_the_check_on_it_with_a_jump_to_its_no_path() {
     builder.fresh(local(2));
     let site = builder.check(local(2));
     let mut body = builder.finish();
-    elide_unshare_checks(&mut body);
+    elide_unshare_checks(&mut body, &OwnershipFacts::default());
     assert_eq!(reachable_checks(&body), 0);
     assert_eq!(
         terminator(&body, site.call),
@@ -1535,7 +1535,7 @@ fn fresh_then_copy_on_write(between: Vec<StatementKind>, receiver: fn(Place) -> 
 
 /// The copy-on-write calls `body` still reaches once the pass has run over it.
 fn copy_on_writes_left(mut body: Body) -> usize {
-    elide_unshare_checks(&mut body);
+    elide_unshare_checks(&mut body, &OwnershipFacts::default());
     reachable_copy_on_writes(&body)
 }
 
@@ -1663,7 +1663,10 @@ fn nest_handing_the_list(outer_step: Vec<StatementKind>, receiver: fn(Place) -> 
 /// The header of the loop the copy-on-write `hoist_loop_unsharing` inserted
 /// leads into, after checking it inserted exactly one.
 fn hoisted_before(mut body: Body) -> usize {
-    assert!(hoist_loop_unsharing(&mut body), "nothing hoisted:\n{body}");
+    assert!(
+        hoist_loop_unsharing(&mut body, &OwnershipFacts::default()),
+        "nothing hoisted:\n{body}"
+    );
     let asks = (body.basic_blocks.iter())
         .filter(|block| calls_runtime(block.terminator.as_ref(), rt::LIST_COW))
         .count();

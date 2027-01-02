@@ -222,7 +222,7 @@ fn spelled_place(root: &str, steps: &[PlaceStep]) -> String {
     let steps: String = (steps.iter())
         .map(|step| match step {
             PlaceStep::Field(field) => format!(".{field}"),
-            PlaceStep::Element | PlaceStep::Entry => "[…]".to_string(),
+            PlaceStep::Element(_) | PlaceStep::Entry => "[…]".to_string(),
         })
         .collect();
     format!("{root}{steps}")
@@ -356,7 +356,7 @@ impl LoopPlaces {
         };
         let is_element = self.element_variable(variable.statement) == Some(whole(variable));
         match place {
-            LoopPlace::Addressable(walked) if is_element => Ok((walked, PlaceStep::Element)),
+            LoopPlace::Addressable(walked) if is_element => Ok((walked, PlaceStep::Element(None))),
             LoopPlace::Addressable(_) => Err(NotAddressable::Position),
             LoopPlace::MapValue(walked) if is_element => Ok((walked, PlaceStep::Entry)),
             LoopPlace::MapValue(_) => Err(NotAddressable::MapKey),
@@ -665,9 +665,9 @@ impl TypeChecker {
         let root = place.root.name.as_str();
         let what = match (step, variable.part) {
             (PlaceStep::Entry, None) => "an entry",
-            (PlaceStep::Element | PlaceStep::Field(_), None) => "an element",
+            (PlaceStep::Element(_) | PlaceStep::Field(_), None) => "an element",
             (PlaceStep::Entry, Some(_)) => "a part of an entry",
-            (PlaceStep::Element | PlaceStep::Field(_), Some(_)) => "a part of an element",
+            (PlaceStep::Element(_) | PlaceStep::Field(_), Some(_)) => "a part of an element",
         };
         let head = || {
             format!("Cannot write '{written}': the loop binding '{binding}' is {what} of '{root}'")
@@ -861,7 +861,7 @@ pub(crate) mod tests {
         let steps: String = (place.steps.iter())
             .map(|step| match step {
                 PlaceStep::Field(_) => ".f",
-                PlaceStep::Element => "[i]",
+                PlaceStep::Element(_) => "[i]",
                 PlaceStep::Entry => "[k]",
             })
             .collect();
@@ -975,7 +975,10 @@ fn main()
         };
         assert_eq!(resolved.root.name, "grid");
         assert_eq!(resolved.root.kind, RootKind::Var);
-        assert_eq!(resolved.steps, [PlaceStep::Element, PlaceStep::Element]);
+        assert_eq!(
+            resolved.steps,
+            [PlaceStep::Element(None), PlaceStep::Element(None)]
+        );
         assert_eq!(resolved.loops, [outer_variable, inner_variable]);
     }
 
@@ -1073,10 +1076,10 @@ fn main()
         assert_eq!(
             resolved,
             [
-                vec![PlaceStep::Element, field("0")],
-                vec![PlaceStep::Element, field("1")],
-                vec![PlaceStep::Element, field("1"), field("0")],
-                vec![PlaceStep::Element, field("1"), field("1")],
+                vec![PlaceStep::Element(None), field("0")],
+                vec![PlaceStep::Element(None), field("1")],
+                vec![PlaceStep::Element(None), field("1"), field("0")],
+                vec![PlaceStep::Element(None), field("1"), field("1")],
             ]
         );
     }
@@ -1110,7 +1113,7 @@ fn main()
         };
         assert_eq!(binding(statements[0], 0), Err(NotAddressable::MapKey));
         assert_eq!(binding(statements[0], 1), Ok(PlaceStep::Entry));
-        assert_eq!(binding(statements[1], 0), Ok(PlaceStep::Element));
+        assert_eq!(binding(statements[1], 0), Ok(PlaceStep::Element(None)));
         assert_eq!(binding(statements[1], 1), Err(NotAddressable::Position));
     }
 }

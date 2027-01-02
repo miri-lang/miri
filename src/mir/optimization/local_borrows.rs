@@ -143,8 +143,11 @@
 
 use crate::ast::literal::Literal;
 use crate::ast::types::{BuiltinCollectionKind, Type, TypeKind};
+use crate::mir::analysis::constant_locals::ConstantLocals;
 use crate::mir::analysis::header_reach::runs_program_code;
-use crate::mir::analysis::heap_effects::{borrowed_entries, holds_fields_apart, BodyNoise, Phase};
+use crate::mir::analysis::heap_effects::{
+    borrowed_entries, call_flags, holds_fields_apart, BodyNoise, Phase,
+};
 use crate::mir::facts::OwnershipFacts;
 use crate::mir::optimization::linked_locals::LinkedLocals;
 use crate::mir::optimization::rc_insertion::{
@@ -162,6 +165,7 @@ use crate::mir::{
     StatementKind,
 };
 use crate::type_checker::context::{class_is_or_extends, TypeDefinition};
+use crate::type_checker::copy_judgement::copy_shares_elements;
 use crate::type_checker::reference_sharing::{sharing, Sharing};
 use crate::type_checker::utils::ResourceTypes;
 use std::cell::RefCell;
@@ -211,10 +215,12 @@ pub(super) fn infer_local_borrows(
     let aliases = (reads.keys().copied())
         .filter(|&local| is_resource_alias(body, local, &hooks))
         .collect();
+    let constants = ConstantLocals::of(body);
     let mut settled = Settled {
         body,
         ownership,
         types: &types,
+        constants: &constants,
         reads: &reads,
         aliases: &aliases,
         exposed_sites: &exposed_sites,
@@ -297,6 +303,8 @@ struct Settled<'b> {
     /// The declared type of each place, which says whether a store parts
     /// from what a borrow reads at a field of its own.
     types: &'b PlaceTypes<'b>,
+    /// The locals holding one constant, which tell two elements apart.
+    constants: &'b ConstantLocals,
     reads: &'b Reads,
     /// The candidates that hold a value whose release may run a drop hook
     /// as a second name for it ([`is_resource_alias`]), whose range runs to
@@ -476,6 +484,7 @@ impl Settled<'_> {
         let read_out_of = reads_out_of(self.reads, local);
         let readers = self.range_readers(local);
         let borrowing_copies = self.borrowing_copies(local, &owners);
+        let receivers = self.borrowed_receivers(local, &owners);
         let watch = Watch {
             body: self.body,
             ownership: self.ownership,
@@ -484,10 +493,12 @@ impl Settled<'_> {
             local,
             read: &read,
             types: self.types,
+            constants: self.constants,
             other_code: self.other_code.filter(|_| read_exposed),
             read_out_of: &read_out_of,
             readers: &readers,
             borrowing_copies: &borrowing_copies,
+            receivers: &receivers,
         };
         if (read_exposed && self.other_code.is_none()) || !watch.stays(*site) {
             decision.answer = decision.answer.and(Some(false));
@@ -520,6 +531,39 @@ impl Settled<'_> {
         (copies.into_iter())
             .filter(|&alias| self.borrows(alias) == Some(true))
             .collect()
+    }
+
+    /// The borrows other than `local` of one place inside one of `owners` that
+    /// some call overwrites fields of as its receiver, each with that place
+    /// (`ps[0]`, read into a temporary for `ps[0].into(ps[1].held, out ..)`).
+    /// One still being decided is taken as not borrowing.
+    fn borrowed_receivers(&mut self, local: Local, owners: &[Local]) -> HashMap<Local, Place> {
+        let is_receiver = |alias: Local| {
+            let calls = self
+                .body
+                .basic_blocks
+                .iter()
+                .filter_map(|data| data.terminator.as_ref());
+            (calls.filter(|call| {
+                call_flags(call)
+                    .overwrites
+                    .is_some_and(|fields| !fields.is_empty())
+            }))
+            .filter_map(called)
+            .any(|call| call.args.first().and_then(Operand::bare_local) == Some(alias))
+        };
+        let mut receivers: Vec<(Local, Place)> = (self.reads.iter())
+            .filter_map(|(&alias, reads)| match reads.as_slice() {
+                [(_, source)] if alias != local && owners.contains(&source.local) => {
+                    Some((alias, source.clone()))
+                }
+                [..] => None,
+            })
+            .filter(|(alias, source)| !source.projection.is_empty() && is_receiver(*alias))
+            .collect();
+        receivers.sort_unstable_by_key(|(alias, _)| alias.0);
+        receivers.retain(|(alias, _)| self.borrows(*alias) == Some(true));
+        receivers.into_iter().collect()
     }
 
     /// Decides again every candidate decided since `from` in
@@ -1280,6 +1324,7 @@ struct Watch<'w> {
     /// was.
     read: &'w [Place],
     types: &'w PlaceTypes<'w>,
+    constants: &'w ConstantLocals,
     /// Given for a borrow other code may reach what it holds through: each
     /// operation it finds loud ends the borrow.
     other_code: Option<&'w OtherCode<'w>>,
@@ -1293,6 +1338,9 @@ struct Watch<'w> {
     /// The other borrows a copy of a whole owner defines
     /// ([`Settled::borrowing_copies`]), which leaves the owner as it was.
     borrowing_copies: &'w HashSet<Local>,
+    /// The other borrows a method overwriting fields is called on, with the
+    /// place inside an owner each reads ([`Settled::borrowed_receivers`]).
+    receivers: &'w HashMap<Local, Place>,
 }
 
 impl Watch<'_> {
@@ -1374,7 +1422,7 @@ impl Watch<'_> {
         if let Some(beside) = self.write_beside(statement) {
             return self.is_changed_by_write_beside(&beside);
         }
-        if self.copies_owner_into_a_borrow(statement) {
+        if self.copies_owner_into_a_borrow(statement) || self.captures_a_resource_owner(statement) {
             return false;
         }
         statement_changes(statement, self.owners)
@@ -1436,7 +1484,8 @@ impl Watch<'_> {
 
     /// Whether `terminator` is a call that overwrites only slots the borrow's
     /// read path does not pass through ([`Watch::is_off_read_path`]), is lent
-    /// each owner it is handed, and writes its results into none.
+    /// each owner it is handed, and writes its results into none but beside
+    /// what the borrow reads.
     fn overwrites_off_read_path(&self, terminator: &Terminator, other: &OtherCode) -> bool {
         let Some(Called { args, .. }) = called(terminator) else {
             return false;
@@ -1446,8 +1495,22 @@ impl Watch<'_> {
         };
         let gives_up_an_owner = |arg: &Operand| matches!(arg, Operand::Move(place) if self.owners.contains(&place.local));
         !args.iter().any(gives_up_an_owner)
-            && !(terminator.written_places()).any(|place| self.owners.contains(&place.local))
-            && (overwritten.iter()).all(|slot| self.is_off_read_path(slot, other))
+            && !(terminator.written_places())
+                .any(|place| self.owners.contains(&place.local) && !self.is_beside(place))
+            && (overwritten.iter()).all(|slot| {
+                self.is_off_read_path(slot, other)
+                    || (self.borrowed_slot(slot))
+                        .is_some_and(|slot| self.is_off_read_path(&slot, other))
+            })
+    }
+
+    /// `slot` spelled from the owner's place its root borrows
+    /// ([`Self::receivers`]), which nothing changes while the borrow is read:
+    /// `_2[_6].0` for `_7.0` where `_7` borrows `_2[_6]`.
+    fn borrowed_slot(&self, slot: &Place) -> Option<Place> {
+        let mut spelled = self.receivers.get(&slot.local)?.clone();
+        spelled.projection.extend(slot.projection.iter().cloned());
+        Some(spelled)
     }
 
     /// Whether `statement` copies one of the owners whole into another
@@ -1463,6 +1526,32 @@ impl Watch<'_> {
         dest.projection.is_empty() && self.borrowing_copies.contains(&dest.local) && copies_an_owner
     }
 
+    /// Whether `statement` builds a closure copying owners whole, each of them
+    /// a resource: the closure takes a reference beside the owner's, and no
+    /// write copies a resource first, so the owner's value stays where it was.
+    /// What calling the closure writes is the call's
+    /// ([`overwritten_places`](crate::mir::analysis::heap_effects::overwritten_places)).
+    fn captures_a_resource_owner(&self, statement: &Statement) -> bool {
+        let StatementKind::Assign(dest, Rvalue::Aggregate(AggregateKind::Closure(..), captured)) =
+            &statement.kind
+        else {
+            return false;
+        };
+        let is_resource = |owner: Local| {
+            (self.body.local_decls.get(owner.0)).is_some_and(|decl| {
+                self.body
+                    .resource_types
+                    .holds_at_every_instance(&decl.ty.kind)
+            })
+        };
+        let leaves_it = |operand: &Operand| match operand {
+            Operand::Copy(place) if self.owners.contains(&place.local) => is_resource(place.local),
+            Operand::Move(place) => !self.owners.contains(&place.local),
+            Operand::Copy(_) | Operand::Constant(_) | Operand::Function(_) => true,
+        };
+        !self.owners.contains(&dest.local) && captured.iter().all(leaves_it)
+    }
+
     /// Whether `statement` rebinds a place rooted at an owner, the owner
     /// itself or a field path into it, by moving into it the copy `previous`
     /// builds of it: a struct or tuple of the place's type whose every field
@@ -1473,7 +1562,9 @@ impl Watch<'_> {
     /// before the write — `o`, then `o.inner`, for `o.inner.n = 4`;
     /// reference counting later retains each field for the copy and releases
     /// the place's old value, which therefore frees no field value and runs
-    /// no drop hook, and the place then holds the same field values again.
+    /// no drop hook, and the place then holds the same field values again. A
+    /// shared collection is copied by a runtime call in a block before
+    /// ([`Self::is_unshared_copy_of`]), its copy holding every element too.
     fn writes_back_a_copy(&self, statement: &Statement, previous: Option<&StatementKind>) -> bool {
         let StatementKind::Reassign(rebound, Rvalue::Use(Operand::Move(copy))) = &statement.kind
         else {
@@ -1490,7 +1581,32 @@ impl Watch<'_> {
             && copy.projection.is_empty()
             && self.owners.contains(&rebound.local)
             && is_read_through
-            && previous.is_some_and(|built| self.builds_copy_of(built, (copy.local, rebound)))
+            && (previous.is_some_and(|built| self.builds_copy_of(built, (copy.local, rebound)))
+                || self.is_unshared_copy_of(copy.local, rebound))
+    }
+
+    /// Whether `copy` is defined once, as the copy a write makes of the shared
+    /// collection at `rebound` ([`CallFlags::unshares`](crate::mir::CallFlags::unshares)).
+    /// It runs only when another name holds the collection, and shares every
+    /// element ([`copy_shares_elements`]), so releasing the one `rebound` held
+    /// ends none.
+    fn is_unshared_copy_of(&self, copy: Local, rebound: &Place) -> bool {
+        let mut definitions = (self.body.basic_blocks.iter())
+            .filter_map(|data| data.terminator.as_ref())
+            .filter(|terminator| (terminator.written_places()).any(|place| place.local == copy));
+        let (Some(definition), None) = (definitions.next(), definitions.next()) else {
+            return false;
+        };
+        let assigned = (self.body.basic_blocks.iter())
+            .flat_map(|data| &data.statements)
+            .any(|statement| statement.written_place().is_some_and(|p| p.local == copy));
+        let copies_rebound = called(definition)
+            .is_some_and(|call| matches!(call.args, [Operand::Copy(source)] if source == rebound));
+        let shares_elements = || {
+            (self.types.declared(rebound))
+                .is_some_and(|ty| copy_shares_elements(&ty.kind, self.types.definitions))
+        };
+        !assigned && call_flags(definition).unshares && copies_rebound && shares_elements()
     }
 
     /// Whether `built` defines `copy` whole as a rebuild of `rebound` from
@@ -1587,15 +1703,18 @@ impl Watch<'_> {
         self.is_beside(place).then_some(write)
     }
 
-    /// Whether `place`, rooted at an owner, parts at a field of its own from
-    /// every place the borrow reads out of that owner ([`parts_at_own_field`]).
+    /// Whether `place`, rooted at an owner, is apart from every place the
+    /// borrow reads out of that owner ([`parts_from`]).
     fn is_beside(&self, place: &Place) -> bool {
         let mut read_out_of_root = (self.read.iter())
             .filter(|read| read.local == place.local)
             .peekable();
         self.owners.contains(&place.local)
             && read_out_of_root.peek().is_some()
-            && read_out_of_root.all(|read| parts_at_own_field(place, read, self.types))
+            && read_out_of_root.all(|read| {
+                let known = (self.types, self.constants);
+                parts_from(place, read, known, &self.body.resource_types)
+            })
     }
 
     /// Whether `terminator` is a call handed owners only by copy, each at a
@@ -1963,6 +2082,63 @@ pub(super) fn parts_at_own_field(written: &Place, read: &Place, types: &PlaceTyp
     parts_at_field
         && (types.declared(&container))
             .is_some_and(|ty| holds_fields_apart(&ty.kind, types.definitions))
+}
+
+/// Whether `written` and `read` are two places for certain, so a write into
+/// `written` leaves `read` as it was: they part at a field of their own
+/// ([`parts_at_own_field`]), or, where every instance `read` steps through is
+/// a resource no other name holds, they part once indexes that may be equal
+/// are taken for the same one: at such a field, or at two different constant
+/// indexes into a list or an array ([`ConstantLocals`]).
+pub(super) fn parts_from(
+    written: &Place,
+    read: &Place,
+    (types, constants): (&PlaceTypes, &ConstantLocals),
+    resources: &ResourceTypes,
+) -> bool {
+    if written.local != read.local {
+        return false;
+    }
+    if parts_at_own_field(written, read, types) {
+        return true;
+    }
+    if !reads_through_resources(read, types, resources) {
+        return false;
+    }
+    let steps = written.projection.iter().zip(&read.projection);
+    let parting = (steps.enumerate()).find(|(_, steps)| match steps {
+        (PlaceElem::Index(one, _), PlaceElem::Index(other, _)) => constants.differ(*one, *other),
+        (one, other) => one != other,
+    });
+    let Some((depth, steps)) = parting else {
+        return false;
+    };
+    let container = Place {
+        local: read.local,
+        projection: read.projection[..depth].to_vec(),
+    };
+    (types.declared(&container)).is_some_and(|ty| match steps {
+        (PlaceElem::Field(_), PlaceElem::Field(_)) => {
+            holds_fields_apart(&ty.kind, types.definitions)
+        }
+        (PlaceElem::Index(..), PlaceElem::Index(..)) => holds_elements_apart(&ty.kind),
+        (
+            PlaceElem::Field(_)
+            | PlaceElem::Index(..)
+            | PlaceElem::VariantField { .. }
+            | PlaceElem::Deref,
+            _,
+        ) => false,
+    })
+}
+
+/// Whether a value of `kind` holds the elements at two different indexes in
+/// two slots: a list or an array.
+fn holds_elements_apart(kind: &TypeKind) -> bool {
+    match kind.as_builtin_collection() {
+        Some(BuiltinCollectionKind::List | BuiltinCollectionKind::Array) => true,
+        Some(BuiltinCollectionKind::Map | BuiltinCollectionKind::Set) | None => false,
+    }
 }
 
 /// Whether `read` reaches a value inside `place`: it starts at the same

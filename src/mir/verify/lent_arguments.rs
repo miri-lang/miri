@@ -15,8 +15,9 @@
 //! counts as one through a field.
 //!
 //! An argument held in a slot the callee leaves standing needs no reference
-//! of its own: one reached only through resources, beside every field of its
-//! receiver the callee overwrites ([`super::receiver_overwrites`], which reads
+//! of its own: one reached only through resources, apart from every slot the
+//! call overwrites of its receiver, of its `out` arguments and of what a
+//! closure it is handed captured ([`super::receiver_overwrites`], which reads
 //! the bodies and never what the pass stamped on the call).
 //!
 //! An entry a runtime getter lends out of a collection counts as held through
@@ -102,7 +103,7 @@ fn body_violations(
                 continue;
             }
             let at = BasicBlock(index);
-            if overwrites.leaves(body, (at, terminator), (position, place)) {
+            if overwrites.leaves(body, (at, terminator), place) {
                 continue;
             }
             found.push(VerificationViolation {

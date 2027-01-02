@@ -640,9 +640,15 @@ pub struct CallFlags {
     /// For a call that is not quiet, the fields of the receiver passed first
     /// whose value the callee may overwrite, when it overwrites nothing else
     /// its caller can read: an argument held beside those fields is lent
-    /// without a retain. `None` when more may be overwritten, or nothing is
-    /// known.
+    /// without a retain. What the callee writes through an `out` parameter,
+    /// and what a closure it is handed writes, is not in the set: the call
+    /// names the first, and [`Self::closures_overwrite`] says the second.
+    /// `None` when more may be overwritten, or nothing is known.
     pub overwrites: Option<FieldSet>,
+    /// The fields of the values they capture the closures the callee is handed
+    /// may overwrite between them. `None` when more may be overwritten,
+    /// nothing is known, or the callee is handed no closure.
+    pub closures_overwrite: Option<FieldSet>,
     /// The callee returns a borrow of its receiver, passed first
     /// ([`crate::mir::Signature::lends_result`]): the destination holds no
     /// reference of its own, and the receiver keeps the result alive.

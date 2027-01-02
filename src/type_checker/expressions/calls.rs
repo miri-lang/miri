@@ -88,6 +88,7 @@ mod struct_type_arguments;
 pub(in crate::type_checker::expressions) use argument_literals::leaves_its_elements_to_the_declaration;
 use argument_literals::ArgumentSlot;
 pub(crate) use device_callees::DeviceCallee;
+pub(crate) use out_arguments::lends_holder_of_taken;
 use out_arguments::CallPlaces;
 use out_marks::parameter_label;
 

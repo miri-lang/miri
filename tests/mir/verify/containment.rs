@@ -9,17 +9,23 @@
 //! receiver, or naming it, is reported; a sibling, an element that may be the
 //! same one, a value read before the call, and an argument of a method that
 //! only reads are not.
+//!
+//! A resource has no value from before the call: lent beside a write of the
+//! call that may release it, it is reported, whether the callee writes it
+//! through an `out` argument or its receiver, or a closure it is handed does.
 
 use crate::mir::analysis::heap_effects::{
-    block, body_of, call_into, calling, copy, field, field_writing_method, holder, int_list, local,
-    node, read_only_function, returning, span, store,
+    block, body_of, call_into, calling, copy, definitions, field, field_writing_method, holder,
+    int_list, local, node, read_only_function, returning, span, store,
 };
 use miri::ast::types::TypeKind;
 use miri::mir::place::{Bounds, PlaceElem};
 use miri::mir::symbol::Symbol;
 use miri::mir::terminator::ArgMode;
+use miri::mir::type_facts::DropHookReach;
 use miri::mir::verify::{verify_containment, VerificationViolation};
 use miri::mir::{Body, Local, Operand, Place, Statement, TerminatorKind};
+use miri::type_checker::utils::{Instantiations, ResourceTypes};
 
 fn method(name: &str) -> Symbol {
     Symbol::method("Node", &[], name, &[])
@@ -45,7 +51,10 @@ fn caller(receiver: Place, lent: Place, setup: Vec<Statement>) -> Body {
 }
 
 fn found_in(program: Vec<(Symbol, Body)>) -> Vec<(Symbol, VerificationViolation)> {
-    verify_containment(&program, Symbol::link_name)
+    let definitions = definitions();
+    let resources = ResourceTypes::of(&definitions, &Instantiations::new());
+    let hooks = DropHookReach::new(&definitions, &resources);
+    verify_containment(&program, Symbol::link_name, &hooks)
 }
 
 /// The findings for `main` beside `reset`, a method writing its receiver.
@@ -212,4 +221,106 @@ fn a_method_an_operator_runs_is_not_reported() {
         (method("main"), main),
     ]);
     assert!(found.is_empty(), "{found:?}");
+}
+
+/// A resource of resources, a function for each way a call writes one, and
+/// `main`.
+const RESOURCES: &str = r#"
+class Node
+    public var val int
+    fn drop()
+        println(f"drop {self.val}")
+
+class Probe
+    public var held Node
+    public var other Node
+
+    fn reset(v int)
+        self.held = Node(v)
+
+    fn swapped(n Node)
+        self.held = Node(n.val)
+
+fn probe() Probe
+    return Probe(held: Node(1), other: Node(2))
+
+fn fill(d out Node, n Node)
+    d = Node(n.val)
+
+fn calls(f fn(), n Node)
+    f()
+    println(f"{n.val}")
+
+fn main()
+"#;
+
+/// What the check finds in [`RESOURCES`] with `main` after reference
+/// counting, `amend` applied to the arguments of the call of `callee` first.
+fn found_in_resources(main: &str, callee: &str, amend: impl Fn(&mut Vec<Operand>)) -> Vec<String> {
+    let (mut bodies, _) = miri::pipeline::Pipeline::new()
+        .get_mir_program_with_rc(&format!("{RESOURCES}{main}"))
+        .expect("the program compiles");
+    let mut amended = 0;
+    let blocks = (bodies.iter_mut())
+        .filter(|(name, _)| name == "main")
+        .flat_map(|(_, body)| &mut body.basic_blocks);
+    for data in blocks {
+        let terminator = data
+            .terminator
+            .as_mut()
+            .map(|terminator| &mut terminator.kind);
+        let Some(TerminatorKind::Call { func, args, .. }) = terminator else {
+            continue;
+        };
+        if (func.called_symbol()).is_some_and(|symbol| symbol.to_string().ends_with(callee)) {
+            amend(args);
+            amended += 1;
+        }
+    }
+    assert_eq!(amended, 1, "main calls {callee} once");
+    let (_, main) = (bodies.iter().find(|(name, _)| name == "main")).expect("main");
+    let hooks = DropHookReach::new(main.rc_classifier.definitions(), &main.resource_types);
+    (verify_containment(&bodies, String::clone, &hooks).into_iter())
+        .map(|(name, violation)| format!("{name}: {}", violation.message))
+        .collect()
+}
+
+/// Lends, as the second argument, the field `held` of the value the program
+/// binds `p` to.
+fn lend_held(args: &mut [Operand]) {
+    args[1] = copy(field(2, 0));
+}
+
+#[test]
+fn a_resource_lent_beside_a_write_that_may_release_it_is_reported() {
+    for (main, callee) in [
+        ("    var p = probe()\n    p.swapped(p.other)\n", "swapped"),
+        (
+            "    var p = probe()\n    fill(out p.held, p.other)\n",
+            "fill",
+        ),
+        (
+            "    var p = probe()\n    calls(fn(): p.reset(1), p.other)\n",
+            "calls",
+        ),
+    ] {
+        let found = found_in_resources(main, callee, |_| {});
+        assert!(found.is_empty(), "{main}: {found:?}");
+        let found = found_in_resources(main, callee, |args| lend_held(args));
+        assert_eq!(found.len(), 1, "{main}: {found:?}");
+        assert!(
+            found[0].contains("a resource, is lent to a call that overwrites"),
+            "{found:?}"
+        );
+    }
+}
+
+/// Two elements are two places only at two different constant indexes.
+#[test]
+fn a_resource_at_an_index_that_may_be_the_written_one_is_reported() {
+    let main = "    var ps = [probe(), probe()]\n    fill(out ps[0].held, ps[1].held)\n";
+    let found = found_in_resources(main, "fill", |_| {});
+    assert!(found.is_empty(), "{found:?}");
+    let found = found_in_resources(main, "fill", |args| args[1] = args[0].clone());
+    assert_eq!(found.len(), 1, "{found:?}");
 }

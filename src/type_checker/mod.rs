@@ -1150,6 +1150,18 @@ impl TypeChecker {
             .map(|(source, _)| (source.path.clone(), source.text.clone()))
     }
 
+    /// The module declaring `statement`, a top-level statement: the imported
+    /// one it was loaded from, or the program's own file.
+    pub(crate) fn statement_module(&self, statement: &Statement) -> ModuleId {
+        (self.imported_statements.iter())
+            .position(|own| std::ptr::eq(own, statement))
+            .and_then(|at| {
+                (self.modules.imported_bodies.iter())
+                    .find(|(_, statements)| statements.contains(&at))
+            })
+            .map_or(ModuleId::Program, |(source, _)| source.module.clone())
+    }
+
     /// The file the module `module` was loaded from, when it is an imported
     /// module this check loaded.
     pub fn module_source(&self, module: &ModuleId) -> Option<&ModuleSource> {
@@ -1913,6 +1925,7 @@ impl TypeChecker {
                     reads: &self.binding_scopes,
                     closures: &self.closure_scopes,
                 },
+                &self.fn_analysis.constant_indexes,
             ),
         )
         .with_iteration_plans(&self.iteration_plans)

@@ -407,8 +407,14 @@ const LENDING_A_FIELD: &str = "    var p = probe()\n    p.swapped(p.other)\n";
 /// What the check finds in [`SWAPPING`] with `main` after reference counting,
 /// `amend` applied to the call of `swapped` first.
 fn found_in_swapping(main: &str, amend: impl Fn(&mut Vec<Operand>, &mut CallFlags)) -> Vec<String> {
+    found_in(&format!("{SWAPPING}{main}"), amend)
+}
+
+/// What the check finds in the program `source` after reference counting,
+/// `amend` applied to the call of `swapped` its `main` makes first.
+fn found_in(source: &str, amend: impl Fn(&mut Vec<Operand>, &mut CallFlags)) -> Vec<String> {
     let (mut bodies, _) = miri::pipeline::Pipeline::new()
-        .get_mir_program_with_rc(&format!("{SWAPPING}{main}"))
+        .get_mir_program_with_rc(source)
         .expect("the program compiles");
     let mut amended = 0;
     for (name, body) in &mut bodies {
@@ -448,16 +454,22 @@ fn a_field_beside_the_one_the_method_overwrites_is_not_reported() {
     assert!(found.is_empty(), "{found:?}");
 }
 
-/// Two elements picked by an index may be one: the field is read into a temp
-/// holding a count of its own, for the method may release what the slot held.
+/// Two elements at two different constant indexes are two places, so the
+/// field of one is lent in place while the method overwrites the other's; at
+/// the receiver's own index it is reported.
 #[test]
-fn a_field_of_an_element_that_may_be_the_receiver_keeps_its_count() {
-    let main = "    var ps = [probe(), probe()]\n    let i = 1\n    ps[1].swapped(ps[i].held)\n";
+fn a_field_of_an_element_at_another_constant_index_is_not_reported() {
+    let main = "    var ps = [probe(), probe()]\n    ps[1].swapped(ps[0].held)\n";
     let found = found_in_swapping(main, |args, _| {
         let lent = args[1].place().expect("a place");
-        assert!(lent.projection.is_empty(), "read before the call: {lent:?}");
+        assert_eq!(lent.projection.len(), 2, "lent in place: {lent:?}");
     });
     assert!(found.is_empty(), "{found:?}");
+    let found = found_in_swapping(main, |args, _| {
+        let receiver = args[0].place().expect("a place").clone();
+        args[1] = Operand::Copy(receiver.field(0));
+    });
+    assert_eq!(found.len(), 1, "{found:?}");
 }
 
 /// The same call lending the field the method overwrites is reported, and
@@ -480,5 +492,30 @@ fn a_field_the_method_overwrites_is_reported_whatever_the_stamp_says() {
             found[0].contains("is lent through a class field"),
             "{found:?}"
         );
+    }
+}
+
+/// A closure handed to the call writes what it captured while the call runs:
+/// the field it leaves alone is lent in place, and the one it overwrites is
+/// reported whatever the stamp says.
+#[test]
+fn a_field_a_closure_of_the_call_overwrites_is_reported() {
+    let source = format!(
+        "{}\nfn swapped(f fn(), n Node)\n    f()\n    println(f\"{{n.val}}\")\n\nfn main()\n",
+        SWAPPING.trim_end().trim_end_matches("fn main()")
+    );
+    let main = "    var p = probe()\n    swapped(fn(): p.swapped(Node(3)), p.other)\n";
+    for (field, stamp, expected) in [(1, false, 0), (0, false, 1), (0, true, 1)] {
+        let found = found_in(&format!("{source}{main}"), |args, flags| {
+            let Operand::Copy(lent) = &mut args[1] else {
+                panic!("lent by copy");
+            };
+            assert_eq!(lent.projection, [PlaceElem::Field(1)], "lent in place");
+            lent.projection = vec![PlaceElem::Field(field)];
+            if stamp {
+                flags.closures_overwrite = Some(FieldSet::default());
+            }
+        });
+        assert_eq!(found.len(), expected, "field {field}: {found:?}");
     }
 }

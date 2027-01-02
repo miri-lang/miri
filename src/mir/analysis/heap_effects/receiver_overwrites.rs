@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
-//! Which fields of its receiver a method may overwrite, when it overwrites
-//! nothing else another name holds.
+//! Which fields of its receiver a method may overwrite, and which fields of
+//! what it captures a closure may, when neither overwrites anything else
+//! another name holds that its caller cannot tell from the call.
 //!
 //! A loud callee may release a value another name holds; this says which. A
 //! method that replaces `self.held` releases what that field held, and leaves
@@ -21,11 +22,22 @@
 //!   which never holds a resource another name owns;
 //! - a call to another body adds what its callee overwrites of its receiver,
 //!   read at the place it is handed: `self` whole, or a part of it. Where
-//!   nothing is known of the callee, it may overwrite whatever it is handed.
+//!   nothing is known of the callee, it may overwrite whatever it is handed;
+//! - a closure built over a value adds what the closure's body overwrites of
+//!   what it captures, read at the place it captured.
 //!
-//! Any other loud operation — a virtual call, a closure call, a kernel launch,
-//! a runtime call running code of the program, a store through a second name
-//! for a value (`let t = self.part`, then `t.n = ..`) — leaves nothing known.
+//! Two writes are left to the caller, which sees them at the call: one
+//! through an `out` parameter, whose place the call names, and one a closure
+//! the body is handed makes when it is called, which the body building that
+//! closure accounts for ([`super::overwritten_places`]).
+//!
+//! A closure's body is read the same way, each value it captures standing in
+//! for the receiver.
+//!
+//! Any other loud operation — a virtual call, a call of a closure read out of
+//! another value, a kernel launch, a runtime call running code of the program,
+//! a store through a second name for a value (`let t = self.part`, then
+//! `t.n = ..`) — leaves nothing known.
 //! The least fixpoint over the program starts from every body overwriting
 //! nothing, so a recursive method adds only what it overwrites itself.
 //!
@@ -34,8 +46,8 @@
 //! value no such instance leads to.
 
 use super::{
-    called_program_symbol, holds_fields_apart, CallFacts, Classifier, HeapEffects, Noise, Phase,
-    TypeKind,
+    built_closure, called_program_symbol, handed_closures, holds_fields_apart, CallFacts,
+    Classifier, HeapEffects, Noise, Phase, TypeKind,
 };
 use crate::mir::facts::ProgramFacts;
 use crate::mir::place::PlaceContext;
@@ -59,9 +71,11 @@ pub(super) struct ReceiverOverwrites {
 enum Held {
     /// In a value of the body's own, or as a word.
     Apart,
-    /// Under this field of the receiver.
+    /// In an `out` parameter, a write to which the caller sees at the call.
+    Out,
+    /// Under this field of the receiver, or of a value a closure captured.
     Field(usize),
-    /// The whole receiver.
+    /// The whole receiver, or the whole of a value a closure captured.
     Receiver,
     /// Anywhere.
     Unknown,
@@ -72,7 +86,7 @@ impl Held {
     /// overwrite; `None` when they are not known.
     fn overwritten(self) -> Option<FieldSet> {
         match self {
-            Held::Apart => Some(FieldSet::default()),
+            Held::Apart | Held::Out => Some(FieldSet::default()),
             Held::Field(field) => FieldSet::of(field),
             Held::Receiver | Held::Unknown => None,
         }
@@ -82,7 +96,8 @@ impl Held {
 /// A call of one body to bodies of the program that may be loud.
 struct LoudCall {
     callees: Vec<usize>,
-    /// Where the value the callee is called on is held.
+    /// Where the value the callee is called on is held, or the value a
+    /// closure captures.
     receiver: Held,
     /// What an unknown callee may overwrite of everything it is handed.
     handed: Option<FieldSet>,
@@ -136,6 +151,28 @@ impl ReceiverOverwrites {
         let bodies = effects.bodies_of(called_program_symbol(terminator)?)?;
         union_of(bodies, &self.fields)
     }
+
+    /// The fields of what they capture the closures `terminator`, a call
+    /// `classifier`'s body makes, hands its callee may overwrite; `None` when
+    /// they are not known, or it hands none.
+    pub(super) fn by_closures(
+        &self,
+        effects: &HeapEffects,
+        classifier: &Classifier,
+        terminator: &Terminator,
+    ) -> Option<FieldSet> {
+        let TerminatorKind::Call { args, .. } = &terminator.kind else {
+            return None;
+        };
+        let mut closures = handed_closures(&classifier.types, args).peekable();
+        closures.peek()?;
+        closures
+            .map(|closure| {
+                let (symbol, _) = built_closure(classifier.body, closure)?;
+                union_of(effects.bodies_of(symbol)?, &self.fields)
+            })
+            .fold(Some(FieldSet::default()), FieldSet::union_known)
+    }
 }
 
 /// What `bodies` may overwrite between them.
@@ -173,6 +210,8 @@ fn own_overwrites(
     for (index, data) in body.basic_blocks.iter().enumerate() {
         for statement in &data.statements {
             own.add(holders.overwritten_by_statement(statement));
+            own.calls
+                .extend(holders.captures_of_a_closure(statement, effects));
         }
         let Some(terminator) = &data.terminator else {
             continue;
@@ -213,16 +252,18 @@ impl Holders<'_, '_> {
     /// Where what `place` holds is.
     fn held(&self, place: &Place) -> Held {
         let classifier = self.classifier;
-        if classifier.body.signature.receiver != Some(place.local) {
+        if !self.is_receiver_or_capture(place.local) {
             return if self.is_own_value(place.local) {
                 Held::Apart
+            } else if classifier.is_out_parameter(place.local) {
+                Held::Out
             } else {
                 Held::Unknown
             };
         }
         match place.projection.first() {
             None => Held::Receiver,
-            Some(PlaceElem::Field(field)) if classifier.holds_receiver_fields_apart() => {
+            Some(PlaceElem::Field(field)) if classifier.holds_fields_of(place.local) => {
                 Held::Field(*field)
             }
             Some(
@@ -232,6 +273,12 @@ impl Holders<'_, '_> {
                 | PlaceElem::Deref,
             ) => Held::Unknown,
         }
+    }
+
+    /// Whether `local` is the receiver, or holds a value a closure captured.
+    fn is_receiver_or_capture(&self, local: Local) -> bool {
+        let body = self.classifier.body;
+        body.signature.receiver == Some(local) || body.captures.env_capture_locals.contains(&local)
     }
 
     /// Whether `local` is one of the body's own, holding a value it built or
@@ -263,7 +310,7 @@ impl Holders<'_, '_> {
             StatementKind::StorageDead(place, _)
             | StatementKind::DecRef(place)
             | StatementKind::Dealloc(place) => {
-                let is_receiver = self.classifier.body.signature.receiver == Some(place.local);
+                let is_receiver = self.is_receiver_or_capture(place.local);
                 let ends_a_lent_parameter = place.projection.is_empty()
                     && !self.classifier.ownership.is_owned_param(place.local);
                 if is_receiver && !ends_a_lent_parameter {
@@ -280,28 +327,33 @@ impl Holders<'_, '_> {
         FieldSet::union_known(by_store, moved)
     }
 
-    /// Whether `rvalue` takes the address of the receiver or a part of it, or
-    /// builds a closure over it.
+    /// Whether `rvalue` takes the address of the receiver or a part of it,
+    /// through which a write names no field.
     fn names_receiver_for_good(&self, rvalue: &Rvalue) -> bool {
-        let receiver = self.classifier.body.signature.receiver;
-        let is_receiver = |place: &Place| Some(place.local) == receiver;
-        match rvalue {
-            Rvalue::Ref(place) => is_receiver(place),
-            Rvalue::Aggregate(AggregateKind::Closure(..), captured) => {
-                (captured.iter().filter_map(Operand::place)).any(is_receiver)
-            }
-            Rvalue::Aggregate(..)
-            | Rvalue::Use(_)
-            | Rvalue::BinaryOp(..)
-            | Rvalue::UnaryOp(..)
-            | Rvalue::Cast(..)
-            | Rvalue::Len(_)
-            | Rvalue::SameClass(..)
-            | Rvalue::MathIntrinsic(..)
-            | Rvalue::GpuIntrinsic(_)
-            | Rvalue::AtomicOp { .. }
-            | Rvalue::ConstantTable(_) => false,
-        }
+        matches!(rvalue, Rvalue::Ref(place) if self.is_receiver_or_capture(place.local))
+    }
+
+    /// What calling the closure `statement` builds overwrites, as one call of
+    /// its body on each value it captures. A closure is called while a call it
+    /// is handed to runs, or later by a body that read it out of another
+    /// value, of which nothing is known.
+    fn captures_of_a_closure(&self, statement: &Statement, effects: &HeapEffects) -> Vec<LoudCall> {
+        let (StatementKind::Assign(_, rvalue) | StatementKind::Reassign(_, rvalue)) =
+            &statement.kind
+        else {
+            return Vec::new();
+        };
+        let Rvalue::Aggregate(AggregateKind::Closure(symbol, _), captured) = rvalue else {
+            return Vec::new();
+        };
+        let callees = effects.bodies_of(symbol).unwrap_or_default();
+        (captured.iter())
+            .map(|operand| LoudCall {
+                callees: callees.to_vec(),
+                receiver: self.handed(operand),
+                handed: self.handed(operand).overwritten(),
+            })
+            .collect()
     }
 
     /// What `terminator` may overwrite where it writes its result and its
@@ -318,9 +370,8 @@ impl Holders<'_, '_> {
     fn moved_out(&self, visit: impl FnOnce(&mut Moves)) -> Option<FieldSet> {
         let mut moves = Moves::default();
         visit(&mut moves);
-        let receiver = self.classifier.body.signature.receiver;
         (moves.places.iter())
-            .filter(|place| Some(place.local) == receiver)
+            .filter(|place| self.is_receiver_or_capture(place.local))
             .map(|place| self.held(place).overwritten())
             .fold(Some(FieldSet::default()), FieldSet::union_known)
     }
@@ -332,6 +383,7 @@ impl Holders<'_, '_> {
         match self.classifier.noise(terminator) {
             Noise::Quiet => nothing,
             Noise::Matches(_) => CallEffect::Overwrites(None),
+            Noise::Loud if self.calls_handed_closure(terminator) => nothing,
             Noise::Loud => CallEffect::Overwrites(self.overwritten_in_place(terminator)),
             Noise::Calls(symbol, args) => match effects.bodies_of(symbol) {
                 Some(bodies) => CallEffect::Calls(LoudCall {
@@ -344,6 +396,18 @@ impl Holders<'_, '_> {
                 None => CallEffect::Overwrites(None),
             },
         }
+    }
+
+    /// Whether `terminator` calls a closure the body was handed as an
+    /// argument, whose writes the body building it accounts for.
+    fn calls_handed_closure(&self, terminator: &Terminator) -> bool {
+        let TerminatorKind::Call { func, .. } = &terminator.kind else {
+            return false;
+        };
+        (func.bare_local()).is_some_and(|closure| {
+            (1..=self.classifier.body.arg_count).contains(&closure.0)
+                && !self.classifier.is_out_parameter(closure)
+        })
     }
 
     /// Where a value handed to a call is held, as far as its callee can reach
@@ -505,10 +569,17 @@ impl Classifier<'_> {
         })
     }
 
-    /// Whether the receiver holds each of its fields in a slot of its own.
-    fn holds_receiver_fields_apart(&self) -> bool {
-        (self.body.signature.receiver)
-            .and_then(|receiver| self.types.declared(&Place::new(receiver)))
+    /// Whether `local` is an `out` parameter of the body.
+    fn is_out_parameter(&self, local: Local) -> bool {
+        (local.0.checked_sub(1))
+            .and_then(|index| self.body.signature.out_params.get(index))
+            .is_some_and(|is_out| *is_out)
+    }
+
+    /// Whether the value `local` holds has each of its fields in a slot of its
+    /// own.
+    fn holds_fields_of(&self, local: Local) -> bool {
+        (self.types.declared(&Place::new(local)))
             .is_some_and(|ty| holds_fields_apart(&ty.kind, self.types.definitions))
     }
 }

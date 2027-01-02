@@ -66,10 +66,12 @@ use crate::mir::analysis::lent_copies::lent_copies;
 use crate::mir::facts::{OwnershipFacts, ProgramFacts};
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::symbol::Symbol;
+use crate::mir::terminator::{arg_mode, FieldSet};
 use crate::mir::type_facts::unsharing::is_copied_on_write;
 use crate::mir::type_facts::{DropHookReach, TypeDefinition};
 use crate::mir::{
-    ArgMode, BasicBlock, Body, Local, Operand, Place, PlaceElem, Rvalue, StatementKind,
+    AggregateKind, ArgMode, BasicBlock, Body, Local, Operand, Place, PlaceElem, Rvalue,
+    StatementKind,
 };
 use crate::mir::{CallFlags, Terminator, TerminatorKind};
 use crate::runtime_effects::RuntimeEffect;
@@ -297,21 +299,14 @@ impl<'b> BodyNoise<'b> {
 
     /// The places the call `terminator` makes may overwrite of what its
     /// arguments reach, when they are all it overwrites: the fields stamped
-    /// on a call to a method ([`CallFlags::overwrites`]), or what a runtime
-    /// entry point writes in place. `None` when it may overwrite more.
+    /// on a call to a method and what else the call names
+    /// ([`overwritten_places`]), or what a runtime entry point writes in
+    /// place. `None` when it may overwrite more.
     pub fn overwritten_by_call(&self, terminator: &Terminator) -> Option<Vec<Place>> {
         if let Some(written) = self.classifier.written_in_place(terminator) {
             return Some(written.into_iter().cloned().collect());
         }
-        let fields = call_flags(terminator).overwrites?;
-        let TerminatorKind::Call { args, .. } = &terminator.kind else {
-            return None;
-        };
-        let receiver = args.first().and_then(Operand::place);
-        fields
-            .iter()
-            .map(|field| Some(receiver?.field(field)))
-            .collect()
+        overwritten_places(self.classifier.body, &self.classifier.types, terminator)
     }
 
     /// Whether `terminator` may release a value another name holds.
@@ -322,6 +317,97 @@ impl<'b> BodyNoise<'b> {
             Noise::Calls(..) => !call_flags(terminator).quiet,
         }
     }
+}
+
+/// The places the call `terminator` of `body` makes to a function of the
+/// program may overwrite, by what was stamped on it: the fields of its
+/// receiver ([`CallFlags::overwrites`]), each place it hands an `out`
+/// parameter, and the fields of what the closures it hands over capture
+/// ([`CallFlags::closures_overwrite`]). `None` when it may overwrite more.
+pub fn overwritten_places(
+    body: &Body,
+    types: &PlaceTypes,
+    terminator: &Terminator,
+) -> Option<Vec<Place>> {
+    let flags = call_flags(terminator);
+    let fields = flags.overwrites?;
+    let TerminatorKind::Call {
+        args, arg_modes, ..
+    } = &terminator.kind
+    else {
+        return None;
+    };
+    let receiver = args.first().and_then(Operand::place);
+    let mut overwritten: Vec<Place> = (fields.iter())
+        .map(|field| Some(receiver?.field(field)))
+        .collect::<Option<_>>()?;
+    let holds_a_reference = |place: &&Place| {
+        !(types.declared(place)).is_some_and(|ty| body.holds_no_reference(&ty.kind))
+    };
+    let out = (args.iter().enumerate())
+        .filter(|(position, _)| arg_mode(arg_modes, *position) == ArgMode::Out)
+        .filter_map(|(_, arg)| arg.place());
+    overwritten.extend(out.filter(holds_a_reference).cloned());
+    for closure in handed_closures(types, args) {
+        let fields = flags.closures_overwrite?;
+        if fields.is_empty() {
+            continue;
+        }
+        let (_, captured) = built_closure(body, closure)?;
+        let captured = (captured.iter().filter_map(Operand::place)).filter(holds_a_reference);
+        overwritten.extend(captured.flat_map(|place| fields.iter().map(|f| place.field(f))));
+    }
+    Some(overwritten)
+}
+
+/// The arguments among `args` that are closures; one whose type cannot be
+/// read may be.
+fn handed_closures<'a>(
+    types: &'a PlaceTypes,
+    args: &'a [Operand],
+) -> impl Iterator<Item = &'a Operand> {
+    args.iter().filter(|arg| match arg {
+        Operand::Function(_) | Operand::Constant(_) => false,
+        Operand::Copy(place) | Operand::Move(place) => {
+            (types.declared(place)).is_none_or(|ty| matches!(ty.kind, TypeKind::Function(_)))
+        }
+    })
+}
+
+/// The body and the captures of the closure `operand` names, when it is a
+/// local `body` defines once, from that closure.
+fn built_closure<'b>(body: &'b Body, operand: &Operand) -> Option<(&'b Symbol, &'b [Operand])> {
+    let local = operand.bare_local()?;
+    let mut definitions = (body.basic_blocks.iter())
+        .flat_map(|data| &data.statements)
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::Assign(dest, rvalue) | StatementKind::Reassign(dest, rvalue)
+                if dest.local == local =>
+            {
+                Some(rvalue)
+            }
+            StatementKind::Assign(..)
+            | StatementKind::Reassign(..)
+            | StatementKind::StorageLive(_)
+            | StatementKind::StorageDead(..)
+            | StatementKind::IncRef(_)
+            | StatementKind::DecRef(_)
+            | StatementKind::Dealloc(_)
+            | StatementKind::Nop
+            | StatementKind::ReadHeader(_) => None,
+        });
+    let (rvalue, None) = (definitions.next()?, definitions.next()) else {
+        return None;
+    };
+    if let Rvalue::Aggregate(AggregateKind::Closure(symbol, _), captured) = rvalue {
+        return Some((symbol, captured));
+    }
+    let Rvalue::Use(source) = rvalue else {
+        return None;
+    };
+    (source.bare_local() != Some(local))
+        .then(|| built_closure(body, source))
+        .flatten()
 }
 
 /// Stamp, on every call of every body of `program`, whether its callee is
@@ -341,21 +427,26 @@ pub fn stamp_quiet_calls(
         })
         .collect();
     let overwrites = ReceiverOverwrites::of(program, facts, (&effects, &calls), hooks);
-    for ((_, body), facts) in program.iter_mut().zip(&calls) {
-        for (index, data) in body.basic_blocks.iter_mut().enumerate() {
+    for (((_, body), calls), facts) in program.iter_mut().zip(&calls).zip(facts.iter()) {
+        let overwritten = calls_overwrite(
+            &Classifier::of(body, facts.ownership(), Phase::Lowered, hooks),
+            (&effects, &overwrites),
+            &calls.quiet,
+        );
+        for ((index, data), (overwrites, closures_overwrite)) in
+            (body.basic_blocks.iter_mut().enumerate()).zip(overwritten)
+        {
             let at = BasicBlock(index);
-            let overwritten = (data.terminator.as_ref())
-                .filter(|_| !facts.quiet.contains(&at))
-                .and_then(|terminator| overwrites.by_callee(&effects, terminator));
             if let Some(Terminator {
                 kind: TerminatorKind::Call { flags, .. },
                 ..
             }) = &mut data.terminator
             {
                 *flags = CallFlags {
-                    quiet: facts.quiet.contains(&at),
-                    unique_receiver: facts.unique_receivers.contains(&at),
-                    overwrites: overwritten,
+                    quiet: calls.quiet.contains(&at),
+                    unique_receiver: calls.unique_receivers.contains(&at),
+                    overwrites,
+                    closures_overwrite,
                     lends_result: flags.lends_result,
                     unshares: flags.unshares,
                     frame_step: flags.frame_step,
@@ -363,6 +454,28 @@ pub fn stamp_quiet_calls(
             }
         }
     }
+}
+
+/// For each block of `classifier`'s body, what the call ending it may
+/// overwrite of its receiver and of what the closures it hands over capture;
+/// nothing known of a call in `quiet`, which overwrites nothing.
+fn calls_overwrite(
+    classifier: &Classifier,
+    (effects, overwrites): (&HeapEffects, &ReceiverOverwrites),
+    quiet: &HashSet<BasicBlock>,
+) -> Vec<(Option<FieldSet>, Option<FieldSet>)> {
+    (classifier.body.basic_blocks.iter().enumerate())
+        .map(|(index, data)| {
+            let terminator =
+                (data.terminator.as_ref()).filter(|_| !quiet.contains(&BasicBlock(index)));
+            terminator.map_or((None, None), |terminator| {
+                (
+                    overwrites.by_callee(effects, terminator),
+                    overwrites.by_closures(effects, classifier, terminator),
+                )
+            })
+        })
+        .collect()
 }
 
 /// What `terminator` was stamped with, if it is a call to a function of the

@@ -481,9 +481,28 @@ fn resource_copy<'a>(body: &OpenBody, ty: &Type, copies: &Copies<'a>) -> Option<
 /// `error` with the copy it is refused at named after its message.
 fn naming_the_copy(mut error: TypeError, copy: &dyn std::fmt::Display) -> TypeError {
     if let TypeErrorKind::Coded { message, .. } = &mut error.kind {
-        message.push_str(&format!(
-            "\n  note: the body is compiled at `{copy}`, where the value is a resource"
-        ));
+        message.push_str(&copy_note(copy));
     }
     error
+}
+
+/// The note a refusal of one copy of a body ends its message with, naming
+/// the types the copy is compiled at.
+pub(crate) fn copy_note(copy: &dyn std::fmt::Display) -> String {
+    format!("\n  note: the body is compiled at `{copy}`, where the value is a resource")
+}
+
+/// The first copy of the body `body` the program reaches at which a value of
+/// `ty`, as the body reads it, is a resource ([`ResourceTypes::holds_given`]).
+pub(crate) fn reached_resource_copy<'a>(
+    body: &GenericBodyId,
+    ty: &Type,
+    (reached, resources): (&'a [ReachedCopy], &ResourceTypes),
+) -> Option<&'a ReachedCopy> {
+    (reached.iter())
+        .filter(|copy| copy.body() == body)
+        .find(|copy| {
+            let parameter = |name: &str| Some(resources.holds(&copy.bound(name)?.kind));
+            resources.holds_given(&ty.kind, &parameter)
+        })
 }

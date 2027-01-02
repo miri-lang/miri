@@ -11,6 +11,7 @@
 
 use super::context::{FunctionSite, SymbolInfo};
 use super::module_loader::PROGRAM_MODULE;
+use super::place_key::ConstantIndexes;
 use super::FnResidency;
 use crate::ast::Statement;
 use std::collections::{HashMap, HashSet};
@@ -201,6 +202,8 @@ pub(crate) struct FunctionAnalysis {
     pub(crate) kernel_constants: HashMap<usize, SymbolInfo>,
     /// The integer each range bound of a parallel loop or frame repeat folds to, by expression id.
     pub(crate) constant_bounds: HashMap<usize, i128>,
+    /// The constant each index of a list or an array is, when it is one.
+    pub(crate) constant_indexes: ConstantIndexes,
     /// Every callee expression, by id, that names an enum variant built by a
     /// call (`Shape.Circle`, `Option<int>.Some`, a bare `Some`): the enum's
     /// identity and the variant. The id is the one a call marks as its callee,
@@ -267,6 +270,7 @@ impl FunctionAnalysis {
             module_bindings: HashMap::new(),
             kernel_constants: HashMap::new(),
             constant_bounds: HashMap::new(),
+            constant_indexes: ConstantIndexes::default(),
             declaring_modules: HashMap::new(),
             nested_captures: HashMap::new(),
             function_reads: HashMap::new(),

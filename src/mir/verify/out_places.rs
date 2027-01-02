@@ -45,9 +45,11 @@
 //! - no call asks the runtime to copy a value on write or to check that it is
 //!   unique ([`crate::runtime_effects::RuntimeEffect`]): device code holds no counts to ask about.
 
+use super::borrow_reach::may_meet;
 use super::{local_display_name, VerificationViolation};
 use crate::ast::type_arguments::TypeArgKind;
 use crate::ast::types::{BuiltinCollectionKind, TypeKind, ATOMIC_TYPE_NAME};
+use crate::mir::analysis::constant_locals::ConstantLocals;
 use crate::mir::place::PlaceElem;
 use crate::mir::place_type::PlaceTypes;
 use crate::mir::representation::{out_handover, OutHandover, Representation};
@@ -365,7 +367,7 @@ fn read_while_taken(call: &CallOperands, place: &Place) -> Vec<(Local, String)> 
         .filter(|read| call.is_temp(read.local))
         .filter_map(|read| {
             let from = call.copied_into(read.local)?;
-            holds_place(from, place).then(|| {
+            holds_place(call.body, from, place).then(|| {
                 (
                     read.local,
                     format!(
@@ -398,12 +400,11 @@ fn read_while_taken(call: &CallOperands, place: &Place) -> Vec<(Local, String)> 
 /// Whether `holder` is a value on the way to the field or element `place`:
 /// it starts at the same local, and each of its steps may reach the step
 /// `place` takes at the same depth ([`PlaceElem::may_reach`]), any element
-/// standing for any other since two indexes may be equal.
-fn holds_place(holder: &Place, place: &Place) -> bool {
-    holder.local == place.local
-        && holder.projection.len() < place.projection.len()
-        && (holder.projection.iter().zip(&place.projection))
-            .all(|(step, toward)| step.may_reach(toward))
+/// standing for any other unless both indexes are constants and differ
+/// ([`may_meet`]).
+fn holds_place(body: &Body, holder: &Place, place: &Place) -> bool {
+    holder.projection.len() < place.projection.len()
+        && may_meet(holder, place, &ConstantLocals::of(body))
 }
 
 /// The rule the `out` argument `place`, at `position` of `call` in device

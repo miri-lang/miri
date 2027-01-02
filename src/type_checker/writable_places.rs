@@ -68,8 +68,9 @@ pub(crate) enum PlaceRoot<'e> {
 pub enum PlaceStep {
     /// A field of a struct or a class, by its name.
     Field(std::rc::Rc<str>),
-    /// An element slot of a list or an array.
-    Element,
+    /// An element slot of a list or an array, with the constant its index
+    /// is, when it is one ([`super::place_key::ConstantIndexes`]).
+    Element(Option<i128>),
     /// The entry under the key a map loop is at, which only the loop's
     /// value binding reaches: no written path names an entry as a place.
     Entry,
@@ -249,7 +250,8 @@ impl TypeChecker {
         );
         match collection_ty.kind.as_builtin_collection() {
             Some(BuiltinCollectionKind::List | BuiltinCollectionKind::Array) if !is_range => {
-                Ok(PlaceStep::Element)
+                let constants = &self.fn_analysis.constant_indexes;
+                Ok(PlaceStep::Element(constants.value(index)))
             }
             Some(
                 BuiltinCollectionKind::List

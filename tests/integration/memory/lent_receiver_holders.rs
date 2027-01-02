@@ -531,7 +531,7 @@ fn probe() Probe
 fn assert_resource_refused(source: &str, (method, written, lent): (&str, &str, &str)) {
     assert_refused_exactly(
         source,
-        &format!("'{method}' writes '{written}', and the call also lends '{lent}', a resource that write may release: a call may not lend a value containing a place it writes, since '{method}' would read '{lent}' after its release"),
+        &format!("'{method}' writes '{written}', and the call also lends '{lent}', a resource that write may release: a call may not lend a resource its own write may release, since a resource has no value from before the call to read"),
         &format!("read what '{method}' needs from '{lent}' before the call and pass that"),
     );
 }

@@ -789,14 +789,39 @@ fn a_method_moving_a_field_out_overwrites_it() {
     assert_eq!(stamped_overwrites(bodies, "empty"), Some(vec![0]));
 }
 
-/// What a method overwrites through an `out` parameter is its caller's, in no
-/// field of the receiver: nothing is known of it.
+/// A closure the method is handed writes what the body building it accounts
+/// for, so calling it adds nothing; one read out of another value may write
+/// anything.
 #[test]
-fn a_method_overwriting_through_an_out_parameter_overwrites_what_is_not_known() {
+fn a_method_calling_a_closure_it_is_handed_overwrites_nothing_by_it() {
+    let calling_back = |closure: Place| {
+        let kinds = [TypeKind::Void, holder(), node()];
+        let blocks = vec![
+            block(Vec::new(), call_of(copy(closure), Vec::new())),
+            returning(Vec::new()),
+        ];
+        let mut body = body_of(&kinds, 2, blocks);
+        body.signature.receiver = Some(Local(1));
+        vec![("run", body)]
+    };
+    assert_eq!(
+        stamped_overwrites(calling_back(local(2)), "run"),
+        Some(Vec::new())
+    );
+    assert_eq!(stamped_overwrites(calling_back(field(1, 0)), "run"), None);
+}
+
+/// What a method overwrites through an `out` parameter is the place its
+/// caller names at the call, in no field of the receiver.
+#[test]
+fn a_method_overwriting_through_an_out_parameter_overwrites_no_field_of_its_own() {
     let kinds = [TypeKind::Void, holder(), holder(), node()];
     let blocks = vec![returning(vec![store(field(2, 0), local(3))])];
     let mut body = body_of(&kinds, 2, blocks);
     body.signature.receiver = Some(Local(1));
     body.signature.out_params = vec![false, true];
-    assert_eq!(stamped_overwrites(vec![("drain", body)], "drain"), None);
+    assert_eq!(
+        stamped_overwrites(vec![("drain", body)], "drain"),
+        Some(Vec::new())
+    );
 }

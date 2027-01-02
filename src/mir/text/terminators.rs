@@ -13,6 +13,7 @@
 //!                 [bound_x operand] … [start_z operand] [literal_grid '[' n, n, n ']'] target
 //! call_facts := [modes '[' mode, … ']'] [handles '[' handle, … ']'] [flags '[' flag, … ']']
 //!               [overwrites '[' field, … ']']
+//!               [closures_overwrite '[' field, … ']']
 //! capture    := operand [read_only] [narrow] [handle n]
 //! mode       := borrowed | out | owned | donated
 //! handle     := '-' | n
@@ -187,14 +188,21 @@ fn write_flags(out: &mut String, flags: &CallFlags) {
     if !set.is_empty() {
         out.push_str(&format!(" flags [{}]", set.join(", ")));
     }
-    if let Some(fields) = flags.overwrites {
+    let overwritten = [
+        (flags.overwrites, "overwrites"),
+        (flags.closures_overwrite, "closures_overwrite"),
+    ];
+    for (fields, word) in overwritten {
+        let Some(fields) = fields else {
+            continue;
+        };
         let listed: Vec<String> = fields.iter().map(|field| field.to_string()).collect();
         let listed = if listed.is_empty() {
             "-".to_string()
         } else {
             listed.join(", ")
         };
-        out.push_str(&format!(" overwrites [{listed}]"));
+        out.push_str(&format!(" {word} [{listed}]"));
     }
 }
 
@@ -464,14 +472,15 @@ fn read_flags(cursor: &mut Cursor) -> Result<CallFlags, ParseError> {
             )),
         }
     }
-    flags.overwrites = read_overwrites(cursor)?;
+    flags.overwrites = read_field_set(cursor, "overwrites")?;
+    flags.closures_overwrite = read_field_set(cursor, "closures_overwrite")?;
     Ok(flags)
 }
 
 /// The fields a call says its callee may overwrite; `None` when it says
 /// nothing of them.
-fn read_overwrites(cursor: &mut Cursor) -> Result<Option<FieldSet>, ParseError> {
-    let listed = read_section(cursor, "overwrites", |cursor| {
+fn read_field_set(cursor: &mut Cursor, word: &str) -> Result<Option<FieldSet>, ParseError> {
+    let listed = read_section(cursor, word, |cursor| {
         if cursor.eat("-") {
             return Ok(FieldSet::default());
         }
