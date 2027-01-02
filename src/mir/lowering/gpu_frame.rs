@@ -298,9 +298,9 @@ fn detect_frame_usage_expr(expr: &Expression) -> bool {
         ExpressionKind::Call(func, args) => {
             detect_frame_usage_expr(func) || args.iter().any(detect_frame_usage_expr)
         }
-        ExpressionKind::Conditional(cond, then_expr, else_expr, _) => {
-            detect_frame_usage_expr(cond)
-                || detect_frame_usage_expr(then_expr)
+        ExpressionKind::Conditional(then_expr, cond, else_expr, _) => {
+            detect_frame_usage_expr(then_expr)
+                || detect_frame_usage_expr(cond)
                 || else_expr
                     .as_ref()
                     .is_some_and(|e| detect_frame_usage_expr(e))

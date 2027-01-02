@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) Viacheslav Shynkarenko
 
+mod constant_widths;
 mod declared_number_branches;
 mod declared_type_positions;
 mod integer_range_edges;

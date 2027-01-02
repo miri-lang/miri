@@ -232,9 +232,9 @@ fn visit_expression(expression: &Expression, furthest: &mut Reach) {
             visit_left_hand_side(target, furthest);
             visit_expression(value, furthest);
         }
-        ExpressionKind::Conditional(condition, then_value, else_value, _) => {
-            visit_expression(condition, furthest);
+        ExpressionKind::Conditional(then_value, condition, else_value, _) => {
             visit_expression(then_value, furthest);
+            visit_expression(condition, furthest);
             visit_optional_expression(else_value.as_deref(), furthest);
         }
         ExpressionKind::Range(start, end, _) => {

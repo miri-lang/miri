@@ -173,8 +173,9 @@ impl TypeChecker {
 /// applied to such numbers, or a conditional whose branches are both such
 /// numbers, whatever its condition. A binding initialized with one names a
 /// number written in the source; one initialized with anything that has a
-/// width of its own, such as a declared `f64` in either branch of a
-/// conditional, has that width even when its value is known.
+/// width of its own, such as a constant declared `f64`, alone, in arithmetic
+/// or in either branch of a conditional, has that width even when its value
+/// is known.
 pub(crate) fn is_written_in_source(expr: &Expression, context: &Context) -> bool {
     match &expr.node {
         ExpressionKind::Literal(_) => is_number_literal(expr),

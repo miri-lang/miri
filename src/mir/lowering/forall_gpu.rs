@@ -1653,9 +1653,9 @@ fn visit_expr(
             visit_lhs(lhs, bound, ctx, seen, ordered);
             visit_expr(rhs, bound, ctx, seen, ordered);
         }
-        ExpressionKind::Conditional(cond, then_e, else_opt, _) => {
-            visit_expr(cond, bound, ctx, seen, ordered);
+        ExpressionKind::Conditional(then_e, cond, else_opt, _) => {
             visit_expr(then_e, bound, ctx, seen, ordered);
+            visit_expr(cond, bound, ctx, seen, ordered);
             if let Some(else_e) = else_opt {
                 visit_expr(else_e, bound, ctx, seen, ordered);
             }

@@ -93,7 +93,9 @@ pub enum ExpressionKind {
     /// An assignment operation (e.g., `a = b`).
     Assignment(Box<LeftHandSideExpression>, AssignmentOp, Box<Expression>),
 
-    /// A conditional expression (e.g., `a ? b : c` or `if a then b else c`).
+    /// A conditional expression (`then if condition else otherwise`, or an
+    /// `if` read as a value): the value when the condition holds, the
+    /// condition, and the value when it does not.
     Conditional(
         Box<Expression>,
         Box<Expression>,

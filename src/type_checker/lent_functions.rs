@@ -1164,9 +1164,16 @@ impl<'w> BodyWalk<'w> {
                 let stored = op.binary_op().is_none().then_some(value.as_ref());
                 self.assigns(target.expression(), stored);
             }
-            ExpressionKind::Conditional(condition, then, else_, _) => {
-                self.expression(condition);
+            // NOTE: the condition runs first but is walked after `then`, so
+            // a resource the `then` branch replaces with a borrowed one
+            // counts as borrowed in the condition too, and a function that
+            // could keep it is refused. Walking the condition first is safe
+            // only once a loop body is walked until its bindings settle: a
+            // later pass of a loop does hand the condition what the branch
+            // stored.
+            ExpressionKind::Conditional(then, condition, else_, _) => {
                 self.expression(then);
+                self.expression(condition);
                 else_.iter().for_each(|else_| self.expression(else_));
             }
             ExpressionKind::Range(start, end, _) => {

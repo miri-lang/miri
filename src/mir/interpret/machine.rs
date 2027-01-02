@@ -518,10 +518,11 @@ impl<'p> Machine<'p> {
 
     /// The value `rvalue` computes for `destination`.
     ///
-    /// A constant has no width of its own beyond the one it was written at:
-    /// it takes the type of the slot it meets, as codegen reads it, so a
-    /// literal stored into an `f32` or a `u64` is that type's value, and a
-    /// literal beside an operand in arithmetic takes that operand's type.
+    /// A constant stored into a place takes the type of that slot, so a
+    /// literal stored into an `f32` or a `u64` is that type's value. An
+    /// operand of an operator has the type lowering gave it, as codegen reads
+    /// it: an `f64` constant beside an `f32` stays an `f64`, and the two meet
+    /// at the wider width.
     fn evaluate(
         &mut self,
         body: &Body,
@@ -563,11 +564,10 @@ impl<'p> Machine<'p> {
         match rvalue {
             Rvalue::Use(o) => operand_at(o, types.declared(destination)),
             Rvalue::BinaryOp(op, a, b) => {
-                let beside_a = (!is_constant(a)).then(|| types.operand_type(a)).flatten();
-                let beside_b = (!is_constant(b)).then(|| types.operand_type(b)).flatten();
                 let shifts = matches!(op, BinOp::Shl | BinOp::Shr);
-                let lhs = operand_at(a, beside_b)?;
-                let rhs = operand_at(b, if shifts { None } else { beside_a })?;
+                let lhs = operand_at(a, type_beside(&types, a, b))?;
+                let beside_a = (!shifts).then(|| type_beside(&types, b, a)).flatten();
+                let rhs = operand_at(b, beside_a)?;
                 scalar(lhs.binary(*op, rhs))
             }
             Rvalue::UnaryOp(op, a) => {
@@ -1094,7 +1094,15 @@ pub(super) fn aggregate_name(kind: &AggregateKind) -> &'static str {
     }
 }
 
-/// Whether `operand` is a constant, whose type is the slot it meets.
+/// The type `operand` of an operator is read at where the place it reads has
+/// none of its own: the type of `other`, the operand beside it. `None` when
+/// either is a constant, which is read at the type it was given.
+fn type_beside(types: &PlaceTypes, operand: &Operand, other: &Operand) -> Option<Type> {
+    let both_read = !is_constant(operand) && !is_constant(other);
+    both_read.then(|| types.operand_type(other)).flatten()
+}
+
+/// Whether `operand` is a constant.
 fn is_constant(operand: &Operand) -> bool {
     matches!(operand, Operand::Constant(_))
 }

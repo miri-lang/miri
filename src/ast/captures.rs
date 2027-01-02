@@ -323,9 +323,9 @@ fn collect_identifiers_in_expr<'e>(
                 collect_identifiers_in_expr(v, bound, captured);
             }
         }
-        ExpressionKind::Conditional(cond, then_e, else_opt, _) => {
-            collect_identifiers_in_expr(cond, bound, captured);
+        ExpressionKind::Conditional(then_e, cond, else_opt, _) => {
             collect_identifiers_in_expr(then_e, bound, captured);
+            collect_identifiers_in_expr(cond, bound, captured);
             if let Some(else_e) = else_opt {
                 collect_identifiers_in_expr(else_e, bound, captured);
             }

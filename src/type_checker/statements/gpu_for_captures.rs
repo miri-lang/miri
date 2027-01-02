@@ -430,10 +430,10 @@ fn visit_expr(
             visit_lhs(lhs, bound, context, reported, violations);
             visit_expr(rhs, bound, context, reported, violations);
         }
-        ExpressionKind::Conditional(cond, then_e, else_opt, _) => {
+        ExpressionKind::Conditional(then_e, cond, else_opt, _) => {
             visit_conditional(
-                cond,
                 then_e,
+                cond,
                 else_opt.as_deref(),
                 bound,
                 context,
@@ -513,16 +513,16 @@ fn argument_group_fields(
 }
 
 fn visit_conditional(
-    cond: &Expression,
     then_e: &Expression,
+    cond: &Expression,
     else_e: Option<&Expression>,
     bound: &mut HashSet<String>,
     context: &Context,
     reported: &mut HashSet<String>,
     violations: &mut Vec<CaptureViolation>,
 ) {
-    visit_expr(cond, bound, context, reported, violations);
     visit_expr(then_e, bound, context, reported, violations);
+    visit_expr(cond, bound, context, reported, violations);
     if let Some(else_e) = else_e {
         visit_expr(else_e, bound, context, reported, violations);
     }

@@ -132,9 +132,9 @@ fn expression_uses_regex(expression: &Expression) -> bool {
         ExpressionKind::Assignment(target, _, value) => {
             left_hand_side_uses_regex(target) || expression_uses_regex(value)
         }
-        ExpressionKind::Conditional(condition, then_value, else_value, _) => {
-            expression_uses_regex(condition)
-                || expression_uses_regex(then_value)
+        ExpressionKind::Conditional(then_value, condition, else_value, _) => {
+            expression_uses_regex(then_value)
+                || expression_uses_regex(condition)
                 || optional_uses_regex(else_value.as_deref())
         }
         ExpressionKind::Range(start, end, _) => {

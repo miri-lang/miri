@@ -263,9 +263,9 @@ impl<'a> Contents<'a> {
                 self.left_hand_side(target);
                 self.expression(value);
             }
-            ExpressionKind::Conditional(condition, then_value, else_value, _) => {
-                self.expression(condition);
+            ExpressionKind::Conditional(then_value, condition, else_value, _) => {
                 self.expression(then_value);
+                self.expression(condition);
                 self.optional(else_value.as_deref());
             }
             ExpressionKind::Range(start, end, _) => {
