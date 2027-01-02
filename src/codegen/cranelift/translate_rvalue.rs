@@ -570,45 +570,38 @@ impl<'a> FunctionTranslator<'a> {
             .map_or(i64::from(ptr_type.bytes()), |kind| {
                 crate::codegen::cranelift::translator::array_slot_size(kind, type_ctx.layout())
             });
-        let elem_size_val = builder.ins().iconst(ptr_type, elem_size);
         Self::build_array_aggregate(
             builder,
             ctx,
-            operands,
+            element_kind.as_ref(),
             &translated,
             elem_size,
-            elem_size_val,
             type_ctx,
         )
     }
 
-    /// Build a heap-allocated `Array` aggregate populated from `translated`.
+    /// Build a heap-allocated `Array` aggregate populated from `translated`,
+    /// elements of type `element_kind`, which sizes the slots and says how the
+    /// array releases, copies and orders what they hold.
     fn build_array_aggregate(
         builder: &mut FunctionBuilder,
         ctx: &mut ModuleCtx,
-        operands: &[Operand],
+        element_kind: Option<&TypeKind>,
         translated: &[Value],
         elem_size: i64,
-        elem_size_val: Value,
         type_ctx: &TypeCtx,
     ) -> Result<Value, CodegenError> {
         let ptr_type = type_ctx.ptr_type;
-        let count_val = builder.ins().iconst(ptr_type, operands.len() as i64);
+        let elem_size_val = builder.ins().iconst(ptr_type, elem_size);
+        let count_val = builder.ins().iconst(ptr_type, translated.len() as i64);
         let array_ptr = Self::call_rt_array_new(builder, ctx, count_val, elem_size_val)?;
 
-        let first_op_direct_kind = operands
-            .first()
-            .and_then(|op| Self::direct_operand_kind(op, type_ctx));
         // An element held as its bytes is copied from the source (`val` is
         // its address); pointer-sized elements store the operand value
         // directly.
-        let inline_kind = operands
-            .first()
-            .map(|op| Self::operand_projected_kind(op, type_ctx))
-            .transpose()?
-            .filter(|k| {
-                crate::codegen::cranelift::translator::inline_stride(k, type_ctx.layout()).is_some()
-            });
+        let inline_kind = element_kind.filter(|kind| {
+            crate::codegen::cranelift::translator::inline_stride(kind, type_ctx.layout()).is_some()
+        });
 
         if !translated.is_empty() {
             // Read data pointer from MiriArray.data (offset 0)
@@ -631,7 +624,7 @@ impl<'a> FunctionTranslator<'a> {
                 }
             }
         }
-        if let Some(elem_kind) = first_op_direct_kind {
+        if let Some(elem_kind) = element_kind {
             Self::register_element_callbacks(
                 builder,
                 ctx,
@@ -700,27 +693,6 @@ impl<'a> FunctionTranslator<'a> {
             });
         let elem_size_val = builder.ins().iconst(ptr_type, i64::from(elem_size));
         Self::call_rt_set_new(builder, ctx, elem_size_val)
-    }
-
-    /// The type an operand reads, when the operand names a whole local or a
-    /// constant.
-    ///
-    /// A projected operand answers `None`: the local's declared type is not the
-    /// type reached through the projection (`child.value` where `child: Tree`
-    /// reads an `int`, not a `Tree`), and reading it as one would size a buffer
-    /// or pick a drop helper for the wrong type.
-    pub(crate) fn direct_operand_kind<'op>(
-        operand: &'op Operand,
-        type_ctx: &'op TypeCtx,
-    ) -> Option<&'op TypeKind> {
-        match operand {
-            Operand::Copy(place) | Operand::Move(place) if place.projection.is_empty() => {
-                Some(&type_ctx.local_types[place.local.0].kind)
-            }
-            Operand::Constant(constant) => Some(&constant.ty.kind),
-            Operand::Function(function) => Some(&function.ty.kind),
-            Operand::Copy(_) | Operand::Move(_) => None,
-        }
     }
 
     /// Build a non-collection aggregate (Tuple / Struct / Class / Enum / Option /

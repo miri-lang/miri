@@ -209,6 +209,23 @@ pub fn is_copied_on_write(body: &Body, ty: &Type) -> bool {
     unsharing(body, ty).is_some()
 }
 
+/// Whether what a value of type `ty`, held in `body`, holds belongs to the
+/// name holding that value: a second name of the value is a second holder of
+/// each value inside it, and no other name writes what this one holds.
+///
+/// So it is for a value a write copies, whose block the names share until one
+/// writes, and for a value with no block of its own, whose members lie in the
+/// slot holding it and are each retained when the slot is copied: a value held
+/// as its bytes, and an optional held as its payload's own pointer. It is not
+/// so for a class instance, which every name of it reaches and writes.
+pub fn holds_members_by_name(body: &Body, ty: &Type) -> bool {
+    let has_no_block = || {
+        let layers = OptionalLayers::of(&ty.kind, body.layout_scope());
+        body.value_layout(&ty.kind).is_some() || (layers.is_optional() && layers.boxed == 0)
+    };
+    is_copied_on_write(body, ty) || has_no_block()
+}
+
 /// Whether a body of the program that writes a parameter of type `ty`, held
 /// in `body`, writes a copy of it that it binds on entry and owns: a value a
 /// write copies, and a value whose bytes hold counted members, since a store
